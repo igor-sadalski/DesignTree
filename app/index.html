@@ -87,14 +87,15 @@ button { font:inherit }
 #top button.sub.gen.on { background:#b23b3b; border-color:#b23b3b }
 #top button.sub.genhide.on { background:#4b5563; border-color:#4b5563 }
 
-/* app name + the views panel (docked top right: one row per view, one sentence each, click to jump; ? toggles it) */
+/* app name + the navigation panel (docked top right: one row per view, one sentence each, click to jump; "hide" folds it to a pill) */
 #brand { display:inline-flex; align-items:center; gap:8px; margin-right:6px }
 #brand b { font-size:19px; font-weight:750; letter-spacing:-.02em; color:#111827 }
 #brand i { font-style:normal; font-size:14px; font-weight:500; color:#6b7280; margin-left:-2px }
-#brand button { font:inherit; font-size:13px; font-weight:700; width:22px; height:22px; border-radius:50%; border:1px solid #d1d5db; background:#fff; color:#374151; cursor:pointer; line-height:1 }
-#brand button:hover, #brand button.on { background:#111827; color:#fff; border-color:#111827 }
 #about { display:none; position:fixed; right:12px; top:calc(var(--top, 52px) + 12px); width:292px; max-height:calc(100vh - var(--top, 52px) - 24px); overflow:auto; z-index:6; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.08); padding:10px 10px 8px; font-size:12px }
 #about.on { display:block }
+#aboutopen { display:none; position:fixed; right:12px; top:calc(var(--top, 52px) + 12px); z-index:6; font:inherit; font-size:12.5px; font-weight:600; background:#fff; border:1px solid var(--line); border-radius:999px; padding:4px 12px; cursor:pointer; color:#111827; box-shadow:0 4px 12px rgba(0,0,0,.06) }
+#aboutopen.on { display:inline-block }
+#aboutopen.shift { right:calc(var(--side) + 12px) }
 #about.shift { right:calc(var(--side) + 12px) }   /* slide left while the design side panel is open */
 #about .hd { display:flex; justify-content:space-between; align-items:center; margin:0 2px 6px }
 #about .hd b { font-size:13px; font-weight:700; color:#111827 }
@@ -514,7 +515,7 @@ body.planes #togglesopen { display:none }
 </head>
 <body>
 <div id="top">
-  <span id="brand"><b>DesignTree</b><i>of LLM weight pruning</i><button id="aboutbtn" title="what each panel shows">?</button></span>
+  <span id="brand"><b>DesignTree</b><i>of LLM weight pruning</i></span>
   <div class="tabs" role="tablist">
     <button class="tab on" id="treetab" title="the tree of discovery: goal → surrogate → design → code">Design tree</button>
     <button class="tab" id="planetab" title="two sections. Top: every design as a point in the three planes of score × pruning time × peak GPU memory (lower is better on every axis; the dashed staircase is the Pareto front; the vertical bar is the 95 % bootstrap interval of its score); click a point to open the design. Below: the same planes with a slider over release dates (first arXiv version; generated designs carry the day they were produced): every design released by that date in grey, the Pareto front of that date dashed and named, the designs released on that date ringed orange. Black ticks = dates where a front moved; next front (n), reset (Home), ← → step, space plays">Score vs cost</button>
@@ -562,8 +563,9 @@ body.planes #togglesopen { display:none }
   <span id="gen"></span><span id="toast"></span>
 </div>
 <div id="err" role="alert"><div class="hd">⚠ <span id="errcount">error</span><span class="sp">the page (or a part of it) could not render; copy this and paste it to debug</span><button id="errcopy" onclick="copyErrors()">copy</button><button onclick="location.reload()">reload</button><button onclick="clearErrors()">dismiss</button></div><pre id="errtext"></pre></div>
-<div id="about" role="navigation" aria-label="Views">
-  <div class="hd"><b>Views</b><button id="aboutclose" title="hide this panel (the ? next to the name brings it back)">hide ▸</button></div>
+<button id="aboutopen" title="show the navigation panel">Navigate ◂</button>
+<div id="about" role="navigation" aria-label="Navigation">
+  <div class="hd"><b>Navigate</b><button id="aboutclose" title="fold this panel to a button">hide ▸</button></div>
   <p class="lead">A map of LLM weight-pruning research: every published method as a path from one shared goal through its assumptions down to code and a benchmark score. Click a view to open it.</p>
   <div class="rows">
     <button class="row" data-go="tree"><b>Design tree</b><span>Every method as a path from the shared goal through its assumptions to code and score; branches show where methods diverge.</span></button>
@@ -1397,16 +1399,16 @@ function showSB(num, part, keepScroll){   // side panel: the full record of one 
   APP.highlight({path: ["SB|root", `SB|${num}`], sel: `SB|${num}|${sel}`});
 }
 
-// ---- views panel (docked top right): one row per view, click to jump; ? toggles it; open by default, state in localStorage
-function aboutSet(on){ document.getElementById("about").classList.toggle("on", on); document.getElementById("aboutbtn").classList.toggle("on", on); try { localStorage.setItem("viewsPanel", on ? "1" : "0"); } catch (e) {} }
+// ---- navigation panel (docked top right): one row per view, click to jump; "hide" folds it to a pill; state in localStorage
+function aboutSet(on){ document.getElementById("about").classList.toggle("on", on); document.getElementById("aboutopen").classList.toggle("on", !on); try { localStorage.setItem("navPanel", on ? "1" : "0"); } catch (e) {} }
 function aboutMark(){ const cur = PLANES ? PLANE_MODE : routeView(); document.querySelectorAll("#about .row").forEach(r => r.classList.toggle("cur", r.dataset.go === cur)); }
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("aboutbtn").onclick = () => aboutSet(!document.getElementById("about").classList.contains("on"));
+  document.getElementById("aboutopen").onclick = () => aboutSet(true);
   document.getElementById("aboutclose").onclick = () => aboutSet(false);
   document.querySelectorAll("#about .row").forEach(r => r.onclick = () => routeGo(r.dataset.go));
-  let on = true; try { on = localStorage.getItem("viewsPanel") !== "0"; } catch (e) {}
+  let on = true; try { on = localStorage.getItem("navPanel") !== "0"; } catch (e) {}
   aboutSet(on); aboutMark();
-  const sd = document.getElementById("side"), shift = () => document.getElementById("about").classList.toggle("shift", sd.classList.contains("on"));
+  const sd = document.getElementById("side"), shift = () => { const o = sd.classList.contains("on"); document.getElementById("about").classList.toggle("shift", o); document.getElementById("aboutopen").classList.toggle("shift", o); };
   new MutationObserver(shift).observe(sd, {attributes:true, attributeFilter:["class"]}); shift();
 });
 // ---- URL routing (Dec 3): ?view=<name> or #<name> opens a tab at load (and on a hash change); switching tabs writes #<name>

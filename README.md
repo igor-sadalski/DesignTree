@@ -26,8 +26,8 @@ python3 serve.py            # then open http://localhost:8790/
 
 ## The views
 
-The header has one tab per view, and a docked "Views" panel (top right, toggled with the `?` next to the name)
-lists them with a one-line description; click a row to jump. All views are built from the same `data/tree.json`.
+The header has one tab per view, and a docked navigation panel (top right) lists them with a one-line
+description; click a row to jump. "hide" folds the panel to a "Navigate" button. All views are built from the same `data/tree.json`.
 
 - **Design tree.** Every published method as a path from the shared goal through its assumptions to code and
   score; branches show where methods diverge. Colour dials shade the tree by children, leaf score, release
