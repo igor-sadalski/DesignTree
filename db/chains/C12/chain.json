@@ -1,0 +1,65 @@
+{
+ "title": "Pruner-Zero, symbolic squared-weight and min-max gradient row pruning",
+ "short": "Pruner-Zero",
+ "parent": "C11",
+ "branch_from": "C11/11.3",
+ "change": {
+  "assumption": "Q34",
+  "action": "replaced",
+  "summary": "Instead of adding the root activation error and a scaled gradient term, it drops activations and multiplies the squared weight by the layer-wise min-max scaled sample-norm gradient."
+ },
+ "paper": {
+  "title": "Pruner-Zero: Evolving Symbolic Pruning Metric from scratch for Large Language Models",
+  "authors": "Dong, Li, Tang, Liu, Pan, Wang & Chu",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2406.02924"
+ },
+ "pseudocode": "for each calibration sequence c_n in C (n = 1..N):\n  compute dense layer gradients G_k^(n) = grad_{W_k} L_{c_n}(theta) for all k = 1..K  # C11/11.1, I12\nfor each linear layer k = 1..K:\n  u_{ij} = (sum_{n=1}^N (100 * (G_k^(n))_{ij})^2)^(1/2) for all (i, j)  # 12.1, Q31, I12\n  sigma_{ij} = (u_{ij} - min_{p,q} u_{pq}) / (max_{p,q} u_{pq} - min_{p,q} u_{pq})  # 12.1, Q33\n  s_{ij} = w_{ij}^2 * sigma_{ij} for all (i, j)  # 12.1, Q34, D12\n  for each output row i = 1..d_out:\n    zero the floor(s * d_in) weights with lowest s_{ij} in row i; keep others at w_{ij}  # C11/11.3, Q7, D12",
+ "core_code": [
+  "score",
+  "official_metric",
+  "mms"
+ ],
+ "paper_vs_code": "The text below Eq. 2 and Appendix D.4 describe normalising both weights and gradients and taking an outer root or square, whereas the executed tree best_tree.json (mul(abs(mul(W, W)), mms(G))) computes s_{ij} = w_{ij}^2 * sigma(||G_{:,i,j}||_2) with unnormalised squared weights and layer-wise min-max scaled l_2 gradient norms. Although the code runs Wanda's sequential C4 forward loop, the symbolic tree omits activations X_k, so the pruning mask depends only on the dense weights and precomputed WikiText-2 gradient norms.",
+ "nodes": [
+  {
+   "id": "12.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Squared-weight and min-max gradient score",
+   "text": "Let $G_k^{(n)}:=\\nabla_{W_k}\\mathcal L_{c_n}(\\theta)$ be layer $k$'s gradient on $c_n\\in\\mathcal C$ ($n=1,\\dots,N$), $\\|G_{:,i,j}\\|_2:=(\\sum_{n=1}^N(G_k^{(n)})_{ij}^2)^{1/2}$, and $\\sigma(\\|G_{:,i,j}\\|_2):=\\frac{\\|G_{:,i,j}\\|_2-\\min_{p,q}\\|G_{:,p,q}\\|_2}{\\max_{p,q}\\|G_{:,p,q}\\|_2-\\min_{p,q}\\|G_{:,p,q}\\|_2}$ its min-max scale across $W_k$. Replacing $\\varepsilon_{ij}=w_{ij}^2\\|X_{j,:}\\|_2^2-w_{ij}g_{ij}$ by the product of $w_{ij}^2$ and $\\sigma(\\|G_{:,i,j}\\|_2)$ gives $s_{ij}:=w_{ij}^2\\,\\sigma(\\|G_{:,i,j}\\|_2)$.",
+   "assumptions": [
+    {
+     "id": "Q31"
+    },
+    {
+     "id": "Q33",
+     "text": "Min-max scaling the sample-norm gradients $u_{ij}:=\\|G_{:,i,j}\\|_2$ across $W_k$ to $\\sigma(u_{ij}):=(u_{ij}-\\min_{p,q}u_{pq})/(\\max_{p,q}u_{pq}-\\min_{p,q}u_{pq})\\in[0,1]$ is a heuristic normalisation that puts layer gradients on a common scale."
+    },
+    {
+     "id": "Q34",
+     "text": "Heuristically dropping $\\|X_{j,:}\\|_2^2$ from the diagonal error and multiplying the squared weight $w_{ij}^2$ by the min-max scaled sample-norm gradient $\\sigma(\\|G_{:,i,j}\\|_2)$ penalises small weights while tempering gradient outliers."
+    }
+   ]
+  },
+  {
+   "id": "D12",
+   "kind": "design",
+   "title": "Pruner-Zero",
+   "text": "Prune every linear layer $k=1,\\dots,K$ to sparsity $s$ independently within each output row $i=1,\\dots,\\dout$. From the per-sequence gradient norm $\\|G_{:,i,j}\\|_2=(\\sum_{n=1}^N(G_k^{(n)})_{ij}^2)^{1/2}$ and its layer-wise min-max scale $\\sigma(\\|G_{:,i,j}\\|_2)$, score each weight by $s_{ij}=w_{ij}^2\\,\\sigma(\\|G_{:,i,j}\\|_2)$, zero the $\\lfloor s\\din\\rfloor$ lowest scores in row $i$, and leave kept weights unchanged ($\\hat w_{ij}=w_{ij}$), solving each row's gradient-augmented diagonal surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I12",
+   "kind": "implementation",
+   "title": "Pruner-Zero",
+   "text": "A pre-pass on the dense model $\\theta$ computes per-window gradients $G_k^{(n)}$ across the $N$ sequences of $\\mathcal C$, scaling each window gradient by a constant factor before accumulating $\\|G_{:,i,j}\\|_2$ (which cancels in $\\sigma(\\|G_{:,i,j}\\|_2)$ up to rounding). Because $s_{ij}=w_{ij}^2\\,\\sigma(\\|G_{:,i,j}\\|_2)$ does not depend on $X_k$, pruning earlier blocks leaves later scores unchanged, and each layer $k=1,\\dots,K$ is pruned directly from its dense weights $W_k$ and precomputed gradient norms.",
+   "specifics": "N = 128 random 2048-token WikiText-2 train windows (seed 0, GRADS_DATASET = \"wikitext2\"); per-window dense gradients scaled by 100, squared and summed in fp32 then square-rooted to fp16 (GRAD = \"grad_l2\"); score evaluated in fp32 as ||W_ij| * |W_ij|| * mms(G_ij) with |W_ij| first taken in fp16 and layer-wise min-max scaling mms(G) = (G - min(G)) / (max(G) - min(G)); row threshold at the floor(din * s) lowest fp32 scores via stable sort.",
+   "assumptions": [],
+   "code": "code.py"
+  }
+ ],
+ "id": "C12",
+ "method": "Pruner-Zero",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:09 from papers/Pruner-Zero"
+}

@@ -1,0 +1,21 @@
+{
+ "chain": "C48",
+ "run": "MRP__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.4999981815950858,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 9.958454132080078,
+ "ppl_c4": 12.486010551452637,
+ "code_sha": "ab45d48170bb966426ef1ca8642f974782b905716e4ea0f91d778d7f3d0b791a",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/MRP/code.py",
+ "finished": "2026-11-24 14:47:44",
+ "prune_s": 2552.4021691499947,
+ "peak_gpu_gb": 18.352044544,
+ "se_wikitext2": 0.19173354344358712,
+ "se_c4": 0.28235003716328977,
+ "kind": "sparse",
+ "note": "MRP: the 50 % score is not MRP's",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/MRP__llama-7b__unstructured__sp50__seed0/result.json"
+}

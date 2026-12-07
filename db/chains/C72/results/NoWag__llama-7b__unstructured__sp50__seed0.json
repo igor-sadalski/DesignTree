@@ -1,0 +1,20 @@
+{
+ "chain": "C72",
+ "run": "NoWag__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.134647369384766,
+ "ppl_c4": 9.210776329040527,
+ "code_sha": "f327d9ce3539961613d2fa514fd72df9b639eb0623e9bd16351a9929242b9c14",
+ "date": "2026-11-26",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/NoWag/code.py",
+ "finished": "2026-11-26 13:57:44",
+ "prune_s": 162.66873477300396,
+ "peak_gpu_gb": 15.23504384,
+ "se_wikitext2": 0.13513261693662973,
+ "se_c4": 0.2127302638678563,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/NoWag__llama-7b__unstructured__sp50__seed0/result.json"
+}

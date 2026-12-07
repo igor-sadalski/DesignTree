@@ -1,0 +1,137 @@
+{
+ "title": "MaskPro, forward-only policy-gradient learning of 2:4 masks with smoothed loss residuals",
+ "short": "MaskPro",
+ "parent": null,
+ "branch_from": "goal",
+ "change": null,
+ "paper": {
+  "title": "MaskPro: Linear-Space Probabilistic Learning for Strict (N:M)-Sparsity on LLMs",
+  "authors": "Sun et al.",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2506.12876"
+ },
+ "pseudocode": "for b = 1..L, k in B_b (sequential pruned stream, dense W_k cached):  # 30.4, I30, R1\n  U = cholesky(inv(2 * X_tilde_k X_tilde_k^T / N + lambda_k I), upper=True)  # 30.4, I30, R2\n  Q_k = sparsegpt_24(W_k, U, B=128);  M_k^(0) = (Q_k != 0);  W_k <- Q_k  # 30.4, Q547\nrestore dense W_k for all k;  pi_g^(0) = C * m_g^(0) for every 1x4 group g;  delta = 0  # 30.1, 30.4\nprecompute v_b = L_{xi_b}(theta * M^(0)) on 16 fixed 32x128 calibration batches xi_b  # 30.5, I30\nfor t = 0..T_s-1 with batch xi = xi_{t mod 16} and current mask M^(t):  # 30.5, D30\n  r = L_{xi}(theta * M^(t)) - v_{t mod 16};  delta = alpha * delta + (1 - alpha) * r  # 30.5, Q548\n  for each 1x4 group g with mask m = m_g^(t) and p = clamp(softmax(pi_g), eps_p, 1):  # 30.2, I30\n    R = 1 / sum_q m_q / (1 - p_q + eps_p);  g_vec = m / p + R * m / ((1 - p)^2 + eps_p)  # 30.3, I30\n    pi_g <- pi_g - eta * (r - delta) * p * (g_vec - <g_vec, p>)  # 30.3, 30.5\n    p = clamp(softmax(pi_g), eps_p, 1);  m_g^(t+1) = top2(p / max(Exp(1), eps_e))  # 30.2, 30.5, I30\nfor each group g: m_hat_g = top2(pi_g^(T_s));  W_hat_k = W_k * M_hat_k  # D30, Q549",
+ "core_code": [
+  "prune_model",
+  "initial_masks",
+  "sparsegpt_24",
+  "sample_mask"
+ ],
+ "paper_vs_code": "Algorithm 1 in the paper samples M^(t) at the start of step t and updates the tracker delta after the logit step, whereas the code evaluates M^(0) at t = 0 (r_0 = 0), updates delta_t = alpha * delta_{t-1} + (1 - alpha) * r_t before stepping pi (scaling the residual against delta_{t-1} by alpha), and then samples M^(t+1). The code also adds eps_p = 1e-8 guards to softmax(pi_g) and to the denominators 1 - p_g and (1 - p_g)^2 in the N = 2 score function, and completes any initial SparseGPT 4-group with fewer than 2 nonzeros to 2.",
+ "nodes": [
+  {
+   "id": "30.1",
+   "kind": "step",
+   "step_kind": "loss-derived",
+   "title": "Frozen-weight calibration mask loss",
+   "text": "Replace the test loss $L_D(\\hat\\theta)$ by the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ and restrict each pruned layer to a binary mask $M_k\\in\\{0,1\\}^{\\dout\\times\\din}$ on the frozen dense weights, $\\hat W_k=W_k\\odot M_k$ (denoting $M:=(M_k)_{k=1}^K$ and $\\theta\\odot M$ the masked model): $\\min_{M}\\ \\mathcal L_{\\mathcal C}(\\theta\\odot M)$ subject to $s(\\theta\\odot M)=s$.",
+   "assumptions": [
+    {
+     "id": "O1"
+    },
+    {
+     "id": "P1"
+    },
+    {
+     "id": "P520",
+     "text": "Restricting each linear layer to binary weight masking $\\hat W_k=W_k\\odot M_k$ ($M_k\\in\\{0,1\\}^{\\dout\\times\\din}$) without adjusting the kept weights incurs negligible extra calibration loss."
+    }
+   ]
+  },
+  {
+   "id": "S30",
+   "kind": "surrogate",
+   "title": "Stochastic mask-policy calibration loss",
+   "text": "Relax the discrete mask $M$ to a random mask drawn from a distribution $p(M\\mid\\pi)$ parameterized by logits $\\pi$ and supported on masks of sparsity $s$, yielding the continuous surrogate problem $\\min_{\\pi}\\ \\Phi(\\pi):=\\mathbb E_{M\\sim p(M\\mid\\pi)}[\\mathcal L_{\\mathcal C}(\\theta\\odot M)]$ subject to $s(\\theta\\odot M)=s$ for all $M\\in\\operatorname{Supp}(p(\\cdot\\mid\\pi))$.",
+   "assumptions": [
+    {
+     "id": "P521",
+     "text": "Minimising the expected calibration loss $\\mathbb E_{M\\sim p(M\\mid\\pi)}[\\mathcal L_{\\mathcal C}(\\theta\\odot M)]$ over a parameterized mask distribution $p(M\\mid\\pi)$ concentrates probability mass on low-loss binary masks."
+    }
+   ]
+  },
+  {
+   "id": "30.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Group-wise 2:4 without-replacement policy",
+   "text": "Partition each row of $W_k$ into $\\din/4$ contiguous 4-weight groups $g\\in\\mathcal G$ ($|\\mathcal G|=\\Nlin/4$) with $\\|m_g\\|_0=2$ ($s=0.5$), and factorize $p(M\\mid\\pi)=\\prod_{g\\in\\mathcal G}p(m_g\\mid\\pi_g)$ with $\\pi_g\\in\\mathbb R^4$ and $p_g:=\\operatorname{softmax}(\\pi_g)$. Drawing $m_g\\in\\{0,1\\}^4$ by 2-way sampling without replacement from $p_g$ gives $p(m_g\\mid\\pi_g)=\\left(\\prod_{j:m_{g,j}=1}p_{g,j}\\right)\\sum_{q=1}^4\\frac{m_{g,q}}{1-p_{g,q}}$.",
+   "assumptions": [
+    {
+     "id": "Q545",
+     "text": "Every contiguous group of four weights along each output row of every linear layer retains exactly two nonzero weights, enforcing a uniform $2\\!:\\!4$ semi-structured sparsity pattern ($s=0.5$)."
+    },
+    {
+     "id": "Q546",
+     "text": "Factorizing the mask distribution across four-weight row groups and drawing each group mask by two-step categorical sampling without replacement from $\\operatorname{softmax}(\\pi_g)$ is expressive enough to represent near-optimal $2\\!:\\!4$ masks."
+    }
+   ]
+  },
+  {
+   "id": "30.3",
+   "kind": "step",
+   "step_kind": "exact",
+   "title": "Exact 2:4 log-policy gradient",
+   "text": "By the log-derivative identity, $\\nabla_\\pi\\Phi(\\pi)=\\mathbb E_{M\\sim p(M\\mid\\pi)}[\\mathcal L_{\\mathcal C}(\\theta\\odot M)\\nabla_\\pi\\log p(M\\mid\\pi)]$. For each group $g\\in\\mathcal G$, with $R_g:=\\left(\\sum_{q=1}^4\\frac{m_{g,q}}{1-p_{g,q}}\\right)^{-1}$ and $g_g:=\\frac{m_g}{p_g}+R_g\\frac{m_g}{(1-p_g)^2}$ (elementwise), differentiating $\\log p(m_g\\mid\\pi_g)$ through $p_g=\\operatorname{softmax}(\\pi_g)$ gives $\\nabla_{\\pi_g}\\log p(m_g\\mid\\pi_g)=p_g\\odot(g_g-\\langle g_g,p_g\\rangle\\mathbf 1_4)$.",
+   "why": "Because $\\mathcal L_{\\mathcal C}(\\theta\\odot M)$ does not depend on $\\pi$, $\\nabla_\\pi\\sum_M\\mathcal L_{\\mathcal C}(\\theta\\odot M)p(M\\mid\\pi)=\\sum_M\\mathcal L_{\\mathcal C}(\\theta\\odot M)p(M\\mid\\pi)\\nabla_\\pi\\log p(M\\mid\\pi)$. For $\\|m_g\\|_0=2$, $\\log p(m_g\\mid\\pi_g)=\\sum_{j=1}^4 m_{g,j}\\log p_{g,j}+\\log\\sum_{q=1}^4\\frac{m_{g,q}}{1-p_{g,q}}$, so $\\frac{\\partial\\log p(m_g\\mid\\pi_g)}{\\partial p_g}=g_g$, and multiplying by the softmax Jacobian $\\frac{\\partial p_g}{\\partial\\pi_g}=\\operatorname{diag}(p_g)-p_g p_g^\\top$ yields $p_g\\odot(g_g-\\langle g_g,p_g\\rangle\\mathbf 1_4)$.",
+   "assumptions": []
+  },
+  {
+   "id": "30.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "SparseGPT 2:4 prior mask initialization",
+   "text": "To warm-start $\\pi$, each layer $k$ is first pruned to 2:4 via $\\Sigma_k^{-1}=U^\\top U$ ($U$ upper triangular) over blocks $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$: at each group $G_m=\\{4m-3,\\dots,4m\\}\\subseteq B_b$, mask the 2 lowest $w_{ij}^2/U_{jj}^2$ per row $i$, zero masked $w_{ij}$ and update $w_{i,j+1:\\din}\\gets w_{i,j+1:\\din}-\\frac{w_{ij}}{U_{jj}}U_{j,j+1:\\din}$ to get $Q_k$. Set $M_k^{(0)}:=\\mathbf 1(Q_k\\ne 0)$, restore $W_k$, and set $\\pi_g^{(0)}:=C\\,m_g^{(0)}$ ($C\\gt 0$).",
+   "assumptions": [
+    {
+     "id": "Q547",
+     "text": "Initializing the policy logits as $\\pi_g^{(0)}=C\\,m_g^{(0)}$ ($C\\gt 0$) from a $2\\!:\\!4$ mask $M^{(0)}$ obtained by layer-wise column-ordered OBS reconstruction heuristically concentrates initial mask samples in a low-loss neighborhood."
+    }
+   ]
+  },
+  {
+   "id": "30.5",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Smoothed loss-residual policy gradient",
+   "text": "From $\\delta_{-1}=0$ and $M^{(0)}$, step $t=0,\\dots,T_s-1$ on mini-batch $\\xi_t\\subset\\mathcal C$ forms the loss residual $r_t:=\\mathcal L_{\\xi_t}(\\theta\\odot M^{(t)})-\\mathcal L_{\\xi_t}(\\theta\\odot M^{(0)})$, updates the moving average $\\delta_t=\\alpha\\delta_{t-1}+(1-\\alpha)r_t$ ($\\alpha\\in(0,1)$), steps $\\pi_g^{(t+1)}=\\pi_g^{(t)}-\\eta(r_t-\\delta_t)\\nabla_{\\pi_g}\\log p(m_g^{(t)}\\mid\\pi_g^{(t)})$ ($\\eta\\gt 0$), and draws $m_g^{(t+1)}\\sim p(\\cdot\\mid\\pi_g^{(t+1)})$.",
+   "assumptions": [
+    {
+     "id": "Q548",
+     "text": "Subtracting the initial-mask mini-batch loss $\\mathcal L_{\\xi_t}(\\theta\\odot M^{(0)})$ and an exponential moving average $\\delta_t$ of the loss residual heuristically reduces mini-batch and sampling variance in the stochastic policy gradient."
+    }
+   ]
+  },
+  {
+   "id": "D30",
+   "kind": "design",
+   "title": "MaskPro",
+   "text": "From the 2:4 OBS mask $M^{(0)}$, set $\\pi_g^{(0)}=C\\,m_g^{(0)}$ on each 4-group $g\\in\\mathcal G$. For $t=0,\\dots,T_s-1$, compute $r_t$ and $\\delta_t$, update $\\pi_g^{(t+1)}=\\pi_g^{(t)}-\\eta(r_t-\\delta_t)p_g\\odot(g_g-\\langle g_g,p_g\\rangle\\mathbf 1_4)$, and draw $m_g^{(t+1)}\\sim p(\\cdot\\mid\\pi_g^{(t+1)})$. Score each weight by $\\pi_{g,j}^{(T_s)}$, zero the 2 lowest per 4-group $g$ (sparsity $s$ in each layer), and keep $\\hat W_k=W_k\\odot\\hat M_k$, solving the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q549",
+     "text": "Selecting the two positions with the largest final logits $\\pi_{g,j}^{(T_s)}$ in each four-weight group after $T_s$ policy-gradient steps heuristically recovers the highest-probability $2\\!:\\!4$ mask under the learned policy."
+    }
+   ]
+  },
+  {
+   "id": "I30",
+   "kind": "implementation",
+   "title": "MaskPro",
+   "text": "For $M^{(0)}$, blocks $b=1,\\dots,L$ are pruned in order on inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$, damping $\\tilde X_k\\tilde X_k^\\top$ by $\\lambda_k I$ before $U$ and restoring $W_k$. Policy steps cycle through fixed batches $\\xi_b\\subset\\mathcal C$ with cached $\\mathcal L_{\\xi_b}(\\theta\\odot M^{(0)})$; $p_g$ is floored at $\\varepsilon_p\\gt 0$, $1-p_g$ and $(1-p_g)^2$ add $\\varepsilon_p$, and $m_g$ is the top-2 of $p_g/\\max(\\operatorname{Exp}(1),\\varepsilon_e)$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); initial 2:4 SparseGPT pass in fp32 with percdamp = 0.01, column block size B = 128, dead channels zeroed with unit diagonal and any 4-group with < 2 nonzeros completed to 2 via top2; 512 non-overlapping 128-token chunks (first 4 chunks per window) split into 16 unshuffled mini-batches of 32 chunks; T_s = 10000 steps (625 epochs), C = 10.0, lr eta = 50.0, alpha = 0.99, eps_p = 1e-8, exponential-race floor eps_e = 1e-30 (seed 0 per device), fp32 logits, fp16 model forward (allow_tf32 = False), top2 ties broken to lower index.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C30",
+ "method": "MaskPro",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:59 from papers/MaskPro"
+}

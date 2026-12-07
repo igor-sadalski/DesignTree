@@ -1,0 +1,99 @@
+{
+ "title": "EPTS: block-wise hierarchical low-rank compensation and multi-sparsity feature mixing",
+ "short": "EPTS",
+ "parent": "C20",
+ "branch_from": "C20/S20",
+ "change": {
+  "assumption": "Q935",
+  "action": "replaced",
+  "summary": "Instead of learning uncompensated non-uniform row masks at one target sparsity, it fixes uniform row-wise diagonal-score masks and adjusts kept weights via a cumulative hierarchy of low-rank adapters trained across multiple sparsity intervals."
+ },
+ "paper": {
+  "title": "EPTS: Elastic Post-Training Sparsity for Efficient Large Language Model Compression",
+  "authors": "Xu, Wan, Hu, Pu & Wang",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2606.25285"
+ },
+ "pseudocode": "X_dense, X_mix = X_{B_1}, X_{B_1}  # C20/S20, 43.3\nfor block b = 1, ..., L:  # C20/S20\n  Y_dense = F_b(X_dense; W_b); record dense layer inputs X_k and score s_{ij} = |w_{ij}| ||X_{j,:}||_2  # C20/S20, 43.1, Q247\n  define row mask M_k(s) zeroing the floor(s * d_in) lowest s_{ij} per row i of each k in B_b  # 43.1, Q7\n  init rank-r factors A_{k,g} ~ U(-1/sqrt(d_in), 1/sqrt(d_in)), B_{k,g} = 0 for g = 0, ..., G-1  # 43.1, I43\n  for epoch e = 1, ..., E and sequence n = 1, ..., N:  # 43.2\n    for g = 0, ..., G-1: draw s_g ~ S_g; Y_{b,g} = F_b(X_mix^(n); ((W_k + sum_{m<=g} B_{k,m} A_{k,m}) o M_k(s_g))_{k in B_b})  # 43.1, 43.2, Q935, Q936\n    L_0 = ||Y_{b,0} - Y_dense^(n)||_F^2 / d; L_g = (||Y_{b,g} - sg(Y_{b,0})||_F^2 + ||Y_{b,g} - Y_dense^(n)||_F^2) / (2d)  # 43.2, Q937\n    update {A_{k,g}, B_{k,g}} by one cosine-scheduled Adam step on sum_{g=0}^{G-1} L_g  # 43.2, I43\n  set tilde_Phi_{k,0} = B_{k,0} A_{k,0} if it lowers dense-stream block error at s_0 else 0, tilde_Phi_{k,g} = sum_{m<=g} B_{k,m} A_{k,m} (g >= 1)  # 43.3, Q938\n  draw s_g' ~ S_g; X_mix = sum_{g=0}^{G-1} lambda_g F_b(X_mix; ((W_k + tilde_Phi_{k,g}) o M_k(s_g'))_{k in B_b}); X_dense = Y_dense  # 43.3, Q939\n  at target sparsity s in S_{g(s)}, set hat_W_k = (W_k + tilde_Phi_{k,g(s)}) o M_k(s) for all k in B_b  # D43",
+ "core_code": [
+  "prune_model",
+  "set_rank",
+  "weight",
+  "mask"
+ ],
+ "paper_vs_code": "The paper describes K = 3 sparsity groups with ranks (24, 16, 16), plain reconstruction loss to the dense block output for all groups, importance scores from the current mixed stream, and per-batch mixer sparsity draws; the code uses 7 groups of rank 8, precomputes importance scores on the dense stream, averages group g >= 1 loss between the detached group-0 output and the dense output, gates group 0 on the dense stream at s = 0.3, and draws mixer sparsities once per block.",
+ "nodes": [
+  {
+   "id": "43.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Hierarchical low-rank row-masked parameterization",
+   "text": "In layer $k\\in\\mathcal B_b$, score weights by $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and let $M_k(s)\\in\\{0,1\\}^{\\dout\\times\\din}$ zero the $\\lfloor s\\din\\rfloor$ lowest $s_{ij}$ per row $i$. Split $(0,s_{\\max}]$ into $G$ intervals $\\mathcal S_g$ ($g=0,\\dots,G-1$, $s\\in\\mathcal S_{g(s)}$) and give layer $k$ rank-$r$ factors $B_{k,m}\\in\\mathbb R^{\\dout\\times r},A_{k,m}\\in\\mathbb R^{r\\times\\din}$ with $\\Phi_{k,g}:=\\sum_{m=0}^g B_{k,m}A_{k,m}$ and $\\hat W_k(s,g):=(W_k+\\Phi_{k,g})\\odot M_k(s)$.",
+   "assumptions": [
+    {
+     "id": "Q7"
+    },
+    {
+     "id": "Q247"
+    },
+    {
+     "id": "Q935",
+     "text": "Partitioning $(0,s_{\\max}]$ into $G$ sparsity intervals and adjusting the kept weights of mask $M_k(s)$ in interval $g$ by a cumulative low-rank sum $(W_k+\\sum_{m=0}^g B_{k,m}A_{k,m})\\odot M_k(s)$ transfers low-sparsity recovery to higher sparsities."
+    }
+   ]
+  },
+  {
+   "id": "43.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Anchored multi-sparsity block reconstruction",
+   "text": "On $c_n\\in\\mathcal C$ with $Y_n:=F_b(X_{\\mathcal B_b}^{(n)};\\mathcal W_b)$, input $\\tilde X_n$ and $\\hat{\\mathcal W}_b(s,g):=(\\hat W_k(s,g))_{k\\in\\mathcal B_b}$, each step of $E$ epochs draws $s_g\\sim\\mathcal S_g$ ($g=0,\\dots,G-1$), sets $\\hat Y_g:=F_b(\\tilde X_n;\\hat{\\mathcal W}_b(s_g,g))$, and updates $\\{A_{k,g},B_{k,g}\\}$ by Adam on $\\sum_{g=0}^{G-1}L_g$, with $L_0:=\\frac1d\\|\\hat Y_0-Y_n\\|_F^2$ and $L_g:=\\frac{1}{2d}(\\|\\hat Y_g-\\operatorname{sg}(\\hat Y_0)\\|_F^2+\\|\\hat Y_g-Y_n\\|_F^2)$ ($g\\ge 1$).",
+   "assumptions": [
+    {
+     "id": "Q936",
+     "text": "Sampling one sparsity $s_g\\sim\\mathcal S_g$ per sparsity interval $\\mathcal S_g$ at each calibration sequence and updating all low-rank factors jointly by Adam on the summed interval losses approximates the multi-sparsity block reconstruction objective."
+    },
+    {
+     "id": "Q937",
+     "text": "Heuristically averaging each higher-sparsity interval's squared block output error to the dense block output and to the detached lowest-sparsity block output with equal weights $1/2$ anchors high-sparsity adapters to a reachable target."
+    }
+   ]
+  },
+  {
+   "id": "43.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Validation gate and multi-sparsity feature mixer",
+   "text": "Set $\\tilde\\Phi_{k,0}:=\\Phi_{k,0}$ if $\\Phi_{k,0}$ lowers $\\sum_n\\|F_b(X_{\\mathcal B_b}^{(n)};\\hat{\\mathcal W}_b(s_0,0))-Y_n\\|_F^2$ at $s_0\\in\\mathcal S_0$ over $\\Phi_{k,0}=0$, else $0$, and $\\tilde\\Phi_{k,g}:=\\Phi_{k,g}$ ($g\\ge 1$). From $\\tilde X_n=X_{\\mathcal B_1}^{(n)}$ ($b=1$), draw $s_g'\\sim\\mathcal S_g$ and pass $\\tilde X_n\\gets\\sum_{g=0}^{G-1}\\lambda_g F_b(\\tilde X_n;((W_k+\\tilde\\Phi_{k,g})\\odot M_k(s_g'))_{k\\in\\mathcal B_b})$ ($\\lambda_g\\gt 0,\\sum_g\\lambda_g=1$) to block $b+1$.",
+   "assumptions": [
+    {
+     "id": "Q938",
+     "text": "Heuristically zeroing the lowest-sparsity interval's standalone low-rank update whenever it fails to reduce the dense-input block reconstruction error at a validation sparsity $s_0$ prevents adapter overfitting in the low-sparsity regime."
+    },
+    {
+     "id": "Q939",
+     "text": "Heuristically feeding the next decoder block a convex combination of the current block's outputs evaluated at one sampled sparsity per interval exposes downstream blocks to multi-sparsity input perturbations during reconstruction."
+    }
+   ]
+  },
+  {
+   "id": "D43",
+   "kind": "design",
+   "title": "EPTS",
+   "text": "In blocks $b=1,\\dots,L$, score each layer $k\\in\\mathcal B_b$ by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ on dense inputs $X_k$ and let $M_k(s)$ zero the $\\lfloor s\\din\\rfloor$ lowest $s_{ij}$ per row $i=1,\\dots,\\dout$. Train $\\{A_{k,g},B_{k,g}\\}$ for $E$ epochs by Adam on $\\sum_{g=0}^{G-1}L_g$, gate $\\tilde\\Phi_{k,0}$ at $s_0$, and mix $\\tilde X_n$ for block $b+1$. At target sparsity $s$ in every layer, set $\\hat W_k=(W_k+\\tilde\\Phi_{k,g(s)})\\odot M_k(s)$, solving the block surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I43",
+   "kind": "implementation",
+   "title": "EPTS",
+   "text": "Process blocks $b=1,\\dots,L$ in order with dense stream $X_{\\mathcal B_b}$ and mixed stream $\\tilde X_n$: a dense pass caches $Y_n$ and $\\frac1M\\|X_{j,:}\\|_2^2$ for $s_{ij}$, keeping $\\max(1,\\lfloor(1-s)\\din\\rfloor)$ weights per row in $M_k(s)$. Init $A_{k,g}\\sim\\mathcal U(-1/\\sqrt{\\din},1/\\sqrt{\\din})$ and $B_{k,g}=0$, draw $s_g,s_g'$ by stratified sampling on shuffled sub-intervals of $\\mathcal S_g$, cosine-decay the Adam step size over $EN$ steps, and write $\\hat W_k$ in place.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); G = 7 sparsity intervals (0.0, 0.4], (0.4, 0.45], (0.45, 0.5], (0.5, 0.55], (0.55, 0.6], (0.6, 0.65], (0.65, 0.7] with mixer weights (0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2); rank r = 8 per group, A_{k,g} ~ U(-1/sqrt(din), 1/sqrt(din)) and B_{k,g} = 0 (seed 1024); dense-stream mean squared activations accumulated in fp64, row rank order via stable descending fp32 argsort; E = 10 epochs, batch size 1 (1280 steps/block), stratified uniform draws rounded to 1e-3 (with +1e-6 redraw if <= low), block forward/backward in bf16 with fp32 LoRA factors and Adam (lr = 1e-3, betas = (0.9, 0.999), eps = 1e-8, cosine decay to 0); low-group gate evaluated at s_0 = 0.3 on dense stream; readout at s = 0.5 activates groups 0, 1, 2 and writes fp16 weights.",
+   "assumptions": [],
+   "code": "code.py"
+  }
+ ],
+ "id": "C43",
+ "method": "EPTS",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:17 from papers/EPTS"
+}

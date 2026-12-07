@@ -1,0 +1,120 @@
+{
+ "title": "UniPruning: mirror-descent saliency anchored to stochastic RIA with accumulated-gradient Adam trajectory",
+ "short": "UniPruning",
+ "parent": "C34",
+ "branch_from": "C34/34.0",
+ "change": {
+  "assumption": "P1091",
+  "action": "replaced",
+  "summary": "Instead of adding a sparsity-inducing regulariser to auxiliary weights and projecting their final magnitudes, auxiliary linear weights evolve under the calibration loss while mirror-descent saliency matrices are anchored to a local weight-and-activation metric and thresholded onto the dense weights."
+ },
+ "paper": {
+  "title": "UniPruning: Unifying Local Metric and Global Feedback for Scalable Sparse LLMs",
+  "authors": "Ding, Qu, Geng, Shao & Fu",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2510.03291"
+ },
+ "pseudocode": "init tilde_theta = (tilde_W, phi) = theta, tilde_G = 0, Z_k = Gamma_k = m_k = v_k = 0  # S60, 60.1, 60.3\nfor n = 0 .. N - 1 on calibration sequence c_{n+1} (M_{n+1} tokens):  # 60.3, Q1421\n  accumulate G = tilde_G + grad_{tilde_theta} L_{c_{n+1}}(tilde_theta)  # 60.3, Q1420\n  collect mean squared layer inputs bar_x_j^2 = ||X_{k,j,:}^{(n)}||_2^2 / M_{n+1} under tilde_theta  # 60.2, I60\n  tilde_G = min(1, c_max / ||G||_2) * G across all parameters  # 60.3, Q1420\n  for each linear layer k = 1 .. K:  # 60.1, Q1\n    if n < N - 1: draw random tau_k-subsets R_i, C_j; form S_k^{(n)} = tilde_S / mean(tilde_S)  # 60.2, Q1418, Q1419\n    update m_k, v_k and step tilde_W_k by bias-corrected Adam at rate eta_n  # 60.3, Q1421\n    if n < N - 1: Z_k <- Z_k + kappa * (S_k^{(n)} - Gamma_k)  # 60.1, Q1416\n    if n < N - 1: Gamma_k <- sign(Z_k) * max(|Z_k| - Q_lambda(|Z_k|), 0)  # 60.1, Q1417, R1235\nrestore dense weights W_k and non-linear parameters phi  # S60, P1092\nfor each linear layer k = 1 .. K: keep round((1 - s) * n_k) largest |Gamma_{k,ij}| in M_k; hat_W_k = W_k * M_k  # D60, Q1",
+ "core_code": [
+  "prune_model",
+  "stoch_ria",
+  "soft_threshold_quantile"
+ ],
+ "paper_vs_code": "The paper includes an alignment gradient in the weight update, resets task gradients each step, applies a fixed-parameter L1 proximal operator through step N, and thresholds |Gamma| globally; the official unstructured code computes S_k under no_grad, never zeros gradients between steps (clipping the running sum in place before stepping only the decoder linear weights with bias-corrected Adam), soft-thresholds Z_k at the lambda-quantile of |Z_k| for N-1 updates, and keeps the top round((1-s)*n_k) entries of |Gamma_k| per layer.",
+ "nodes": [
+  {
+   "id": "S60",
+   "kind": "surrogate",
+   "title": "Local-metric-anchored saliency search",
+   "text": "With auxiliary linear weights $\\tilde W=(\\tilde W_1,\\dots,\\tilde W_K)$, saliency matrices $\\Gamma_k\\in\\mathbb R^{\\dout\\times\\din}$, local maps $S_k(\\tilde W_k,X_k)\\in\\mathbb R_{\\ge 0}^{\\dout\\times\\din}$, $\\rho\\gt 0$ and sparsity regulariser $\\Omega(\\Gamma_k)$, solve $\\min_{\\tilde W,\\Gamma}\\mathcal L_{\\mathcal C}(\\tilde W)+\\sum_{k=1}^K(\\frac{\\rho}{2}\\|\\Gamma_k-S_k(\\tilde W_k,X_k)\\|_F^2+\\Omega(\\Gamma_k))$, thresholding $|\\Gamma_k|$ to masks $M_k$ ($\\hat W_k=W_k\\odot M_k$) subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "P1091",
+     "text": "Minimising $\\mathcal L_{\\mathcal C}(\\tilde W)+\\sum_k(\\frac{\\rho}{2}\\|\\Gamma_k-S_k\\|_F^2+\\Omega(\\Gamma_k))$ ($\\rho\\gt 0$) over auxiliary $\\tilde W_k$ and saliencies $\\Gamma_k$, with local map $S_k$ and penalty $\\Omega$, approximates the optimal mask."
+    },
+    {
+     "id": "P1092",
+     "text": "Allowing auxiliary linear weights $\\tilde W_k$ to evolve under $\\mathcal L_{\\mathcal C}$ during search while restoring the kept weights to the frozen dense weights $W_k$ exposes saliencies $\\Gamma_k$ to loss feedback without altering kept weights."
+    }
+   ]
+  },
+  {
+   "id": "60.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Mirror-descent quantile soft-thresholding",
+   "text": "Dropping $\\nabla_{\\tilde W_k}\\|\\Gamma_k-S_k\\|_F^2$ decouples $\\tilde W_k$ from $\\Gamma_k$. Mirror descent on $\\Gamma_k$ from $Z_k=\\Gamma_k=0$ with step $\\kappa\\gt 0$ along $S_k-\\Gamma_k$ sets $Z_k\\gets Z_k+\\kappa(S_k-\\Gamma_k)$ and $\\Gamma_k\\gets\\arg\\min_U\\frac12\\|U-Z_k\\|_F^2+\\Omega(U)$. For $\\Omega(U)=q_k\\|U\\|_1$ at the $\\lambda$-quantile $q_k:=Q_\\lambda(|Z_k|)$, $\\Gamma_k=\\operatorname{sign}(Z_k)\\odot\\max(|Z_k|-q_k,0)$, and layer sparsity $s$ keeps the $\\operatorname{round}((1-s)n_k)$ largest $|\\Gamma_{k,ij}|$.",
+   "assumptions": [
+    {
+     "id": "Q1"
+    },
+    {
+     "id": "Q1416",
+     "text": "Ignoring the gradient of the local saliency map $S_k(\\tilde W_k,X_k)$ with respect to auxiliary weights $\\tilde W_k$ and accumulating $S_k-\\Gamma_k$ in a dual buffer $Z_k$ with step $\\kappa\\gt 0$ tracks saliency $\\Gamma_k$ along the weight trajectory."
+    },
+    {
+     "id": "Q1417",
+     "text": "Setting the $\\ell_1$ proximal threshold of dual buffer $Z_k$ to the $\\lambda$-quantile ($\\lambda\\in(0,1)$) of $|Z_k|$ at each mirror-descent step adaptively zeroes the weakest $\\lambda$ fraction of saliency entries."
+    }
+   ]
+  },
+  {
+   "id": "60.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Stochastic relative importance local metric",
+   "text": "On $c_{n+1}\\in\\mathcal C$ ($M_{n+1}$ tokens, input $X_k^{(n)}$), draw uniform $\\tau_k$-subsets $\\mathcal R_i$ of row $i$ and $\\mathcal C_j$ of col $j$ ($\\tau_k:=\\max(1,\\lfloor\\beta_s\\min(\\dout,\\din)\\rfloor)$). With $\\bar x_j^2:=\\|X_{k,j,:}^{(n)}\\|_2^2/M_{n+1}$ and $\\tilde S_{ij}:=(\\frac{|\\tilde w_{ij}|}{\\sum_{p\\in\\mathcal C_j}|\\tilde w_{pj}|}+\\frac{|\\tilde w_{ij}|}{\\sum_{q\\in\\mathcal R_i}|\\tilde w_{iq}|})(\\bar x_j^2)^a$, set $S_{k,ij}^{(n)}:=n_k\\tilde S_{ij}/\\sum_{p,q}\\tilde S_{pq}$.",
+   "assumptions": [
+    {
+     "id": "Q1418",
+     "text": "Normalising auxiliary weight $|\\tilde w_{ij}|$ by the $\\ell_1$ sums over uniform random $\\tau_k$-subsets of its column and row ($\\tau_k=\\max(1,\\lfloor\\beta_s\\min(\\dout,\\din)\\rfloor)$, $\\beta_s\\in(0,1)$) is a stochastic heuristic for relative importance."
+    },
+    {
+     "id": "Q1419",
+     "text": "Heuristically multiplying each weight's stochastic relative importance by its channel's mean squared activation raised to $a\\gt 0$ and dividing by the layer mean score puts local saliency maps on a unit mean scale across layers and steps."
+    }
+   ]
+  },
+  {
+   "id": "60.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Accumulated-gradient Adam weight trajectory",
+   "text": "From $\\tilde\\theta=(\\tilde W,\\phi)=\\theta$ and $\\tilde G=m_k=v_k=0$, step $n=0,\\dots,N-1$ ($T_w:=\\lceil\\rho_w N\\rceil$) sets $\\eta_n:=\\eta\\frac{n}{T_w}$ ($n\\lt T_w$) or $\\eta\\frac{N-n}{N-T_w}$ ($n\\ge T_w$), adds $G:=\\tilde G+\\nabla_{\\tilde\\theta}\\mathcal L_{c_{n+1}}(\\tilde\\theta)$ and clips $\\tilde G\\gets\\min(1,c_{\\max}/\\|G\\|_2)G$. Step $\\tilde W_k$ by bias-corrected Adam (moments $m_k,v_k$, betas $\\beta_1,\\beta_2$, $\\epsilon$, rate $\\eta_n$) using $\\tilde G_{W_k}$, and for $n\\lt N-1$ update $Z_k,\\Gamma_k$.",
+   "assumptions": [
+    {
+     "id": "Q1420",
+     "text": "Accumulating per-sequence calibration gradients across steps without resetting and clipping the running sum in place to $\\ell_2$ norm $c_{\\max}\\gt 0$ over all parameters heuristically injects multi-step momentum into the auxiliary weight updates."
+    },
+    {
+     "id": "Q1421",
+     "text": "Updating only the auxiliary linear weights $\\tilde W_k$ by bias-corrected Adam with a linear warmup-decay schedule over one pass of the $N$ calibration sequences suffices to drive the local saliency trajectory and export $\\Gamma_k$ after $N-1$ updates."
+    }
+   ]
+  },
+  {
+   "id": "D60",
+   "kind": "design",
+   "title": "UniPruning",
+   "text": "From $\\tilde\\theta=\\theta$ and $\\tilde G=Z_k=\\Gamma_k=0$, for $n=0,\\dots,N-1$ on $c_{n+1}\\in\\mathcal C$, form $S_k^{(n)}$, step $\\tilde G,\\tilde W_k$ by Adam ($\\eta_n$), and for $n\\lt N-1$ set $Z_k\\gets Z_k+\\kappa(S_k^{(n)}-\\Gamma_k)$ and $\\Gamma_k\\gets\\operatorname{sign}(Z_k)\\odot\\max(|Z_k|-Q_\\lambda(|Z_k|),0)$. In layer $k=1,\\dots,K$ (sparsity $s$), score weights by $|\\Gamma_{k,ij}|$, keep the $\\operatorname{round}((1-s)n_k)$ largest at $\\hat w_{ij}=w_{ij}$ and zero the rest, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I60",
+   "kind": "implementation",
+   "title": "UniPruning",
+   "text": "Cast $\\tilde\\theta$ to bf16 and stream $c_{n+1}\\in\\mathcal C$ ($n=0,\\dots,N-1$): each step runs a train pass to add $\\nabla_{\\tilde\\theta}\\mathcal L_{c_{n+1}}(\\tilde\\theta)$ and an eval pass on $c_{n+1}$ to collect $\\bar x_j^2$. Floor the subset sums in $\\tilde S_{ij}$ at $\\epsilon_{\\text{sub}}$, add $\\epsilon_{\\text{clip}}$ to $\\|G\\|_2$ when clipping, and when $n_k\\gt M_{\\min}$ estimate $Q_\\lambda(|Z_k|)$ on $M_q$ random entries of $|Z_k|$ before restoring fp16 $W_k$ to apply $M_k$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0), streamed 1 window per step for STEPS = 128 steps (1 epoch); parameters and Adam states (m, v) in bf16 with fp32 updates, host-pinned fp32 z and gamma, and gradient checkpointing; Adam lr eta = 1e-4 with warmup ratio rho_w = 0.1 (T_w = 13 steps, step 0 has lr 0) and linear decay to 0, betas = (0.9, 0.999), eps = 1e-10, weight_decay = 0.0; gradients never zeroed between steps, clipped in place via clip_grad_norm_ at c_max = 1.0 (eps_clip = 1e-6); stochRIA subset ratio beta_s = 0.2, subset-sum floor eps_sub = 1e-12, activation exponent a = 0.35; mirror-descent step kappa = 0.01, quantile lambda = 0.001 estimated on M_q = 100000 random entries when n_k > M_min = 1000000 (RNG seed 42), gamma exported after N - 1 = 127 updates; per-layer topk keeps round((1 - s) * n_k) largest |gamma| on original fp16 weights.",
+   "assumptions": [
+    {
+     "id": "R1235",
+     "text": "Estimating the $\\lambda$-quantile of dual buffer magnitudes $|Z_k|$ on a uniform random subset of $M_q$ entries whenever $n_k\\gt M_{\\min}$ approximates the full-layer quantile at bounded sorting cost."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C60",
+ "method": "UniPruning",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:52 from papers/UniPruning"
+}

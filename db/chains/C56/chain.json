@@ -1,0 +1,65 @@
+{
+ "title": "STADE, row-wise weight pruning by input-channel variance",
+ "short": "STADE",
+ "parent": "C2",
+ "branch_from": "C2/2.2",
+ "change": {
+  "assumption": "Q1296",
+  "action": "added",
+  "summary": "Weights in each row are scored by input-channel variance rather than uncentered second moment, treating each weight's mean input contribution as absorbed by a row bias shift."
+ },
+ "paper": {
+  "title": "STADE: Standard Deviation as a Pruning Metric",
+  "authors": "Coello de Portugal Mecke, Alyoussef, Stubbemann, Koloiarov, Hanika & Schmidt-Thieme",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2503.22451"
+ },
+ "pseudocode": "for each decoder block b = 1..L in forward order:                              # C56/I56, R1\n  collect inputs X_tilde_k of block b on C through pruned blocks 1..b-1        # C56/I56, R1\n  for each linear layer k in block b with weights W in R^(dout x din):          # C1/1.2, Q1\n    for each input channel j = 1..din:                                          # C2/2.1, Q6\n      mu_j = (1 / M) * sum_t X_tilde_{j,t}                                      # C56/56.1\n      sigma_j^2 = (1 / M) * sum_t (X_tilde_{j,t} - mu_j)^2                      # C56/56.1, Q1296\n    for each output row i = 1..dout:                                            # C2/2.2, Q7\n      s_{ij} = w_{ij}^2 * sigma_j^2  for j = 1..din                             # C56/56.1, C56/D56, Q1296\n      P_i = indices of the floor(s * din) smallest s_{ij} in row i              # C56/D56\n      w_{i, P_i} <- 0  (kept weights and biases unchanged)                      # C56/D56, Q1297\n  propagate C through pruned block b                                            # C56/I56, R1",
+ "core_code": [
+  "prune",
+  "stade_mask"
+ ],
+ "paper_vs_code": "The paper (Eq. 4) shifts each row's bias by sum_{j in P_i} mu_j w_{ij} to compensate for the mean of the pruned weights, whereas the official code zeroes the masked weights before computing mu @ (W * W_mask)^T, adding an all-zero bias and leaving biases unchanged (matching the paper's Table 5 w/o-bias ablation).",
+ "nodes": [
+  {
+   "id": "56.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Bias-centered variance weight score",
+   "text": "With channel mean $\\mu_j:=\\frac1M\\sum_{t=1}^M X_{j,t}$ and variance $\\sigma_j^2:=\\frac1M\\sum_{t=1}^M(X_{j,t}-\\mu_j)^2=\\frac1M\\|X_{j,:}\\|_2^2-\\mu_j^2$, zeroing $w_{ij}$ with a row-bias shift $\\Delta b_i\\in\\mathbb R$ has mean error $\\frac1M\\|w_{ij}X_{j,:}-\\Delta b_i\\mathbf 1^\\top\\|_2^2=(\\Delta b_i-\\mu_j w_{ij})^2+w_{ij}^2\\sigma_j^2$. Setting $\\Delta b_i=\\mu_j w_{ij}$ leaves variance error $s_{ij}:=w_{ij}^2\\sigma_j^2$, while dropping $\\Delta b_i$ after scoring keeps biases unchanged.",
+   "assumptions": [
+    {
+     "id": "Q1296",
+     "text": "Scoring each weight $w_{ij}$ as if a row-bias shift absorbs its channel mean $\\mu_j:=\\frac1M\\sum_{t=1}^M X_{j,t}$, leaving only its variance error $w_{ij}^2\\sigma_j^2$ with $\\sigma_j^2:=\\frac1M\\|X_{j,:}\\|_2^2-\\mu_j^2$, better ranks uncentered inputs."
+    },
+    {
+     "id": "Q1297",
+     "text": "The net mean output shift $\\sum_{j\\in\\mathcal P_i}w_{ij}\\mu_j$ of the pruned weights $\\mathcal P_i$ in each row $i$, with channel mean $\\mu_j:=\\frac1M\\sum_{t=1}^M X_{j,t}$, is negligible, so omitting the row-bias compensation incurs negligible extra error."
+    }
+   ]
+  },
+  {
+   "id": "D56",
+   "kind": "design",
+   "title": "STADE",
+   "text": "Prune every linear layer $k=1,\\dots,K$ to sparsity $s$ independently within each output row $i=1,\\dots,\\dout$. From each input channel's mean $\\mu_j=\\frac1M\\sum_{t=1}^M X_{j,t}$ and variance $\\sigma_j^2=\\frac1M\\sum_{t=1}^M(X_{j,t}-\\mu_j)^2$, score each weight by $s_{ij}=w_{ij}^2\\sigma_j^2$, zero the $\\lfloor s\\din\\rfloor$ weights with the lowest scores $s_{ij}$ in each row $i$, and leave all kept weights unchanged ($\\hat w_{ij}=w_{ij}$) with no bias update, solving each row's centered diagonal surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I56",
+   "kind": "implementation",
+   "title": "STADE",
+   "text": "Process decoder blocks $b=1,\\dots,L$ in forward order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$ in $\\mu_j$ and $\\sigma_j^2$. In each layer, $w_{ij}^2$ is evaluated in the weight's half-precision dtype before multiplying by the single-precision variance $\\sigma_j^2$ (while the official post-masking bias update multiplies already-zeroed weights and is a no-op).",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0, M = 262,144 tokens); per-channel token mean and variance accumulated in fp64 (official code uses streaming fp32 sample variance over all M tokens, differing by the constant factor M / (M - 1)) and cast to fp32; W_ij^2 computed in native fp16 before multiplying by fp32 var_j; row threshold at the floor(din * s) lowest fp32 scores via stable sort; PAPER_BIAS = False (matching official post-zeroing no-op bias update).",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C56",
+ "method": "STADE",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:39 from papers/STADE"
+}

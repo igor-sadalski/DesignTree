@@ -1,0 +1,129 @@
+{
+ "title": "ProxSparse, 2:4 mask learning via cubic-regularised proximal Adam",
+ "short": "ProxSparse",
+ "parent": null,
+ "branch_from": "goal",
+ "change": null,
+ "paper": {
+  "title": "ProxSparse: Regularized Learning of Semi-Structured Sparsity Masks for Pretrained LLMs",
+  "authors": "Liu, Saha, Jia, Park, Huang, Sabach, Wang & Karypis",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2502.00258"
+ },
+ "pseudocode": "init auxiliary model (\\tilde W, \\tilde\\phi) <- (W, \\phi), Adam moments m <- 0, v <- 0  # S34, 34.3\nfor t = 0, ..., T_s - 1 on chunk c_{t+1} in C:  # 34.3, I34, R634\n    set warmup-linear lr \\eta_t from peak \\eta and warmup T_w = ceil(\\rho_w T_s)  # 34.3, Q668\n    g_t <- \\nabla_{\\tilde\\theta} L_{c_{t+1}}(\\tilde\\theta); clip \\tilde g_t <- min(1, c_max / ||g_t||_2) g_t  # 34.0, 34.3, Q668\n    update (\\tilde V, \\tilde\\phi) <- Adam((\\tilde W, \\tilde\\phi), \\tilde g_t, lr=\\eta_t)  # S34, P641, 34.3\n    for each linear layer k = 1, ..., K and 1x4 row group y = \\tilde v_g:  # 34.1, Q515, Q666\n        s <- sign(y); z, \\pi <- sort(|y|, descending); w^(2) <- (z_1, z_2, 0, 0)  # 34.2\n        for n in {3, 4}: init w = 0; sweep u = n, ..., 1: w_u <- max(z_u - \\lambda_1 \\sum_{p<q != u} w_p w_q, 0)  # 34.1, 34.2, Q665, Q667\n        pick w* = argmin_{w in {w^(2), w^(3), w^(4)}} 0.5 ||w - z||_2^2 + \\lambda_1 R_{2:4}(w); set \\tilde w_g <- s \\odot \\pi^{-1}(w*)  # 34.1, 34.2\nfor each linear layer k = 1, ..., K and 1x4 group g: M_g <- 1(|\\tilde w_g| in top-2 of |\\tilde w_g|)  # S34, D34, P640, Q515\nrestore non-pruned parameters \\phi and set \\hat W_k <- W_k \\odot M_k for k = 1, ..., K  # 34.0, D34, P490, P641",
+ "core_code": [
+  "prune_model",
+  "prox_op",
+  "alternate",
+  "objective"
+ ],
+ "paper_vs_code": "Paper Eq. (3) adds a frozen-weight regulariser \\lambda_2 Reg_{W_0}(W), whereas the code (and LLaMA-2-7B config) sets \\lambda_2 = 0 and updates all model parameters (including embeddings, normalisations and LM head) with AdamW before restoring them at the end. In Algorithm 2 (ALM), the paper initialises w_{1:S} = z_{1:S} and sweeps i = 1, ..., S until ||w' - w||_2 <= \\epsilon, whereas the code initialises w = 0 and sweeps in reverse order i = S, ..., 1 for at most 100 iterations until the matrix-summed l_1 change falls below 1e-8.",
+ "nodes": [
+  {
+   "id": "34.0",
+   "kind": "step",
+   "step_kind": "loss-derived",
+   "title": "Frozen-weight calibration mask objective",
+   "text": "Replace the test loss by the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta):=\\frac1N\\sum_{n=1}^N\\mathcal L_{c_n}(\\hat\\theta)$ and keep all dense model parameters frozen, restricting each pruned linear layer to a binary mask $M_k\\in\\{0,1\\}^{\\dout\\times\\din}$ applied entrywise to $W_k$ ($\\hat W_k=W_k\\odot M_k$): $\\min_{M=(M_1,\\dots,M_K)\\in\\{0,1\\}^{\\Nlin}}\\mathcal L_{\\mathcal C}(\\{W_k\\odot M_k\\}_{k=1}^K)$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "O1"
+    },
+    {
+     "id": "P1"
+    },
+    {
+     "id": "P490",
+     "text": "Zeroing a subset of linear-layer weights via binary masks $\\hat W_k=W_k\\odot M_k$ while keeping all unpruned weights and non-linear parameters frozen at $\\theta$ suffices to preserve model quality on the calibration loss."
+    }
+   ]
+  },
+  {
+   "id": "S34",
+   "kind": "surrogate",
+   "title": "Sparsity-regularised auxiliary weight search",
+   "text": "Introduce auxiliary parameters $\\tilde\\theta=(\\tilde W,\\tilde\\phi)$ (linear weights $\\tilde W=(\\tilde W_1,\\dots,\\tilde W_K)$ and non-pruned parameters $\\tilde\\phi$) and a continuous sparsity-inducing regulariser $R(\\tilde W_k)\\ge 0$ with weight $\\lambda_1\\gt 0$ to form the surrogate $\\min_{\\tilde\\theta=(\\tilde W,\\tilde\\phi)}\\mathcal L_{\\mathcal C}(\\tilde\\theta)+\\lambda_1\\sum_{k=1}^K R(\\tilde W_k)$, projecting the final $|\\tilde W_k|$ to binary masks $M_k$ with $\\hat W_k=W_k\\odot M_k$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "P640",
+     "text": "Relaxing binary mask search on $W_k$ to minimising $\\mathcal L_{\\mathcal C}(\\tilde\\theta)+\\lambda_1\\sum_k R(\\tilde W_k)$ ($\\lambda_1\\gt 0$) over auxiliary weights $\\tilde W_k$ and projecting $|\\tilde W_k|$ to $M_k$ approximates the optimal mask."
+    },
+    {
+     "id": "P641",
+     "text": "Allowing all auxiliary parameters $\\tilde\\theta=(\\tilde W,\\tilde\\phi)$ to drift from $\\theta$ without a frozen-weight tether during mask search before restoring kept weights and $\\tilde\\phi$ to $\\theta$ aids exploration without hurting the masked dense model."
+    }
+   ]
+  },
+  {
+   "id": "34.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "2:4 cubic regulariser and proximal splitting",
+   "text": "At $s=0.5$, split each row of $\\tilde W_k$ into $1\\times 4$ groups $g$ ($\\|M_g\\|_0=2$) and set $R(\\tilde W_k):=\\sum_g R_{2:4}(\\tilde w_g)$, with $R_{2:4}(w):=\\sum_{1\\le a\\lt b\\lt c\\le 4}|w_a w_b w_c|$ ($w\\in\\mathbb R^4$, zero iff $\\|w\\|_0\\le 2$). Alternating a step on $\\mathcal L_{\\mathcal C}(\\tilde\\theta)$ to $\\tilde V_k$ with $\\tilde w_g\\gets\\operatorname{prox}_{\\lambda_1 R_{2:4}}(\\tilde v_g):=\\arg\\min_{w\\in\\mathbb R^4}\\frac12\\|w-\\tilde v_g\\|_2^2+\\lambda_1 R_{2:4}(w)$ induces $2:4$ sparsity.",
+   "assumptions": [
+    {
+     "id": "Q515",
+     "text": "Restricting each $1\\times 4$ group of four consecutive weights in every row of $W_k$ to keep two nonzeros from the six patterns $\\mathcal S^{2:4}\\subset\\{0,1\\}^{1\\times 4}$ enforces hardware-friendly $2:4$ sparsity $s=0.5$ across all layers."
+    },
+    {
+     "id": "Q665",
+     "text": "Penalising each $1\\times 4$ weight group $w\\in\\mathbb R^4$ by the symmetric cubic polynomial $R_{2:4}(w):=\\sum_{1\\le a\\lt b\\lt c\\le 4}|w_a w_b w_c|$, which vanishes iff $\\|w\\|_0\\le 2$, smoothly shrinks the two smallest-magnitude entries toward zero."
+    },
+    {
+     "id": "Q666",
+     "text": "Alternating each smooth parameter update on the calibration loss with the exact groupwise proximal operator $\\operatorname{prox}_{\\lambda_1 R_{2:4}}$ at a fixed penalty $\\lambda_1\\gt 0$ on the linear layers progressively induces $2:4$ structure."
+    }
+   ]
+  },
+  {
+   "id": "34.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Enumerated reverse-sweep alternating minimisation",
+   "text": "For $y\\in\\mathbb R^4$, let $s=\\operatorname{sign}(y)$ and sort $|y|$ descending to $z_1\\ge z_2\\ge z_3\\ge z_4$ via $\\pi$. On $\\mathbb R_{\\ge 0}^4$, $\\frac12\\|w-z\\|_2^2+\\lambda_1 R_{2:4}(w)$ is minimised among $w^{(2)}:=(z_1,z_2,0,0)$ and $w^{(n)}$ ($n\\in\\{3,4\\}$), found from $w=0$ by up to $T_{\\text{prox}}$ sweeps over $u=n,\\dots,1$ of $w_u\\gets\\max(z_u-\\lambda_1\\sum_{p\\lt q\\le n,\\,p,q\\ne u}w_p w_q,0)$ until $\\|w-w_{\\text{prev}}\\|_1\\lt\\epsilon_{\\text{prox}}$; return $s\\odot\\pi^{-1}(w^{(n^*)})$.",
+   "assumptions": [
+    {
+     "id": "Q667",
+     "text": "Solving the 3-sparse and 4-sparse subproblems of $\\operatorname{prox}_{\\lambda_1 R_{2:4}}$ by reverse-sweep coordinate soft-thresholding from zero (up to $T_{\\text{prox}}$ sweeps, tolerance $\\epsilon_{\\text{prox}}$) finds the proximal minimum."
+    }
+   ]
+  },
+  {
+   "id": "34.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Warmup-linear Adam steps with gradient clipping",
+   "text": "From $\\tilde\\theta=\\theta$, for $t=0,\\dots,T_s-1$ on $c_{t+1}\\in\\mathcal C$ with warmup $T_w:=\\lceil\\rho_w T_s\\rceil$, set $\\eta_t:=\\eta t/T_w$ ($t\\lt T_w$) or $\\eta(T_s-t)/(T_s-T_w)$ ($t\\ge T_w$). Clip $g_t:=\\nabla_{\\tilde\\theta}\\mathcal L_{c_{t+1}}(\\tilde\\theta)$ to $\\tilde g_t:=\\min(1,c_{\\max}/\\|g_t\\|_2)g_t$ ($c_{\\max}\\gt 0$), update $\\tilde\\theta$ by one Adam step at rate $\\eta_t$ to get $\\tilde V_k$, and set $\\tilde W_k\\gets\\operatorname{prox}_{\\lambda_1 R_{2:4}}(\\tilde V_k)$.",
+   "assumptions": [
+    {
+     "id": "Q668",
+     "text": "Running $T_s$ single-sequence Adam steps with $\\ell_2$ gradient clipping and a linear warmup-decay schedule on $\\mathcal L_{\\mathcal C}(\\tilde\\theta)$ before each proximal step suffices to separate the top two magnitudes per group."
+    }
+   ]
+  },
+  {
+   "id": "D34",
+   "kind": "design",
+   "title": "ProxSparse",
+   "text": "Set $\\tilde\\theta=(\\tilde W,\\tilde\\phi)=\\theta$. For $t=0,\\dots,T_s-1$, clip $\\nabla_{\\tilde\\theta}\\mathcal L_{c_{t+1}}(\\tilde\\theta)$ to $c_{\\max}$, update $\\tilde\\theta$ by Adam at rate $\\eta_t$, and apply $\\operatorname{prox}_{\\lambda_1 R_{2:4}}$ per $1\\times 4$ group of $\\tilde W_k$. At step $T_s$, in each layer $k$ (sparsity $s$) and $1\\times 4$ group $g$, score weights by $|\\tilde w_{g,u}|$, zero the 2 lowest in $M_k$, and set $\\hat W_k=W_k\\odot M_k$ (restoring $\\phi$), solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I34",
+   "kind": "implementation",
+   "title": "ProxSparse",
+   "text": "Slice the $N$ sequences of $\\mathcal C$ into non-overlapping $L_{\\text{ctx}}$-token chunks, shuffle them once, and stream the first $T_s$ chunks (batch size $1$). Cast $\\tilde\\theta$ to bf16 and run both Adam (moments $m,v$, grad-norm clip denominator guarded by $+\\epsilon_{\\text{clip}}$) and the proximal sweeps (halting when the layer-summed $\\ell_1$ change is below $\\epsilon_{\\text{prox}}$) in bf16; finally apply each group's top-2 mask $M_k$ to the saved fp16 $W_k$ and restore $\\phi$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0) sliced into 512 non-overlapping 512-token chunks (L_ctx = 512), shuffled with seed 42, first T_s = 400 chunks used (batch size 1, 1 pass); all parameters and AdamW states in bf16 (rotary buffers in fp32, gradient checkpointing enabled, no autocast); AdamW lr eta = 1e-4, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.0, warmup ratio rho_w = 0.1 (T_w = 40, step 0 has lr 0), global grad clip c_max = 1.0 with eps_clip = 1e-6; proximal penalty lambda_1 = 0.25, T_prox = 100 sweeps, layer-summed l1 tolerance eps_prox = 1e-8, strict < tie-breaking across n in {2, 3, 4}; topk(2) mask on |W| applied to original fp16 weights.",
+   "assumptions": [
+    {
+     "id": "R634",
+     "text": "Streaming a single pass of $T_s$ randomly ordered $L_{\\text{ctx}}$-token sub-sequences sliced from $\\mathcal C$ approximates independent calibration-sequence gradients at lower memory cost than full-window passes."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C34",
+ "method": "ProxSparse",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:05 from papers/ProxSparse"
+}

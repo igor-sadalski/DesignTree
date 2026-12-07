@@ -1,0 +1,147 @@
+{
+ "title": "BESA, block-wise reconstruction with differentiable Wanda-ordered row sparsity allocation",
+ "short": "BESA",
+ "parent": null,
+ "branch_from": "goal",
+ "change": null,
+ "paper": {
+  "title": "BESA: Pruning Large Language Models with Blockwise Parameter-Efficient Sparsity Allocation",
+  "authors": "Xu, Shao, Chen, Tang, Zhang, Gao, An, Qiao & Luo",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2402.16880"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:\n  push C through pruned blocks 1..b-1 to record dense block outputs Y_b^{(n)} and layer channel norms ||tilde X_{j,:}||_2  # 20.1, S20, R1\n  for each layer k in B_b and row i, sort s_{ij} = |w_{ij}| ||tilde X_{j,:}||_2 ascending to get ranks r_{ij} and init theta_i = 0  # 20.3, Q247\n  init Prodigy states m = v = u = 0, nu = 0, d = d_0 on all row parameters theta in B_b  # 20.5\n  for epoch = 1, ..., E and sequence n = 1, ..., N:\n    beta_i = softmax(sigmoid(theta_i)); alpha_i = beta_i^T p; M_{ij} = 1(r_{ij} >= floor(alpha_i d_in))  # 20.3, Q248\n    P_{ij} = 1 - sum_d beta_{i,d} 1(r_{ij} < floor(p_d d_in)); tilde M_{ij} = M_{ij} - sg(P_{ij}) + P_{ij}  # 20.3, Q248\n    hat Y_b^{(n)} = F_b(tilde X_{B_b}^{(n)}; W_b o tilde M_b); S_b = sum_{k in B_b} (d_in / n_blk) sum_i alpha_i  # 20.2, 20.4, Q245, Q246\n    ell_b^{(n)} = (1/d) sum_c ||Y_{b,c,:}^{(n)} - hat Y_{b,c,:}^{(n)}||_2^2 / ||Y_{b,c,:}^{(n)}||_2^2 + beta_sp ((S_b - s)/s)^2  # 20.4, Q249, Q250\n    compute g = grad_theta ell_b^{(n)} (via loss scaler) and update (m, v, u, nu, d, theta) by one Prodigy step  # 20.5, I20, Q251\n  set final alpha_i = softmax(sigmoid(theta_i))^T p and zero weights with r_{ij} < floor(alpha_i d_in) in each row i  # D20, I20",
+ "core_code": [
+  "prune_model",
+  "layer_fn",
+  "mask",
+  "step"
+ ],
+ "paper_vs_code": "The paper minimises unnormalised block Frobenius error plus a penalty on hard zero counts over D = 100 candidates with beta_D = 0, plain softmax weights, and pruning where P_{ij} >= alpha_i; the code normalises each block output channel by its per-window L2 norm (averaged over d channels), penalises relative soft block sparsity ((S_b - s)/s)^2, uses D = 101 candidates 1.00..0.00 with softmax(sigmoid(theta_i)), and zeroes the floor(alpha_i d_in) lowest-Wanda weights per row.",
+ "nodes": [
+  {
+   "id": "20.1",
+   "kind": "step",
+   "step_kind": "loss-derived",
+   "title": "Local quadratic loss per decoder block",
+   "text": "Replace the test loss by $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ and expand it to second order around $\\theta$ over decoder blocks $\\mathcal B_1,\\dots,\\mathcal B_L$: $\\mathcal L_{\\mathcal C}(\\hat\\theta)-\\mathcal L_{\\mathcal C}(\\theta)\\approx\\frac12\\sum_{b=1}^L\\delta_b^\\top\\mathbf H_b\\delta_b$, where $\\mathcal W_b:=(W_k)_{k\\in\\mathcal B_b}$ are block $b$'s linear weights, $\\delta_b:=\\vecop(\\hat{\\mathcal W}_b-\\mathcal W_b)$ and $\\mathbf H_b:=\\nabla^2_{\\mathcal W_b}\\mathcal L_{\\mathcal C}(\\theta)$.",
+   "assumptions": [
+    {
+     "id": "O1"
+    },
+    {
+     "id": "P1"
+    },
+    {
+     "id": "P2"
+    },
+    {
+     "id": "P3"
+    },
+    {
+     "id": "P220",
+     "text": "Weights of different decoder blocks do not interact in the calibration loss, i.e. the off-diagonal decoder-block blocks of $\\nabla^2_\\theta\\mathcal L_{\\mathcal C}(\\theta)$ are zero."
+    }
+   ]
+  },
+  {
+   "id": "S20",
+   "kind": "surrogate",
+   "title": "Block-wise output reconstruction",
+   "text": "Let $X_{\\mathcal B_b}\\in\\mathbb R^{d\\times M}$ be decoder block $b$'s inputs on $\\mathcal C$ under $\\theta$ ($d$ hidden channels) and $Y_{\\mathcal B_b}:=F_b(X_{\\mathcal B_b};\\mathcal W_b)\\in\\mathbb R^{d\\times M}$ its outputs under block map $F_b$. With $\\delta_b^\\top\\mathbf H_b\\delta_b=c\\|Y_{\\mathcal B_b}-F_b(X_{\\mathcal B_b};\\hat{\\mathcal W}_b)\\|_F^2$ ($c\\gt 0$), the surrogate is $\\min_{\\hat\\theta}\\sum_{b=1}^L\\|Y_{\\mathcal B_b}-F_b(X_{\\mathcal B_b};\\hat{\\mathcal W}_b)\\|_F^2$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "P221",
+     "text": "The quadratic loss of decoder block $b$ in its weights $\\mathcal W_b$ is proportional to the squared error $c\\|F_b(X_{\\mathcal B_b};\\mathcal W_b)-F_b(X_{\\mathcal B_b};\\hat{\\mathcal W}_b)\\|_F^2$ ($c\\gt 0$) of block map $F_b$ on inputs $X_{\\mathcal B_b}$."
+    }
+   ]
+  },
+  {
+   "id": "20.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Independent block-wise mask reconstruction",
+   "text": "Each identical decoder block $b=1,\\dots,L$ holds $n_{\\text{blk}}:=\\Nlin/L=\\sum_{k\\in\\mathcal B_b}n_k$ linear weights. Imposing sparsity $s$ in every block $b$ and restricting $\\hat W_k=W_k\\odot M_k$ with binary masks $M_k\\in\\{0,1\\}^{\\dout\\times\\din}$ decouples the surrogate into $L$ block problems: $\\min_{\\mathcal M_b}\\|Y_{\\mathcal B_b}-F_b(X_{\\mathcal B_b};\\mathcal W_b\\odot\\mathcal M_b)\\|_F^2$ subject to $\\sum_{k\\in\\mathcal B_b}\\|M_k\\|_0\\le(1-s)n_{\\text{blk}}$, where $\\mathcal M_b:=(M_k)_{k\\in\\mathcal B_b}$.",
+   "assumptions": [
+    {
+     "id": "Q245",
+     "text": "Every decoder block $b\\in\\{1,\\dots,L\\}$ of $n_{\\text{blk}}:=\\Nlin/L$ linear weights is pruned to the same target sparsity $s$, i.e. $\\sum_{k\\in\\mathcal B_b}\\|\\hat W_k\\|_0=(1-s)n_{\\text{blk}}$."
+    },
+    {
+     "id": "Q246",
+     "text": "Restricting each pruned linear layer to binary weight masking $\\hat W_k=W_k\\odot M_k$ ($M_k\\in\\{0,1\\}^{\\dout\\times\\din}$) without adjusting kept weights incurs negligible extra block reconstruction error."
+    }
+   ]
+  },
+  {
+   "id": "20.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Differentiable Wanda-ordered row masks",
+   "text": "In $k\\in\\mathcal B_b$, rank row $i$ ascending by $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$ as $r_{ij}\\in\\{0,\\dots,\\din-1\\}$. With $p_d:=1-\\frac{d-1}{D-1}$ ($d=1,\\dots,D$), $\\sigma(u):=(1+e^{-u})^{-1}$ and $\\beta_i:=\\operatorname{softmax}(\\sigma(\\vartheta_i))$ ($\\vartheta_i\\in\\mathbb R^D$), set $\\alpha_i:=\\beta_i^\\top p$, $M_{ij}:=\\mathbf 1(r_{ij}\\ge\\lfloor\\alpha_i\\din\\rfloor)$, $P_{ij}:=1-\\sum_{d=1}^D\\beta_{i,d}\\mathbf 1(r_{ij}\\lt\\lfloor p_d\\din\\rfloor)$ and $\\tilde M_{ij}:=M_{ij}-\\operatorname{sg}(P_{ij})+P_{ij}$.",
+   "assumptions": [
+    {
+     "id": "Q247",
+     "text": "Within each output row $i$, optimal block-reconstruction masks only zero a prefix of weights with the smallest diagonal reconstruction scores $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$."
+    },
+    {
+     "id": "Q248",
+     "text": "Heuristically setting row sparsity $\\alpha_i=\\beta_i^\\top p$ ($p\\in[0,1]^D$) with sigmoid-softmax weights $\\beta_i$ and differentiating the rank-$r_{ij}$ mask via $1-\\sum_d\\beta_{i,d}\\mathbf 1(r_{ij}\\lt\\lfloor p_d\\din\\rfloor)$ allows gradient search."
+    }
+   ]
+  },
+  {
+   "id": "20.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Channel-normalised penalized block loss",
+   "text": "With $S_b(\\vartheta):=\\frac{1}{n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\din\\sum_{i=1}^{\\dout}\\alpha_i$, dense $Y_b^{(n)}$ and $\\hat Y_b^{(n)}:=F_b(X_{\\mathcal B_b}^{(n)};\\mathcal W_b\\odot\\tilde{\\mathcal M}_b)$ on $c_n\\in\\mathcal C$, normalising channels $c=1,\\dots,d$ by $\\|Y_{b,c,:}^{(n)}\\|_2$ with penalty $\\beta_{\\text{sp}}\\gt 0$ gives $\\ell_b^{(n)}(\\vartheta):=\\frac1d\\sum_{c=1}^d\\frac{\\|Y_{b,c,:}^{(n)}-\\hat Y_{b,c,:}^{(n)}\\|_2^2}{\\|Y_{b,c,:}^{(n)}\\|_2^2}+\\beta_{\\text{sp}}((S_b(\\vartheta)-s)/s)^2$.",
+   "assumptions": [
+    {
+     "id": "Q249",
+     "text": "Normalising each decoder-block output channel by its per-sequence dense $\\ell_2$ norm and averaging over the $d$ channels equalises reconstruction loss scales across channels and blocks with large-magnitude features."
+    },
+    {
+     "id": "Q250",
+     "text": "Replacing the hard block $\\ell_0$ constraint by a quadratic penalty $\\beta_{\\text{sp}}((S_b(\\vartheta)-s)/s)^2$ ($\\beta_{\\text{sp}}\\gt 0$) on the parameter-weighted mean soft row sparsity $S_b(\\vartheta)$ enforces target sparsity $s$ differentiably."
+    }
+   ]
+  },
+  {
+   "id": "20.5",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Prodigy adaptive step-size updates",
+   "text": "Init $\\vartheta=m=v=u=0$, $\\nu=0$, $d=d_0\\gt 0$. For $E$ epochs of $n=1,\\dots,N$, with $g:=\\nabla_\\vartheta\\ell_b^{(n)}(\\vartheta)$, $\\eta,\\gamma_{\\text{d}},\\epsilon\\gt 0$, $\\beta_1,\\beta_2\\in(0,1)$, update $m\\gets\\beta_1 m+d(1-\\beta_1)g$, $v\\gets\\beta_2 v+d^2(1-\\beta_2)g\\odot g$, $u\\gets\\sqrt{\\beta_2}u+\\frac{d^2\\eta}{d_0}g$, $\\nu\\gets\\sqrt{\\beta_2}\\nu-\\frac{d^2\\eta}{d_0}\\langle g,\\vartheta\\rangle$, $d'\\gets\\max(d,\\gamma_{\\text{d}}\\nu/\\|u\\|_1)$, $\\vartheta\\gets\\vartheta-d\\eta m/(\\sqrt{v}+d'\\epsilon)$, $d\\gets d'$.",
+   "assumptions": [
+    {
+     "id": "Q251",
+     "text": "Heuristically updating the row mask parameters $\\vartheta$ by one adaptive gradient step per calibration sequence with a step-size scale $d$ estimated from parameter displacements $\\langle g,-\\vartheta\\rangle$ converges to a low-error block mask."
+    }
+   ]
+  },
+  {
+   "id": "D20",
+   "kind": "design",
+   "title": "BESA",
+   "text": "In block $b=1,\\dots,L$, rank each row $i$ of $k\\in\\mathcal B_b$ by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ as $r_{ij}$ and train $\\vartheta$ over $E$ epochs of $n=1,\\dots,N$ on $\\ell_b^{(n)}(\\vartheta)$ via $\\tilde M_{ij}$. With the final $\\alpha_i=\\operatorname{softmax}(\\sigma(\\vartheta_i))^\\top p$, zero the $\\lfloor\\alpha_i\\din\\rfloor$ lowest-scored weights ($r_{ij}\\lt\\lfloor\\alpha_i\\din\\rfloor$) in row $i$ (setting row and layer sparsities) and keep $\\hat w_{ij}=w_{ij}$, solving the block surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I20",
+   "kind": "implementation",
+   "title": "BESA",
+   "text": "Process blocks $b=1,\\dots,L$ in forward order; block $b$'s inputs $\\tilde X_{\\mathcal B_b}$ come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense), replacing $X_{\\mathcal B_b}$ in $Y_{\\mathcal B_b}=F_b(\\tilde X_{\\mathcal B_b};\\mathcal W_b)$ and each layer's channel norms $\\|\\tilde X_{j,:}\\|_2$. During training, $\\ell_b^{(n)}(\\vartheta)$ is scaled by a dynamic loss scale that halves and skips the $\\vartheta$ update whenever any gradient entry is non-finite.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); squared channel norms accumulated in fp32 as the mean over windows of the sum of squared token activations, Wanda row order via stable fp16 sort; D = 101 candidates from 1.00 to 0.00 (step 0.01); E = 1 epoch (batch size 1), L2_ALPHA = 1.0, beta_sp = 5.0; Prodigy lr eta = 1.0, beta_1 = 0.9, beta_2 = 0.999, d_0 = 1e-6, gamma_d = 5.0, eps = 1e-8; CUDA fp16 autocast during training with fp32 output-channel norms, initial loss scale 65536.0, final hard mask evaluated in fp32.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C20",
+ "method": "BESA",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:50 from papers/BESA"
+}

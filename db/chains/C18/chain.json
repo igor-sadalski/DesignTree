@@ -1,0 +1,80 @@
+{
+ "title": "AlphaPruning: block-wise sparsity allocation from spectral power-law exponents with Wanda",
+ "short": "AlphaPruning",
+ "parent": "C6",
+ "branch_from": "C6/6.2",
+ "change": {
+  "assumption": "Q185",
+  "action": "replaced",
+  "summary": "Instead of measuring a decoder block's pruning sensitivity by its fraction of activation-weighted weight outliers on the calibration set, it estimates each layer's prunability from the Hill power-law exponent of the upper tail of its weight matrix eigenspectrum."
+ },
+ "paper": {
+  "title": "AlphaPruning: Using Heavy-Tailed Self Regularization Theory for Improved Layer-wise Pruning of Large Language Models",
+  "authors": "Lu, Zhou, Liu, Wang, Mahoney & Yang",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2410.10912"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L and linear layer k in B_b:  # C6/6.1, Q15\n    lambda_1 <= ... <= lambda_{m_k} = eigvalsh(smaller of W_k W_k^T, W_k^T W_k)  # 18.1, I18\n    hat_lambda = 10^(left edge of fullest B-bin histogram of log10(lambda))  # 18.1, Q186\n    for candidate lambda_u in [log10(c_1 * hat_lambda), c_2 * hat_lambda] (u < m_k):  # 18.1, Q186\n        alpha_u = 1 + (m_k - u + 1) / sum_{v=u}^{m_k} ln(lambda_v / lambda_u)  # 18.1, Q185\n        D_u = max_{v>=u} |1 - (lambda_v / lambda_u)^(1 - alpha_u) - (v - u) / (m_k - u + 1)|  # 18.1, Q186\n    alpha^(k) = alpha_{argmin_u D_u};  q_b = mean_{k in B_b} alpha^(k)  # 18.1, 18.2\nr_b = 1 - tau + 2 * tau * (q_b - min_l q_l) / (max_l q_l - min_l q_l);  s_b = s * r_b / mean_l(r_l)  # 18.2, Q187\nfor each decoder block b = 1, ..., L in forward order:  # D18, I18, R1\n    collect pruned-stream inputs tilde_X_k of block b on calibration set C  # C1/S1, I18, R1\n    for each layer k in B_b and row i = 1, ..., d_out:  # C6/6.2, D18, Q6, Q16\n        zero the floor(s_b * d_in) weights with lowest s_{ij} = |w_{ij}| * ||tilde_X_{j,:}||_2  # C6/6.2, D18",
+ "core_code": [
+  "hill_alpha_peak",
+  "layer_summary",
+  "allocate",
+  "score"
+ ],
+ "paper_vs_code": "The paper states that the Fix-finger method sets the power-law threshold lambda_min at the ESD peak, whereas the code searches candidate eigenvalues in [log10(0.95 * xmin2), 1.5 * xmin2] (comparing log10(0.95 * xmin2) directly to unlogged eigenvalues) and picks the candidate minimising the Kolmogorov-Smirnov distance; for LLaMA-7B, the official script also loads precomputed layer alphas from disk.",
+ "nodes": [
+  {
+   "id": "18.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Spectral power-law exponent estimation",
+   "text": "From the eigenvalues $\\lambda_1\\le\\dots\\le\\lambda_{m_k}$ ($m_k:=\\min(\\dout,\\din)$) of $W_k^\\top W_k$, set $\\hat\\lambda:=10^e$ at the left edge $e$ of the fullest $B$-bin histogram of $\\log_{10}\\lambda_u$. Over $u\\lt m_k$ with $\\lambda_u\\in[\\log_{10}(c_1\\hat\\lambda),c_2\\hat\\lambda]$ and $n_u:=m_k-u+1$, set $\\alpha_u:=1+n_u/\\sum_{v=u}^{m_k}\\ln(\\lambda_v/\\lambda_u)$ and pick $\\alpha^{(k)}:=\\alpha_u$ minimising $D_u:=\\max_{v\\ge u}|1-(\\lambda_v/\\lambda_u)^{1-\\alpha_u}-(v-u)/n_u|$ ($\\alpha_u\\gt 1$).",
+   "assumptions": [
+    {
+     "id": "Q185",
+     "text": "The Hill power-law exponent $\\alpha^{(k)}$ fitted to the upper tail of the eigenvalues of $W_k^\\top W_k$ is a heuristic measure of layer $k$'s prunability, with smaller $\\alpha^{(k)}$ indicating a heavier spectral tail and higher sensitivity to pruning."
+    },
+    {
+     "id": "Q186",
+     "text": "Selecting the power-law tail threshold near the mode of a $B$-bin log-eigenvalue histogram by minimising the Kolmogorov-Smirnov distance to the Hill-fitted Pareto tail is a heuristic that isolates the heavy-tailed regime of a layer's spectrum."
+    }
+   ]
+  },
+  {
+   "id": "18.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Heavy-tail block sparsity allocation",
+   "text": "Average the spectral exponents of the linear layers in each decoder block $b=1,\\dots,L$ to form the block quality score $q_b:=\\frac{1}{|\\mathcal B_b|}\\sum_{k\\in\\mathcal B_b}\\alpha^{(k)}$. For spread hyperparameter $\\tau\\in(0,1)$, map $q_b$ affinely into $[1-\\tau,1+\\tau]$ via $r_b:=1-\\tau+2\\tau\\frac{q_b-\\min_l q_l}{\\max_l q_l-\\min_l q_l}$ and normalise across the $L$ identical blocks to allocate block sparsity $s_b:=s\\,r_b/\\left(\\frac1L\\sum_{l=1}^L r_l\\right)$, which satisfies $\\frac1L\\sum_{b=1}^L s_b=s$.",
+   "assumptions": [
+    {
+     "id": "Q187",
+     "text": "Heuristically mapping each decoder block's mean spectral exponent $q_b$ affinely into $[1-\\tau,1+\\tau]$ ($\\tau\\in(0,1)$) and normalising to mean sparsity $s$ allocates higher sparsity to lighter-tailed blocks while avoiding extreme block sparsities."
+    }
+   ]
+  },
+  {
+   "id": "D18",
+   "kind": "design",
+   "title": "AlphaPruning",
+   "text": "From the Hill exponents $\\alpha^{(k)}$, compute each block's mean $q_b$, ratio $r_b$, and sparsity $s_b=s\\,r_b/\\left(\\frac1L\\sum_{l=1}^L r_l\\right)$. Prune every layer $k\\in\\mathcal B_b$ to sparsity $s_b$ independently within each row $i=1,\\dots,\\dout$: score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, zero the $\\lfloor s_b\\din\\rfloor$ lowest scores in row $i$, and leave kept weights unchanged ($\\hat w_{ij}=w_{ij}$), which exactly minimises each row's diagonal reconstruction error.",
+   "assumptions": []
+  },
+  {
+   "id": "I18",
+   "kind": "implementation",
+   "title": "AlphaPruning",
+   "text": "On the dense model $\\theta$, each layer's eigenvalues $\\lambda_u$ are computed from the smaller of $W_k W_k^\\top,W_k^\\top W_k$ and floored at $\\lambda_{\\text{floor}}\\gt 0$ to fit $\\alpha^{(k)}$ and $q_b$ (using the cached $q_b$ if within tolerance). Blocks $b=1,\\dots,L$ are then pruned in forward order: the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$ in $|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); eigvalsh of the smaller of W_k W_k^T and W_k^T W_k in fp64, floored at lambda_floor = 1e-30 and cast to fp32; B = 100 log10 histogram bins, candidate range [log10(0.95 * xmin2), 1.5 * xmin2] (c_1 = 0.95, c_2 = 1.5, with log10 compared directly to eigenvalues as in esd_utils.py); LLaMA-7B cached block means LLAMA_7B_M used when mean |q_b - cached_b| < 0.12; block sparsities s_b in fp64 with tau = 0.2 (EPSILON); squared channel norms in fp32 as the mean over windows of token-summed squares; row threshold at the floor(din * s_b) lowest scores via stable fp32 sort.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C18",
+ "method": "AlphaPruning",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:34 from papers/AlphaPruning"
+}

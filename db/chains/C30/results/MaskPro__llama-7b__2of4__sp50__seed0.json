@@ -1,0 +1,20 @@
+{
+ "chain": "C30",
+ "run": "MaskPro__llama-7b__2of4__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000622297198,
+ "pattern": "2:4",
+ "ppl_wikitext2": 10.125664710998535,
+ "ppl_c4": 12.501222610473633,
+ "code_sha": "b8f7174060db946ec1645a8915c79090ad16521430b82b45feca81149a9e754f",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/MaskPro/code.py",
+ "finished": "2026-11-25 02:59:35",
+ "prune_s": 13124.383448746026,
+ "peak_gpu_gb": 47.923145216,
+ "se_wikitext2": 0.19940986827144117,
+ "se_c4": 0.2930437876096767,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/MaskPro__llama-7b__2of4__sp50__seed0/result.json"
+}

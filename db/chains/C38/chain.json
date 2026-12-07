@@ -1,0 +1,81 @@
+{
+ "title": "Sparsity-Whisperer: SparseGPT with a difference-informed Gram matrix on MLP gate and up projections",
+ "short": "Sparsity-Whisperer",
+ "parent": "C1",
+ "branch_from": "C1/1.4",
+ "change": {
+  "assumption": "Q785",
+  "action": "added",
+  "summary": "Replaces the input Gram matrix in the MLP gate and up projections by a trace-balanced convex combination of the standard Gram matrix and the within-sequence centered difference Gram matrix."
+ },
+ "paper": {
+  "title": "The Sparsity Whisperer",
+  "authors": "Kong, Subramanian, Adler, Alistarh, Gutfreund & Shavit",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2608.06630"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I38, R1\n    collect layer inputs X_k^{(n)} on calibration windows n = 1, ..., N through pruned blocks 1..b-1  # C1/S1, I38, R1\n    for each linear layer k in block b:  # C1/1.2, Q1\n        accumulate H_k = (2/N) sum_n X_k^{(n)} (X_k^{(n)})^T and centered X_{c,k}^{(n)} = X_k^{(n)} - mean_t(X_k^{(n)})  # C1/S1, 38.1, I38\n        accumulate H_{Delta,k} = (4/N) sum_n X_{c,k}^{(n)} (X_{c,k}^{(n)})^T  # 38.1, I38\n        if k is an MLP gate or up projection and tr(H_{Delta,k}) > 0:  # 38.2, Q785\n            H_k <- gamma * H_k + (1 - gamma) * (tr(H_k) / tr(H_{Delta,k})) * H_{Delta,k}  # 38.2, D38, Q785\n        damp H_k <- H_k + lambda_k I (doubling lambda_k if needed) and factor H_k^{-1} = U^T U  # C1/1.4, I38, Q3, R2\n        for each column block B_b of size B:  # D38, Q4, Q5\n            mask the floor(s * d_out * |B_b|) lowest w_{ij}^2 / U_{jj}^2 in W_{:,B_b}  # C1/1.3, C1/1.4, D38, Q2, Q4, Q5\n            for j in B_b in order, zero masked w_{ij} and set w_{i,j+1:d_in} -= (w_{ij} / U_{jj}) U_{j,j+1:d_in}  # C1/1.3, C1/1.4, D38, Q2, Q3",
+ "core_code": [
+  "prune",
+  "fasterprune",
+  "_diff"
+ ],
+ "paper_vs_code": "The paper's main experiments form pairwise input differences by sampling random token permutations within each calibration sequence on WikiText-2 train, whereas the released code defaults to the deterministic centered expectation over uniform within-sequence permutations (run here on 128 C4 train windows) and includes SparseGPT's dead-channel guard and exponential damping retries on Cholesky failure.",
+ "nodes": [
+  {
+   "id": "38.1",
+   "kind": "step",
+   "step_kind": "exact",
+   "title": "Expected within-sequence difference Gram",
+   "text": "On $c_n\\in\\mathcal C$ ($n=1,\\dots,N$) of $M_n$ tokens with inputs $X_k^{(n)}$ and a uniform token permutation $\\pi_n$, let $\\Delta X_k^{(n)}:=X_k^{(n)}-X_{k,\\pi_n}^{(n)}$. The expected output-difference error is $\\sum_{n=1}^N\\mathbb E_{\\pi_n}\\|(W_k-\\hat W_k)\\Delta X_k^{(n)}\\|_F^2=\\sum_{i=1}^{\\dout}(w_i-\\hat w_i)\\Sigma_{\\Delta,k}(w_i-\\hat w_i)^\\top$, where $\\Sigma_{\\Delta,k}:=2\\sum_{n=1}^N X_{c,k}^{(n)}(X_{c,k}^{(n)})^\\top$ and $X_{c,k}^{(n)}:=X_k^{(n)}-\\frac{1}{M_n}X_k^{(n)}\\mathbf 1\\mathbf 1^\\top$.",
+   "why": "Since $X_{k,\\pi_n}^{(n)}(X_{k,\\pi_n}^{(n)})^\\top=X_k^{(n)}(X_k^{(n)})^\\top$ and $\\mathbb E_{\\pi_n}[X_{k,\\pi_n}^{(n)}]=\\frac{1}{M_n}X_k^{(n)}\\mathbf 1\\mathbf 1^\\top$ under a uniform column permutation $\\pi_n$, $\\mathbb E_{\\pi_n}[\\Delta X_k^{(n)}(\\Delta X_k^{(n)})^\\top]=2 X_{c,k}^{(n)}(X_{c,k}^{(n)})^\\top$.",
+   "assumptions": []
+  },
+  {
+   "id": "38.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Difference-regularised MLP curvature",
+   "text": "For MLP gate and up layers $k\\in\\mathcal K_\\Delta$, with $\\gamma\\in(0,1)$ and $r_k:=\\operatorname{tr}(\\Sigma_k)/\\operatorname{tr}(\\Sigma_{\\Delta,k})$, set $\\tilde\\Sigma_k:=\\gamma\\Sigma_k+(1-\\gamma)r_k\\Sigma_{\\Delta,k}$, and $\\tilde\\Sigma_k:=\\Sigma_k$ for $k\\notin\\mathcal K_\\Delta$. Factoring $\\tilde\\Sigma_k^{-1}=U^\\top U$ ($U$ upper triangular) gives error $\\varepsilon_{ij}(A_j)=w_{ij}^2/U_{jj}^2$ and row step $-\\frac{w_{ij}}{U_{jj}}U_{j,j:}$.",
+   "assumptions": [
+    {
+     "id": "Q785",
+     "text": "Heuristically blending $\\Sigma_k$ in the MLP gate and up layers with the trace-matched within-sequence centered Gram matrix using weight $\\gamma\\in(0,1)$ preserves pairwise token output separations while keeping mean layer outputs aligned."
+    }
+   ]
+  },
+  {
+   "id": "D38",
+   "kind": "design",
+   "title": "Sparsity-Whisperer",
+   "text": "In layer $k$, set $\\tilde\\Sigma_k=\\gamma\\Sigma_k+(1-\\gamma)r_k\\Sigma_{\\Delta,k}$ if $k\\in\\mathcal K_\\Delta$ else $\\Sigma_k$, and $\\tilde\\Sigma_k^{-1}=U^\\top U$. Prune layer $k$ to sparsity $s$ over blocks $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$: score updated $W_{:,B_b}$ by $s_{ij}=w_{ij}^2/U_{jj}^2$, mask the $\\lfloor s\\dout|B_b|\\rfloor$ lowest, and for $j\\in B_b$ in order zero masked $w_{ij}$ and set $w_{i,j+1:\\din}\\gets w_{i,j+1:\\din}-\\frac{w_{ij}}{U_{jj}}U_{j,j+1:\\din}$, solving the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q4"
+    },
+    {
+     "id": "Q5"
+    }
+   ]
+  },
+  {
+   "id": "I38",
+   "kind": "implementation",
+   "title": "Sparsity-Whisperer",
+   "text": "Process blocks $b=1,\\dots,L$ in order; inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through pruned blocks $1,\\dots,b-1$ (block $b$ dense) and replace $X_k$. Over the $N$ windows, accumulate $\\frac{2}{N}\\Sigma_k$ and $\\frac{2}{N}\\Sigma_{\\Delta,k}$ from $\\tilde X_k$ (using $\\Sigma_k$ if $\\operatorname{tr}(\\Sigma_{\\Delta,k})\\le 0$), and damp $\\frac{2}{N}\\tilde\\Sigma_k$ by $\\lambda_k I$, a small fraction of its mean diagonal (doubling $\\lambda_k$ if Cholesky fails), before $U$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); DIFF_LAYERS = (mlp.up_proj, mlp.gate_proj) with gamma = 0.01 and centered within-window pairing; running window averages H = (2 / N) \\tilde X_k \\tilde X_k^T and H_diff = (4 / N) \\sum_n \\tilde X_{c,k}^{(n)} (\\tilde X_{c,k}^{(n)})^T in fp32 (TF32 disabled); dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0; damping factor percdamp = 0.01 of mean diagonal with up to 10 Cholesky retries (adding damp and doubling damp on LinAlgError); column block size B = 128, threshold by <= at index int(dout * |B_b| * s) of flattened sorted fp32 scores.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C38",
+ "method": "Sparsity-Whisperer",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:08 from papers/Sparsity-Whisperer"
+}

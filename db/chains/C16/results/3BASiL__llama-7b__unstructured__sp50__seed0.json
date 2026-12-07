@@ -1,0 +1,20 @@
+{
+ "chain": "C16",
+ "run": "3BASiL__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 1.2404251592764583e-06,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.313254356384277,
+ "ppl_c4": 8.185005187988281,
+ "code_sha": "c144b68051557c2e90e12314a5216a77c279b117834b7952b76e4998a4be6dee",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/3BASiL/code.py",
+ "finished": "2026-11-24 20:18:16",
+ "prune_s": 15615.950473163,
+ "peak_gpu_gb": 24.869990912,
+ "se_wikitext2": 0.11856022079094619,
+ "se_c4": 0.19723553170442298,
+ "kind": "sparse+lowrank",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/3BASiL__llama-7b__unstructured__sp50__seed0/result.json"
+}

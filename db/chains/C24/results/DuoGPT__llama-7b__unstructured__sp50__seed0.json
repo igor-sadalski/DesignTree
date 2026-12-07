@@ -1,0 +1,19 @@
+{
+ "chain": "C24",
+ "run": "DuoGPT__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000014149154406,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 8.872211456298828,
+ "ppl_c4": 11.136651039123535,
+ "code_sha": "4d80bcb4eaf32220fcdd376aedab3227de876d71f6f56475ded0fec22bf84d03",
+ "date": "2026-11-24",
+ "finished": "2026-11-24 14:34:50",
+ "prune_s": 758.0783965119917,
+ "peak_gpu_gb": 18.415130624,
+ "se_wikitext2": 0.17138459991640342,
+ "se_c4": 0.256708672089572,
+ "kind": "sparse+act-sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/DuoGPT__llama-7b__unstructured__sp50__seed0/result.json"
+}

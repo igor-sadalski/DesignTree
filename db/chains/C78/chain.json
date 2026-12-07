@@ -1,0 +1,67 @@
+{
+ "title": "RobOP: Frobenius-ball robust Gram regularisation with validation-tuned ALPS",
+ "short": "RobOP",
+ "parent": "C4",
+ "branch_from": "C4/4.3",
+ "change": {
+  "assumption": "Q1693",
+  "action": "added",
+  "summary": "It models finite-sample error in each layer's input Gram matrix inside a Frobenius-norm ball of radius proportional to its trace over the square root of the token count, tuning the radius scale on held-out calibration sequences before running the ADMM-CG solver."
+ },
+ "paper": {
+  "title": "A Robust Optimization Guided Pruning Framework for Vision and Large Language Models",
+  "authors": "Afriat, Hazimeh, Paparas & Mazumder",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/"
+ },
+ "pseudocode": "draw N calibration sequences C and N_val validation sequences C' from the calibration corpus  # O1, I78\nfor each candidate uncertainty scale \\gamma in \\Gamma:  # 78.1, D78\n  reset linear layers to dense weights W_k  # I78\n  for decoder block b = 1, ..., L in forward order:  # R1, I78\n    collect layer inputs \\tilde X_k and Gram matrix \\Sigma_k = \\tilde X_k \\tilde X_k^T on C  # C1/S1, R1, I78\n    for each linear layer k in block b:  # C1/1.2, Q1\n      set \\tilde\\Sigma_k(\\gamma) = \\Sigma_k + (\\gamma tr(\\Sigma_k)/\\sqrt{M}) I, D_k = diag(\\tilde\\Sigma_k(\\gamma))^{1/2}, \\bar\\Sigma_k = D_k^{-1}\\tilde\\Sigma_k(\\gamma)D_k^{-1}  # 78.1, Q1693, Q10\n      factor \\bar\\Sigma_k = Q \\Lambda Q^T and run ADMM updates of (B_k, Z_k, V_k) with flip-driven \\rho schedule  # C4/4.1, C4/4.2, Q9, Q11\n      fix support S_k = Supp(P_{k_s}(B_k)) and refine B_k on S_k via T_{cg} masked CG steps  # C4/4.3, D78, Q12, Q13\n      set \\hat W_k(\\gamma) = B_k D_k^{-1}  # C4/4.1, D78\n  evaluate validation loss L_{C'}(\\hat\\theta(\\gamma))  # 78.1, I78\nreturn \\hat\\theta(\\gamma^*) with minimal validation loss L_{C'}(\\hat\\theta(\\gamma))  # 78.1, D78",
+ "core_code": [
+  "_damp",
+  "robop_alps_solve",
+  "_cg_batch",
+  "prune_model"
+ ],
+ "paper_vs_code": "The paper derives three uncertainty sets (constant Frobenius ball, trace-scaled Frobenius ball, and eigenvalue box) and reports all three side by side at 60-80% sparsity; the executed code runs the trace-scaled Frobenius-ball regulariser (UNCERTAINTY_SET = \"trace\") and performs the 16-point gamma grid search on 1024 held-out C4-train windows in one job.",
+ "nodes": [
+  {
+   "id": "78.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Frobenius-ball robust Gram regularisation",
+   "text": "For error $\\Delta_k$ in $\\Sigma_k$ with $r_k(\\gamma):=\\gamma\\operatorname{tr}(\\Sigma_k)/\\sqrt{M}$ ($\\gamma\\gt 0$), $\\sum_{i=1}^{\\dout}\\max_{\\|\\Delta_k\\|_F\\le r_k(\\gamma)}(w_i-\\hat w_i)(\\Sigma_k+\\Delta_k)(w_i-\\hat w_i)^\\top=\\operatorname{tr}(\\Delta W_k(\\Sigma_k+r_k(\\gamma)I)\\Delta W_k^\\top)$. Thus $\\tilde\\Sigma_k(\\gamma):=\\Sigma_k+r_k(\\gamma)I$ replaces $\\Sigma_k$ in $D_k,\\bar\\Sigma_k$, with $\\gamma^*:=\\arg\\min_{\\gamma\\in\\Gamma}\\mathcal L_{\\mathcal C'}(\\hat\\theta(\\gamma))$ on validation set $\\mathcal C'$.",
+   "assumptions": [
+    {
+     "id": "Q1693",
+     "text": "Minimising each layer's worst-case reconstruction error over Gram perturbations $\\|\\Delta_k\\|_F\\le\\gamma\\operatorname{tr}(\\Sigma_k)/\\sqrt{M}$, with $\\gamma\\gt 0$ chosen on held-out calibration sequences, guards against finite-sample Gram noise."
+    }
+   ]
+  },
+  {
+   "id": "D78",
+   "kind": "design",
+   "title": "RobOP",
+   "text": "For $\\gamma\\in\\Gamma$ and layer $k$ (sparsity $s$), from $\\tilde\\Sigma_k(\\gamma)=\\Sigma_k+r_k(\\gamma)I$ and $\\bar\\Sigma_k=Q\\Lambda Q^\\top$, run ADMM with $Q(\\Lambda+\\rho I)^{-1}Q^\\top$, zero the $n_k-k_s$ lowest $|(B_k)_{ij}|$ to fix $\\mathcal S_k$, run up to $T_{\\text{cg}}$ masked CG steps (until $\\|(B_k\\bar\\Sigma_k-G_k)_{:,j}\\|_2\\le\\epsilon_{\\text{cg}}\\|(G_k)_{:,j}\\|_2$), and set $\\hat W_k(\\gamma)=B_k D_k^{-1}$. Keep $\\hat\\theta(\\gamma^*)$, solving the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q13"
+    }
+   ]
+  },
+  {
+   "id": "I78",
+   "kind": "implementation",
+   "title": "RobOP",
+   "text": "Draw $N+N_{\\text{val}}$ calibration sequences to form $\\mathcal C$ and $\\mathcal C'$. For each $\\gamma\\in\\Gamma$, reset to $\\theta$ and prune blocks $b=1,\\dots,L$ in order: inputs $\\tilde X_k$ from $\\mathcal C$ through pruned blocks $1,\\dots,b-1$ (block $b$ dense) replace $X_k$ in $\\tilde\\Sigma_k(\\gamma)$. Add $\\epsilon_{\\text{norm}}I$ to $D_k=\\operatorname{diag}(\\tilde\\Sigma_k(\\gamma))^{1/2}$ before $\\bar\\Sigma_k=Q\\Lambda Q^\\top$, and evaluate $\\mathcal L_{\\mathcal C'}(\\hat\\theta(\\gamma))$ to pick $\\gamma^*$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0, M = 262,144 tokens) and N_val = 1024 validation windows (windows 128..1151 of the same seed-0 C4 train draw); UNCERTAINTY_SET = \"trace\" with 16-point grid Gamma = {1e-7, 5e-7, 1e-6, 5e-6, 1e-5, 5e-5, 1e-4, 5e-4, 1e-3, 5e-3, 1e-2, 5e-2, 1e-1, 5e-1, 1.0, 5.0} selected by mean fp32 validation perplexity; token-summed Gram XtX in fp32 (allow_tf32 = False), channel norm guard eps_norm = 1e-8, eigh of normalized XtX in fp64 cast to fp32, k_s = round((1 - s) * n_k); ADMM rho_0 = 0.1, T_max = 300, u = 3, T_sw = 30, flip thresholds tau_1 = 0.1, tau_2 = 0.005, tau_s = 3e-4, multipliers gamma_1 = 1.3, gamma_2 = 1.2, gamma_3 = 1.1, gamma_d = 5, rho_max = 1e6; masked CG T_cg = 10, eps_cg = 1e-4 (zero-denominator guard 1e-8).",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C78",
+ "method": "RobOP",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-26 14:06 from removed/RobOP"
+}

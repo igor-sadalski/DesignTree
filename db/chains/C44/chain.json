@@ -1,0 +1,94 @@
+{
+ "title": "ISC (MixGPT): SparseGPT with combined OBD-OBS saliency and Hessian-trace mixed sparsity",
+ "short": "ISC",
+ "parent": "C1",
+ "branch_from": "C1/S1",
+ "change": {
+  "assumption": "Q965",
+  "action": "replaced",
+  "summary": "Replaces uniform layer sparsity and pure OBS saliency with per-layer sparsities ranked by absolute Hessian traces and a combined OBD-OBS saliency score."
+ },
+ "paper": {
+  "title": "One-Shot Sensitivity-Aware Mixed Sparsity Pruning for Large Language Models",
+  "authors": "Shao, Liu & Qian",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2310.09499"
+ },
+ "pseudocode": "for each decoder-block weight tensor p in P_B (linears and norms):  # 44.1, Q965\n    tau_p = |v_p^T (nabla^2_theta L_{c_1}(theta) v)_p| with Rademacher v in {-1,+1}^|theta|  # 44.1, I44\nfor each linear layer k = 1..K with strict-less rank r_k of tau_k in {tau_p}:  # 44.1, Q965\n    tilde_s_k = s + alpha * (1 - 2 * r_k / (P - 1));  s_k = tilde_s_k + s - sum_m(tilde_s_m * n_m) / N_lin  # 44.1, D44\nfor each decoder block b = 1..L and linear layer k in B_b on pruned-stream inputs tilde_X_k:  # I44, R1\n    H_k = (2 / N) * tilde_X_k * tilde_X_k^T + lambda_k * I;  factor H_k^-1 = U^T U (U upper triangular)  # 44.3, 44.4, I44, Q3, R2\n    for each column block B_m = {mB + 1 .. min((m + 1)B, d_in)}:  # D44, Q36, Q5\n        score W_{:,B_m} by s_ij = w_ij^2 * ((H_k)_jj + 1 / U_jj) and mask the floor(s_k * d_out * |B_m|) lowest  # 44.4, D44, Q966\n        for j in B_m: if masked, zero w_ij and set w_{i,j+1:d_in} -= (w_ij / U_jj) * U_{j,j+1:d_in}  # 44.2, 44.3, D44, Q2, Q3",
+ "core_code": [
+  "_hvp_traces",
+  "sensitivities",
+  "isc_prune",
+  "prune_model"
+ ],
+ "paper_vs_code": "In the ISC score, the paper writes w_ij^2 ((H_k)_jj + 1 / (H_k^-1)_jj), whereas the code uses the unsquared inverse-Cholesky diagonal w_ij^2 ((H_k)_jj + 1 / U_jj) whose balance depends on the 2/N scaling of H_k. For layer sparsity allocation, the paper divides the Hessian trace by parameter count and ranks only linear matrices, whereas the code uses unnormalised |tr(H_p)|, includes the two RMSNorm weight vectors per decoder block in the ranking, and requires an additive shift so the parameter-weighted mean sparsity equals s.",
+ "nodes": [
+  {
+   "id": "44.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Hessian-trace rank layer sparsity allocation",
+   "text": "For the $P$ decoder-block weight tensors $p\\in\\mathcal P_B$ (linears and norms), let $\\tau_p:=|\\operatorname{tr}(\\nabla^2_p\\mathcal L_{\\mathcal C}(\\theta))|$ and $r_k:=|\\{p\\in\\mathcal P_B:\\tau_p\\lt\\tau_k\\}|$. With $\\alpha\\in(0,1-s)$, $\\tilde s_k:=s+\\alpha(1-\\frac{2r_k}{P-1})$ and $s_k:=\\tilde s_k+s-\\frac{1}{\\Nlin}\\sum_{m=1}^K\\tilde s_m n_m$ decouple layer $k$ into $\\min_{\\hat W_k}\\sum_{i=1}^{\\dout}(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top$ subject to $\\|\\hat W_k\\|_0\\le(1-s_k)n_k$.",
+   "assumptions": [
+    {
+     "id": "Q965",
+     "text": "Heuristically mapping each layer's rank in the decoder blocks' Hessian traces $|\\operatorname{tr}(\\nabla^2_p\\mathcal L_{\\mathcal C}(\\theta))|$ affinely into $[s-\\alpha,s+\\alpha]$ ($\\alpha\\gt 0$) and shifting to mean $s$ prunes sensitive layers less."
+    }
+   ]
+  },
+  {
+   "id": "44.2",
+   "same_as": "C1/1.3"
+  },
+  {
+   "id": "44.3",
+   "same_as": "C1/1.4"
+  },
+  {
+   "id": "44.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Improved saliency criterion",
+   "text": "For the per-sequence objective $\\frac1N\\|(W_k-\\hat W_k)X_k\\|_F^2$ with Hessian $H_k:=\\frac2N\\Sigma_k$ and upper-triangular $U$ satisfying $H_k^{-1}=U^\\top U$ (leaving the suffix step $-\\frac{w_{ij}}{U_{jj}}U_{j,j:}$ unchanged), zeroing $w_{ij}$ without compensation adds $\\frac12(H_k)_{jj}w_{ij}^2$. Combining the uncompensated curvature $(H_k)_{jj}$ and root suffix curvature $U_{jj}^{-1}$ yields the weight score $s_{ij}:=w_{ij}^2((H_k)_{jj}+U_{jj}^{-1})$.",
+   "assumptions": [
+    {
+     "id": "Q966",
+     "text": "With $H_k:=\\frac2N\\Sigma_k$ and $H_k^{-1}=U^\\top U$ ($U$ upper triangular), heuristically scoring weights by $w_{ij}^2((H_k)_{jj}+U_{jj}^{-1})$ combines uncompensated curvature $(H_k)_{jj}$ and root suffix curvature $U_{jj}^{-1}$ to rank weights."
+    }
+   ]
+  },
+  {
+   "id": "D44",
+   "kind": "design",
+   "title": "ISC",
+   "text": "From the Hessian-trace ranks $r_k$, set layer $k$'s sparsity $s_k=\\tilde s_k+s-\\frac{1}{\\Nlin}\\sum_m\\tilde s_m n_m$, and factor $H_k^{-1}=U^\\top U$. Over blocks $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$, score updated $W_{:,B_b}$ by $s_{ij}=w_{ij}^2((H_k)_{jj}+U_{jj}^{-1})$ and mask the $\\lfloor s_k\\dout|B_b|\\rfloor$ lowest; for $j\\in B_b$ in order, zero masked $w_{ij}$ and set $w_{i,j+1:\\din}\\gets w_{i,j+1:\\din}-\\frac{w_{ij}}{U_{jj}}U_{j,j+1:\\din}$, solving the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q36"
+    },
+    {
+     "id": "Q5"
+    }
+   ]
+  },
+  {
+   "id": "I44",
+   "kind": "implementation",
+   "title": "ISC",
+   "text": "On $\\theta$, estimate $\\tau_p$ ($p\\in\\mathcal P_B$) by $|\\frac{1}{N_p N_w}\\sum_{v,c}v_p^\\top(\\nabla^2_\\theta\\mathcal L_c(\\theta)v)_p|$ over $N_p$ Rademacher probes $v\\in\\{\\pm 1\\}^{|\\theta|}$ and $N_w$ windows $c\\in\\mathcal C$ to set $s_k$. Then prune blocks $b=1,\\dots,L$ in order: inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$ (block $b$ dense) give $\\tilde H_k:=\\frac2N\\tilde X_k\\tilde X_k^\\top$, damped by $\\lambda_k I$ (a small fraction of its mean diagonal) before $(\\tilde H_k)_{jj}$ and $U$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); Hutchinson trace in fp32 on N_w = 1 window and N_p = 1 Rademacher probe (per-tensor RNG seed) over all model parameters, ranked via bisect_left across all P = 288 decoder-block .weight tensors (7 linears + 2 RMSNorms per block) with lower density bound LOWER = 0.4 (half-width alpha = 0.1 at s = 0.5) and shifted by S - overall (~+0.022); running average H = (2 / N) \\tilde X_k \\tilde X_k^T in fp32 (TF32 disabled), dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0, damping percdamp = 0.01 of mean diagonal (included in H_jj), column block size B = 128, threshold by <= at index int(dout * |B_b| * s_k) of flattened sorted fp32 scores.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C44",
+ "method": "ISC",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:24 from papers/ISC"
+}

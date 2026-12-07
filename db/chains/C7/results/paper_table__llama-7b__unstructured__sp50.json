@@ -1,0 +1,14 @@
+{
+ "chain": "C7",
+ "run": "paper_table__llama-7b__unstructured__sp50",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.1565,
+ "ppl_c4": 9.1369,
+ "code_sha": "9ecf3248ab6c4dadaa41586b85d4fb123931d05c1ff29b80ca0216e3addbc9fb",
+ "date": "2026-10-29",
+ "prune_s": 28.19,
+ "se_wikitext2": 0.1361,
+ "source": "our H100 run: Axiomatic-MLs-results-for-paper/llm weight prunning/runs/dsnot_wanda__llama-7b__unstructured__sp50__seed0/result.json"
+}

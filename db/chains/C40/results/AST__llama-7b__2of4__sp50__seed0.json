@@ -1,0 +1,20 @@
+{
+ "chain": "C40",
+ "run": "AST__llama-7b__2of4__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "2:4",
+ "ppl_wikitext2": 9.6923828125,
+ "ppl_c4": 11.60114860534668,
+ "code_sha": "e511d280b8b5c30684adb99a5e4151cd447477f14f425b3fe4b6381c324a1602",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/AST/code.py",
+ "finished": "2026-11-25 01:14:19",
+ "prune_s": 6605.041740848013,
+ "peak_gpu_gb": 58.314795008,
+ "se_wikitext2": 0.18329486819598165,
+ "se_c4": 0.2733209964115933,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/AST__llama-7b__2of4__sp50__seed0/result.json"
+}

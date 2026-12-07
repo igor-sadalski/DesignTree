@@ -1,0 +1,20 @@
+{
+ "chain": "C20",
+ "run": "BESA__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.4972417851803834,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.868309497833252,
+ "ppl_c4": 8.962790489196777,
+ "code_sha": "ac96507941fed97189c2b1d153fa05b246e0b8a3953373d6528692c22fa56ac7",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/BESA/code.py",
+ "finished": "2026-11-24 23:18:31",
+ "prune_s": 364.4033033700107,
+ "peak_gpu_gb": 16.65083392,
+ "se_wikitext2": 0.1294959303319584,
+ "se_c4": 0.20719325434652475,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/BESA__llama-7b__unstructured__sp50__seed0/result.json"
+}

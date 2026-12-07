@@ -1,0 +1,19 @@
+{
+ "chain": "C32",
+ "run": "OBR__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000063310633,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.355584621429443,
+ "ppl_c4": 9.318896293640137,
+ "code_sha": "f0bfac21245e3e777861554b51e66199c9e60af4f97934f4304b04e9071c63eb",
+ "date": "2026-11-24",
+ "finished": "2026-11-24 15:12:15",
+ "prune_s": 3086.45583529101,
+ "peak_gpu_gb": 25.878414848,
+ "se_wikitext2": 0.1368741665943798,
+ "se_c4": 0.213675312925729,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/OBR__llama-7b__unstructured__sp50__seed0/result.json"
+}

@@ -1,0 +1,20 @@
+{
+ "chain": "C51",
+ "run": "EBFT__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000007720808,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.858589172363281,
+ "ppl_c4": 8.85905933380127,
+ "code_sha": "82bfe4fcb7783877e9491ca7833bc86a45b109987c482d67c33a9b3bf4a366df",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/EBFT/code.py",
+ "finished": "2026-11-24 23:38:08",
+ "prune_s": 1091.8131202720106,
+ "peak_gpu_gb": 20.35916544,
+ "se_wikitext2": 0.1293707660105506,
+ "se_c4": 0.2045430315046505,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/EBFT__llama-7b__unstructured__sp50__seed0/result.json"
+}

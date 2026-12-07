@@ -1,0 +1,71 @@
+{
+ "title": "E-Sparse: entropy-augmented row-wise activation-weighted pruning",
+ "short": "E-Sparse",
+ "parent": "C2",
+ "branch_from": "C2/2.2",
+ "change": {
+  "assumption": "Q24",
+  "action": "added",
+  "summary": "Augments each input channel's L2 activation norm in the per-row weight score with the discrete Shannon entropy of its binned calibration activations."
+ },
+ "paper": {
+  "title": "E-Sparse: Boosting the Large Language Model Inference through Entropy-based N:M Sparsity",
+  "authors": "Li, Niu, Zhang, Liu, Zhu & Kang",
+  "year": 2023,
+  "url": "https://arxiv.org/abs/2310.15929"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I8, R1\n  push calibration set C through pruned blocks 1..b-1 to obtain layer inputs \\tilde X_k  # I8, R1\n  for each linear layer k in block b:  # C1/1.2, Q1\n    for each input channel j = 1, ..., \\din:  # C2/2.1, Q6\n      accumulate mean per-window squared norm a_j^2 = (1/N) ||\\tilde X_{j,:}||_2^2  # I8, R3\n      bin each window's \\tilde X_{j,:} into B equal-width bins on [min, max] and average H_j = -\\sum_{m=1}^B p_{jm} \\log p_{jm}  # 8.1, I8, Q23, R3\n    score each weight by s_{ij} = |w_{ij}| (H_j + \\alpha a_j)  # 8.1, D8, Q24\n    for each output row i = 1, ..., \\dout:  # C2/2.2, Q7\n      zero the \\lfloor s \\din \\rfloor weights with the lowest s_{ij} in row i and leave kept weights unchanged  # D8",
+ "core_code": [
+  "histc_bins",
+  "entropy_from_counts",
+  "bin_counts",
+  "score"
+ ],
+ "paper_vs_code": "The paper targets N:M sparsity and follows the entropy-augmented score with a two-stage channel permutation (Global Naive Shuffle and Local Block Shuffle), whereas the code implements the score alone (Table 4's Norm + Entropy setting) under per-row unstructured pruning without channel shuffling. The paper also leaves the histogram range, token pooling, and (in v2) the weight alpha = 70 unspecified; the code takes alpha = 70 from arXiv v1, bins each channel on its per-window [min, max] range, and uses Wanda's window-averaged root squared norm.",
+ "nodes": [
+  {
+   "id": "8.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Entropy-augmented channel importance",
+   "text": "For each input channel $j=1,\\dots,\\din$, partition the $M$ calibration activations $X_{j,:}$ into $B$ equal-width bins over $[\\min_t X_{j,t},\\max_t X_{j,t}]$ with empirical frequencies $p_{jm}$ ($m=1,\\dots,B$), and define its Shannon entropy $H_j:=-\\sum_{m=1}^B p_{jm}\\log p_{jm}$ (with $0\\log 0:=0$). Augmenting the channel norm $\\|X_{j,:}\\|_2$ in $\\sqrt{\\varepsilon_{ij}}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ with $H_j$ via a scale factor $\\alpha\\gt 0$ yields the weight score $s_{ij}:=|w_{ij}|\\,(H_j+\\alpha\\|X_{j,:}\\|_2)$.",
+   "assumptions": [
+    {
+     "id": "Q23",
+     "text": "The Shannon entropy $H_j:=-\\sum_{m=1}^B p_{jm}\\log p_{jm}$ of channel $j$'s activations $X_{j,:}$ binned into $B$ equal-width bins with frequencies $p_{jm}$ is a heuristic measure of intra-channel information richness beyond $\\|X_{j,:}\\|_2$."
+    },
+    {
+     "id": "Q24",
+     "text": "Heuristically replacing the channel norm $\\|X_{j,:}\\|_2$ in the root diagonal reconstruction error $|w_{ij}|\\,\\|X_{j,:}\\|_2$ by $H_j+\\alpha\\|X_{j,:}\\|_2$ with $\\alpha\\gt 0$ and channel entropy $H_j$ ranks weights by both entropy and amplitude."
+    }
+   ]
+  },
+  {
+   "id": "D8",
+   "kind": "design",
+   "title": "E-Sparse",
+   "text": "Prune every linear layer $k=1,\\dots,K$ to sparsity $s$ independently within each output row $i=1,\\dots,\\dout$. From each input channel's $B$-bin histogram entropy $H_j=-\\sum_{m=1}^B p_{jm}\\log p_{jm}$ and norm $\\|X_{j,:}\\|_2$, score each weight by $s_{ij}=|w_{ij}|\\,(H_j+\\alpha\\|X_{j,:}\\|_2)$, zero the $\\lfloor s\\din\\rfloor$ weights with the lowest scores $s_{ij}$ in each row $i$, and leave all kept weights unchanged ($\\hat w_{ij}=w_{ij}$), solving each row's diagonal surrogate with entropy-weighted channels.",
+   "assumptions": []
+  },
+  {
+   "id": "I8",
+   "kind": "implementation",
+   "title": "E-Sparse",
+   "text": "Process the decoder blocks $b=1,\\dots,L$ in forward order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$. Over the $N$ calibration windows, $\\|\\tilde X_{j,:}\\|_2$ is scaled by $1/\\sqrt{N}$ as the root mean of the per-window sums of squared token activations, and $H_j$ is computed as the mean of the per-window $B$-bin histogram entropies on each window's per-channel $[\\min,\\max]$ range.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); alpha = 70, B = 100 equal-width bins per channel (torch.histc bin rule in fp32 with [min - 1, max + 1] guard when min == max, natural log in fp64 cast to fp32); ENTROPY_MODE = \"window\" (default, averaging per-window entropies; \"pooled\" bins all M = 262,144 tokens at once); squared channel norms accumulated in fp32 as the mean over windows of the sum of squared token activations; row threshold at the floor(din * s) lowest fp32 scores via stable sort.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R3",
+     "text": "Computing each input channel's $B$-bin histogram entropy and squared $\\ell_2$ norm within each calibration sequence and averaging over the $N$ sequences in $\\mathcal C$ accurately estimates the channel statistics in a single streaming pass."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C8",
+ "method": "E-Sparse",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 14:30 from papers/E-Sparse"
+}

@@ -1,0 +1,20 @@
+{
+ "chain": "C77",
+ "run": "PERP__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5001333019276357,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.801332473754883,
+ "ppl_c4": 8.597674369812012,
+ "code_sha": "72e3d6c6e4daf05f9b53b93237b1fe9972cd635cbe47e3648bb627c21d242cd7",
+ "date": "2026-11-26",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/PERP/code.py",
+ "finished": "2026-11-26 15:34:03",
+ "prune_s": 4482.283530133951,
+ "peak_gpu_gb": 17.060343808,
+ "se_wikitext2": 0.1274145841286221,
+ "se_c4": 0.21345476877511618,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/PERP__llama-7b__unstructured__sp50__seed0/result.json"
+}

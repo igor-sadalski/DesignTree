@@ -1,0 +1,80 @@
+{
+ "title": "TRIM, iterative cosine-similarity row sparsity allocation on OWL block budgets",
+ "short": "TRIM",
+ "parent": "C45",
+ "branch_from": "C45/45.1",
+ "change": {
+  "assumption": "Q17",
+  "action": "replaced",
+  "summary": "Instead of searching a depth-linear block sparsity schedule by input-channel alignment, block sparsities are allocated from each block's Wanda-score outlier ratio and refined into per-row sparsities by iterative output cosine-similarity updates."
+ },
+ "paper": {
+  "title": "TRIM: Achieving Extreme Sparsity with Targeted Row-wise Iterative Metric-driven Pruning",
+  "authors": "Beck, Rudman & Eickhoff",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2505.16743"
+ },
+ "pseudocode": "for each decoder block b = 1..L on dense model theta:\n  a^(k)_ij = |w_ij| * ||X_{j,:}||_2 for all k in B_b; D_b = mean(a^(k)_ij > M * mean_b(a))  # C45/45.1, 58.1, Q17\nallocate s_b = max(s - 2*lambda*(D_b - min D)/(max D - min D) + mean(tilde_r), s_min)  # 58.1, I58, Q15, Q18\nfor each decoder block b = 1..L in forward order:\n  collect inputs tilde_X_k and last-token matrix X_last_k from pruned blocks 1..b-1  # I58, R1\n  for each linear layer k in B_b:\n    score s_ij = |w_ij| * ||tilde_X_{j,:}||_2 and sort each row i ascending; Y_k = W_k X_last_k  # C45/45.1, D58, I58\n    sweep alpha in A_+ (then A_- if needed), stopping when hat_q(alpha) stops rising:  # 58.3, Q1357\n      init x = s_b * 1; for t = 1..J: c_i = cos(Y_{k,i,:}, hat_Y_{i,:}(x))  # 58.2, Q1356\n      c'_i = (c_i - min c)/(max c - min c + eps); x = Pi(x + 2*alpha*(c' - mean(c')))  # 58.2, I58, Q1356\n      track hat_x(alpha) maximising flattened cosine q(x) = cos(Y_k, hat_Y(x))  # 58.2, 58.3, Q1356\n    s_{k,:} = Pi(x*); zero the floor(s_{k,i} * d_in) lowest-s_ij weights in each row i  # 58.3, D58, Q995",
+ "core_code": [
+  "allocate",
+  "get_sparsities_iterative",
+  "calculate_row_wise_sparsities",
+  "prune"
+ ],
+ "paper_vs_code": "Algorithm 1 in the paper writes delta_i = alpha * c'_i and overwrites S_i = delta_i - mean(delta) + T without clipping, whereas the code accumulates delta_i = 2 * alpha * (c'_i - mean(c')) into S_i, clips to [0, 0.95], and re-centers to T at every iteration and once more after selecting S_best. To evaluate Y = W X and hat_Y = W_pruned X during the row-sparsity search, the code uses only the final token of each calibration window (inp[:, -1]) with intra-block input recalculation disabled by default.",
+ "nodes": [
+  {
+   "id": "58.1",
+   "same_as": "C6/6.3"
+  },
+  {
+   "id": "58.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Iterative row-cosine sparsity update",
+   "text": "Let $\\cos(A,B):=\\frac{\\langle A,B\\rangle}{\\|A\\|_F\\|B\\|_F}$, $\\bar u:=\\frac{1}{\\dout}\\sum_p u_p$, $\\tilde u:=\\operatorname{clip}(u,0,s_m)$ and $\\Pi(u)_i:=\\tilde u_i-\\bar{\\tilde u}+s_b$. Let $\\hat W_k(x)$ zero row $i$'s $\\lfloor x_i\\din\\rfloor$ lowest $a^{(k)}_{ij}$ and $\\hat Y(x):=\\hat W_k(x)X_k$. From $x^{(0)}=s_b\\mathbf 1$, for $t=1,\\dots,J$ set $c_i=\\cos(Y_{k,i,:},\\hat Y_{i,:}(x^{(t-1)}))$, $c'_i=\\frac{c_i-\\min_p c_p}{\\max_p c_p-\\min_p c_p}$ and $x^{(t)}=\\Pi(x^{(t-1)}+2\\alpha(c'-\\bar c'\\mathbf 1))$.",
+   "assumptions": [
+    {
+     "id": "Q1356",
+     "text": "Iteratively shifting row sparsities by centered min-max normalised row output cosine similarities at step size $2\\alpha$ ($\\alpha\\in\\mathbb R$), clipped to $[0,s_m]$ ($s_m\\in(0,1)$) and recentered, heuristically raises layer output cosine similarity."
+    }
+   ]
+  },
+  {
+   "id": "58.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Bidirectional step-size search and projection",
+   "text": "With $q(x):=\\cos(Y_k,\\hat Y(x))$, each $\\alpha$ gives $\\hat x(\\alpha):=x^{(t^*)}$ ($t^*:=\\arg\\max_{0\\le t\\le J}q(x^{(t)})$) and $\\hat q(\\alpha):=q(\\hat x(\\alpha))$. Sweep $\\alpha\\in\\mathcal A_+\\subset\\mathbb R_{\\gt 0}$ in order, halting when $\\hat q(\\alpha)$ fails to strictly beat the sweep's best $\\hat q$; if none beats $q(x^{(0)})$, sweep $\\alpha\\in\\mathcal A_-\\subset\\mathbb R_{\\lt 0}$ likewise. From the overall best $x^*$ ($x^{(0)}$ on ties), set $s_{k,:}:=\\Pi(x^*)$.",
+   "assumptions": [
+    {
+     "id": "Q1357",
+     "text": "Sweeping increasing positive step sizes until layer output cosine similarity stops improving, and falling back to negative step sizes when positive ones fail to beat uniform row sparsity, heuristically adapts to both uniform and outlier-heavy layers."
+    }
+   ]
+  },
+  {
+   "id": "D58",
+   "kind": "design",
+   "title": "TRIM",
+   "text": "From $a^{(k)}_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, compute block outlier ratio $D_b$ and sparsity $s_b=s-\\tilde r_b+\\frac1L\\sum_l\\tilde r_l$. In each layer $k\\in\\mathcal B_b$, run the $J$-step row-cosine search over $\\mathcal A_+$ (and $\\mathcal A_-$) to get $x^*$ and row budgets $s_{k,:}=\\Pi(x^*)$. In each row $i=1,\\dots,\\dout$, score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, zero the $\\lfloor s_{k,i}\\din\\rfloor$ lowest scores, and keep $\\hat w_{ij}=w_{ij}$, solving each row's diagonal surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I58",
+   "kind": "implementation",
+   "title": "TRIM",
+   "text": "A dense pre-pass on $\\mathcal C$ computes $\\|X_{j,:}\\|_2$ across blocks $b=1,\\dots,L$ to set $D_b$ and $s_b$. A second pass prunes blocks $b=1,\\dots,L$ in order, flooring $s_b\\le 0$ at $s_{\\min}$: inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$ (block $b$ dense) replace $X_k$ in $\\|\\tilde X_{j,:}\\|_2$, while $Y_k,\\hat Y(x)$ use only the $\\din\\times N$ last-token columns of $\\tilde X_k$, adding $\\epsilon_{\\text{cos}}$ to cosine norms and $\\epsilon_{\\text{mm}}$ to $\\max_p c_p-\\min_p c_p$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); squared channel norms accumulated in fp32 as the mean over windows of token-summed squares, while last_tok collects each window's final token activation in fp32 (din x 128); OWL block outlier ratio D_b computed as a percentage (x100) on concatenated CPU fp32 scores of the 7 linear layers per block with M = 5.0, half-width lambda = 0.20 ((5.0, 0.15) for 40-block 13B), and floor s_min = 0.01; row sort order via stable ascending fp32 sort of |W_fp16| * sqrt(sqnorm_fp32); TRIM search in fp32 with J = 10, s_m = 0.95, A_+ = (0.01, 0.02, 0.04, 0.08, 0.12, 0.16), A_- = (-0.01, -0.02, -0.04); cosim_flat and row cosim evaluated in fp64 with norm guard eps_cos = 1e-8 and clamp(-1, 1), min-max guard eps_mm = 1e-6, and row threshold at the int(din * s_{k,i}) lowest scores.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C58",
+ "method": "TRIM",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:42 from papers/TRIM"
+}

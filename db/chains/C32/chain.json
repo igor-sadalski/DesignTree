@@ -1,0 +1,81 @@
+{
+ "title": "OBR: row-wise diagonal-score pruning with closed-form full-Gram weight restoration",
+ "short": "OBR",
+ "parent": "C1",
+ "branch_from": "C1/1.2",
+ "change": {
+  "assumption": "Q7",
+  "action": "added",
+  "summary": "Each output row is pruned to equal sparsity s and its kept weights are restored in closed form as a group under the full input Gram matrix instead of eliminating weights one by one via greedy OBS."
+ },
+ "paper": {
+  "title": "Optimal Brain Restoration for Joint Quantization and Sparsification of LLMs",
+  "authors": "Guo, Li & Benini",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2509.11177"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I32, R1\n  for each linear-layer group G in {(k,v,q), (o), (up,gate), (down)} of block b:  # I32, R1\n    run block b on the N calibration sequences c_n to collect group inputs \\tilde X_k  # C1/S1, I32\n    accumulate \\tilde\\Sigma_k = (2/N)\\tilde X_k\\tilde X_k^\\top and \\tilde s_j = \\sum_{n=1}^N \\|\\tilde X_{j,:}^{(n)}\\|_2^2 / n  # I32, R574\n    for each layer k in G with weights W_k:  # C1/1.2, Q1\n      damp \\tilde\\Sigma_k \\gets \\tilde\\Sigma_k + \\lambda_k I with \\lambda_k = 0.01 \\operatorname{mean}(\\operatorname{diag}(\\tilde\\Sigma_k))  # I32, R2\n      for each output row i = 1, ..., \\dout:  # 32.1, Q7\n        score columns j by s_{ij} = |w_{ij}|\\sqrt{\\tilde s_j}  # 32.2, D32, Q605\n        let E_i be the \\lfloor s\\din\\rfloor lowest-scored columns and R_i = \\{1,\\dots,\\din\\}\\setminus E_i  # 32.2, D32\n        set \\hat w_{i,E_i} = 0 and \\hat w_{i,R_i} = w_{i,R_i} + w_{i,E_i}(\\tilde\\Sigma_k)_{E_i R_i}(\\tilde\\Sigma_k)_{R_i R_i}^{-1}  # 32.1, D32\n  propagate the N calibration sequences through the pruned block b  # I32, R1",
+ "core_code": [
+  "restore",
+  "add",
+  "prune_model"
+ ],
+ "paper_vs_code": "Equation (9) and Algorithm 1 write a minus sign in the pruning restoration (-H_{R_1 R_1}^{-1} H_{R_1 E_1} w_{E_1}) by substituting e_{E_1} = w_{E_1} instead of -w_{E_1}, whereas the code adds +H_{R_1 R_1}^{-1} H_{R_1 E_1} w_{E_1}, which is the true least-squares minimiser. In addition, the code's streaming accumulator for the row pruning score adds each window's squared channel norm divided by the window index n without decaying the running sum by (n-1)/n, yielding a harmonic-weighted sum over windows.",
+ "nodes": [
+  {
+   "id": "32.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Independent row-wise full-Gram reconstruction",
+   "text": "Imposing equal sparsity $s$ in every output row $i=1,\\dots,\\dout$ decouples each layer problem into $\\dout$ row problems: $\\min_{\\hat w_i}(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top$ subject to $\\|\\hat w_i\\|_0\\le(1-s)\\din$. For any pruned set $E_i\\subset\\{1,\\dots,\\din\\}$ ($\\hat w_{i,E_i}=0$) and kept set $R_i:=\\{1,\\dots,\\din\\}\\setminus E_i$ with $(\\Sigma_k)_{R_i R_i}\\succ 0$, setting $\\nabla_{\\hat w_{i,R_i}}=0$ gives $\\hat w_{i,R_i}=w_{i,R_i}+w_{i,E_i}(\\Sigma_k)_{E_i R_i}(\\Sigma_k)_{R_i R_i}^{-1}$.",
+   "assumptions": [
+    {
+     "id": "Q7"
+    }
+   ]
+  },
+  {
+   "id": "32.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Diagonal-score row mask selection",
+   "text": "Approximating $\\Sigma_k$ by $\\operatorname{diag}(\\|X_{1,:}\\|_2^2,\\dots,\\|X_{\\din,:}\\|_2^2)$ to select the support reduces row $i$'s objective to $\\sum_{j=1}^{\\din}(w_{ij}-\\hat w_{ij})^2\\|X_{j,:}\\|_2^2$, where zeroing $w_{ij}$ incurs root error $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$. Choosing $E_i$ as the $\\lfloor s\\din\\rfloor$ columns of least $s_{ij}$ in row $i$ fixes $R_i=\\{1,\\dots,\\din\\}\\setminus E_i$ for the full-Gram restoration $\\hat w_{i,R_i}=w_{i,R_i}+w_{i,E_i}(\\Sigma_k)_{E_i R_i}(\\Sigma_k)_{R_i R_i}^{-1}$.",
+   "assumptions": [
+    {
+     "id": "Q605",
+     "text": "Selecting each row's pruned columns by the smallest diagonal reconstruction scores $|w_{ij}|\\,\\|X_{j,:}\\|_2$ before solving for the kept weights under the full Gram matrix $\\Sigma_k$ approximates joint subset selection and weight restoration."
+    }
+   ]
+  },
+  {
+   "id": "D32",
+   "kind": "design",
+   "title": "OBR",
+   "text": "Prune every layer $k=1,\\dots,K$ to sparsity $s$ independently in each row $i=1,\\dots,\\dout$. Score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and split row $i$ into the pruned set $E_i$ of the $\\lfloor s\\din\\rfloor$ lowest-scored columns and the kept set $R_i=\\{1,\\dots,\\din\\}\\setminus E_i$. Set $\\hat w_{i,E_i}=0$ and restore kept weights via $\\hat w_{i,R_i}=w_{i,R_i}+w_{i,E_i}(\\Sigma_k)_{E_i R_i}(\\Sigma_k)_{R_i R_i}^{-1}$, which exactly minimises each row's quadratic error on $R_i$.",
+   "assumptions": []
+  },
+  {
+   "id": "I32",
+   "kind": "implementation",
+   "title": "OBR",
+   "text": "Process blocks $b=1,\\dots,L$ in order and, within block $b$, groups $(k,v,q)$, $(o)$, $(\\text{up},\\text{gate})$, $(\\text{down})$, running the partially pruned block before each group to collect inputs $\\tilde X_k$ on $c_n\\in\\mathcal C$ ($n=1,\\dots,N$). Replace $\\|X_{j,:}\\|_2^2$ by $\\tilde s_j:=\\sum_{n=1}^N\\frac1n\\|\\tilde X_{j,:}^{(n)}\\|_2^2$ in $s_{ij}=|w_{ij}|\\sqrt{\\tilde s_j}$, and damp $\\tilde\\Sigma_k:=\\frac2N\\tilde X_k\\tilde X_k^\\top$ by $\\lambda_k I$, a small fraction of its mean diagonal, before solving.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); true-sequential intra-block group order (k,v,q), (o), (up,gate), (down); running average H = (2 / N) \\tilde X_k \\tilde X_k^T and un-decayed scaler_row \\tilde s_j = \\sum_{n=1}^N ||\\tilde X_{j,:}^{(n)}||_2^2 / n in fp32; dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0; damping factor PERCDAMP = 0.01 of mean diagonal; row mask at the floor(din * s) lowest fp32 scores via stable sort; batched fp32 Cholesky solve of H_{R_i R_i} with fp64 torch.linalg.solve fallback.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    },
+    {
+     "id": "R574",
+     "text": "Accumulating each input channel's squared activation norm across calibration sequences $c_n$ ($n=1,\\dots,N$) with harmonic weights $1/n$ approximates the full-calibration channel norm while emphasising earlier sequences."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C32",
+ "method": "OBR",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:55 from papers/OBR"
+}

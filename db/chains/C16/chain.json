@@ -1,0 +1,111 @@
+{
+ "title": "3BASiL: sparse plus low-rank decomposition by 3-block ADMM and block matching",
+ "short": "3BASiL",
+ "parent": "C1",
+ "branch_from": "C1/S1",
+ "change": {
+  "assumption": "Q125",
+  "action": "replaced",
+  "summary": "Instead of pruning each layer to a single sparse matrix of sparsity s, each layer is decomposed into a sparse matrix plus a low-rank matrix whose combined stored parameters equal the layer budget (1-s)n_k."
+ },
+ "paper": {
+  "title": "3BASiL: An Algorithmic Framework for Sparse plus Low-Rank Compression of LLMs",
+  "authors": "Makni, Behdin, Xu, Ponomareva & Mazumder",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2603.01376"
+ },
+ "pseudocode": "for each decoder block b = 1..L on compressed-stream calibration inputs X^(b):\n  record dense block targets Y^(b) = T_b(X^(b); theta_b) and layer inputs X_k  # I16, R1\n  for each linear layer k in B_b:\n    set s_S = s + gamma*(1-s), k_s = round((1-s_S)*n_k), r_k = floor(gamma*(1-s)*n_k/(dout+din))  # 16.1, Q125, Q126\n    damp Sigma_k = X_k X_k^T; compute D = diag(Sigma_k)^{1/2}, eigh of Sigma_k and D^{-1} Sigma_k D^{-1}  # 16.2, D16, I16, Q10, R2\n    init S_bar = W_k D, Z = P_{k_s}(S_bar), V = 0, L_k = 0, rho = rho_0  # 16.3\n    for t = 1..T_max:\n      S_bar <- ((W_k - L_k) D Sigma_bar - V + rho Z)(Sigma_bar + rho I)^{-1}  # 16.2, Q127\n      Z <- P_{k_s}(S_bar + V/rho);  V <- V + rho (S_bar - Z)  # 16.2, Q127\n      (A_k, B_k) <- rank-r_k randomized SVD of (W_k - S_bar D^{-1}) Sigma_k^{1/2};  L_k = B_k A_k  # 16.2, I16, Q127\n      every u steps: update rho (or stop) from support flips of Z  # 16.3, Q11\n    set S_k = P_{k_s}(S_bar) D^{-1} with support S_supp,k = Supp(S_k)  # 16.3, D16\n  refine {S_k (masked to S_supp,k), A_tilde_k, B_tilde_k}_{k in B_b} and block norms g_hat_b by Adam on ||Y^(b) - T_b(X^(b))||_F^2  # 16.4, D16, I16, Q128\n  write W_hat_k = S_k + (alpha/r_k) B_tilde_k A_tilde_k and g_hat_b  # 16.4, D16",
+ "core_code": [
+  "threebasil",
+  "rank_regression",
+  "transformer_matching",
+  "prune_model"
+ ],
+ "paper_vs_code": "The paper states the 3-block ADMM updates on unscaled weights and updates the low-rank matrix L_k before Z and V, whereas the code rescales columns by D = diag(Sigma_k)^{1/2} and updates Z and V before computing L_k from the unthresholded S_bar D^{-1}. In Transformer Matching, the code also trains the block's two RMSNorm weight vectors, scales the low-rank factors by alpha / r_k = 16 / r_k, and skips weight updates during the first of the 20 cosine-annealed epochs.",
+ "nodes": [
+  {
+   "id": "16.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Sparse plus low-rank layer decomposition",
+   "text": "Decompose each layer $k$ as $\\hat W_k=S_k+L_k$ with $L_k=B_k A_k$ ($B_k\\in\\mathbb R^{\\dout\\times r_k},A_k\\in\\mathbb R^{r_k\\times\\din}$) and $\\|S_k\\|_0+r_k(\\dout+\\din)\\le(1-s)n_k$. Assigning share $\\gamma\\in(0,1)$ of $(1-s)n_k$ to $L_k$ sets $r_k:=\\lfloor\\gamma(1-s)\\frac{n_k}{\\dout+\\din}\\rfloor$, $s_S:=s+\\gamma(1-s)$ and $k_s:=\\operatorname{round}((1-s_S)n_k)$, giving $\\min_{S_k,L_k}\\|(W_k-S_k-L_k)X_k\\|_F^2$ s.t. $\\|S_k\\|_0\\le k_s$, $\\operatorname{rank}(L_k)\\le r_k$.",
+   "assumptions": [
+    {
+     "id": "Q125",
+     "text": "Every linear layer $k$ is decomposed into a sparse matrix $S_k$ plus a rank-$r_k$ product $L_k=B_k A_k$ ($B_k\\in\\mathbb R^{\\dout\\times r_k},A_k\\in\\mathbb R^{r_k\\times\\din}$) with retained budget $\\|S_k\\|_0+r_k(\\dout+\\din)\\le(1-s)n_k$."
+    },
+    {
+     "id": "Q126",
+     "text": "Heuristically assigning a fixed fraction $\\gamma\\in(0,1)$ of each layer's retained budget $(1-s)n_k$ to the low-rank factors ($r_k=\\lfloor\\gamma(1-s)\\frac{n_k}{\\dout+\\din}\\rfloor$) and $1-\\gamma$ to $S_k$ ($s_S=s+\\gamma(1-s)$) balances both components."
+    }
+   ]
+  },
+  {
+   "id": "16.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Column-scaled 3-block ADMM splitting",
+   "text": "With $D:=\\operatorname{diag}(\\Sigma_k)^{1/2}$, $\\bar\\Sigma:=D^{-1}\\Sigma_k D^{-1}$ and $\\bar S:=S_k D$, 3-block ADMM ($\\rho\\gt 0$, dual $V$) updates $\\bar S\\gets((W_k-L_k)D\\bar\\Sigma-V+\\rho Z)(\\bar\\Sigma+\\rho I)^{-1}$, $Z\\gets P_{k_s}(\\bar S+V/\\rho)$ ($P_{k_s}$ zeroes the $n_k-k_s$ smallest-$|\\cdot|$ entries), $V\\gets V+\\rho(\\bar S-Z)$, and $L_k=B_k A_k$ via rank-$r_k$ SVD $U_r\\Lambda_r V_r^\\top$ of $(W_k-\\bar S D^{-1})\\Sigma_k^{1/2}$ with $B_k=U_r\\Lambda_r^{1/2},A_k=\\Lambda_r^{1/2}V_r^\\top\\Sigma_k^{-1/2}$.",
+   "assumptions": [
+    {
+     "id": "Q10"
+    },
+    {
+     "id": "Q127",
+     "text": "Splitting the layer problem into a quadratic update for the scaled sparse weights, an $\\ell_0$ projection, and an exact rank-$r_k$ regression step via 3-block ADMM finds near-optimal sparse and low-rank components."
+    }
+   ]
+  },
+  {
+   "id": "16.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Support-driven penalty schedule",
+   "text": "Set $\\bar S=W_k D$, $Z=P_{k_s}(\\bar S)$, $V=0$, $L_k=0$, $\\rho=\\rho_0$. Every $u$ steps, count support flips $\\Delta s$ of $Z$: after $\\Delta s/k_s\\gt\\tau_2$ occurs, scale $\\rho$ by $\\gamma_1\\gt\\gamma_2\\gt\\gamma_3\\gt 1$ for $\\Delta s/k_s\\gt\\tau_1,\\gt\\tau_2,\\gt 0$ or stop if $\\Delta s=0$; else set $\\rho\\gets\\rho/\\gamma_d$ (resetting $(\\bar S,Z,V)$ if $\\Delta s\\gt 0$). Cap $\\rho\\le\\rho_{\\max}$; stop at $t=T_{\\max}$ or $t\\ge T_s$ with $\\Delta s/k_s\\lt\\tau_s$, and set $S_k=P_{k_s}(\\bar S)D^{-1}$.",
+   "assumptions": [
+    {
+     "id": "Q11"
+    }
+   ]
+  },
+  {
+   "id": "16.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Block-level transformer matching refinement",
+   "text": "For block $b=1,\\dots,L$ (layers $\\mathcal B_b$, input $X^{(b)}$, norm weights $g_b$, support $\\mathcal S_k:=\\operatorname{Supp}(S_k)$), set $\\hat W_k:=S_k+\\frac{\\alpha}{r_k}\\tilde B_k\\tilde A_k$ with $(\\tilde A_k,\\tilde B_k)=\\sqrt{r_k/\\alpha}(A_k,B_k)$ ($\\alpha\\gt 0$). Refine $\\{S_k,\\tilde A_k,\\tilde B_k\\}_{k\\in\\mathcal B_b}$ and $\\hat g_b$ (from $g_b$) by Adam on $\\min\\|T_b(X^{(b)};\\theta_b)-T_b(X^{(b)};\\{\\hat W_k\\}_{k\\in\\mathcal B_b},\\hat g_b)\\|_F^2$, masking $\\nabla_{S_k}\\odot\\mathbf 1_{\\mathcal S_k}$.",
+   "assumptions": [
+    {
+     "id": "Q128",
+     "text": "Refining each decoder block's sparse weights on their fixed supports $\\mathcal S_k$, low-rank factors, and normalisation weights via Adam to match the dense block's calibration outputs compensates for intra-block non-linearities and layer interactions."
+    }
+   ]
+  },
+  {
+   "id": "D16",
+   "kind": "design",
+   "title": "3BASiL",
+   "text": "Decompose each layer $k\\in\\mathcal B_b$ into $S_k$ (sparsity $s_S$) and rank-$r_k$ $(A_k,B_k)$ at budget $(1-s)n_k$. With $\\bar\\Sigma=Q\\Lambda Q^\\top$ and $\\Sigma_k=V\\Psi V^\\top$, run 3-block ADMM, score $|(\\bar S)_{ij}|$ across $W_k$, and zero the $n_k-k_s$ smallest to fix $\\mathcal S_k$ and $S_k=P_{k_s}(\\bar S)D^{-1}$. Refine $\\{S_k,\\tilde A_k,\\tilde B_k\\}_{k\\in\\mathcal B_b}$ on $\\mathcal S_k$ and $\\hat g_b$ by Adam and set $\\hat W_k=S_k+\\frac{\\alpha}{r_k}\\tilde B_k\\tilde A_k$, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I16",
+   "kind": "implementation",
+   "title": "3BASiL",
+   "text": "Process decoder blocks $b=1,\\dots,L$ in order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already compressed blocks $1,\\dots,b-1$ (block $b$ still dense for target outputs) and replace $X_k$. Before $D$ and the eigendecompositions are computed, $\\tilde X_k\\tilde X_k^\\top$ is damped by small fractions of its diagonal and mean diagonal, and the rank-$r_k$ SVD uses randomized subspace iteration; block refinement runs cosine-annealed Adam on calibration chunks.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); rank_ratio \\gamma = 0.25 (s_S = 0.625 at s = 0.5, r_k = 256 for 4096x4096); Gram matrix 2/N \\tilde X_k\\tilde X_k^\\top with dead-diagonal guard 1, relative diagonal damping 0.005 and mean-diagonal damping 0.005, eigh in fp64, channel norm guard +1e-9; randomized SVD oversampling r_k + 5 (niter = 2); ADMM \\rho_0 = 0.1, T_max = 2000, u = 10, T_s = 100, flip thresholds \\tau_1 = 0.1, \\tau_2 = 0.005, \\tau_s = 3e-4, multipliers \\gamma_1 = 1.1, \\gamma_2 = 1.05, \\gamma_3 = 1.02, \\gamma_d = 5, \\rho_max = 1e6 (\\rho_min = 1e-6); TM in fp32 with LoRA scale \\alpha = 16, Adam lr = 2e-5 with cosine decay to 4e-6 over E = 20 epochs (epoch 0 evaluation only, 19 update epochs) in batches of 8 windows, updating S_k, \\tilde A_k, \\tilde B_k and both RMSNorm weights.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C16",
+ "method": "3BASiL",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:41 from papers/3BASiL"
+}

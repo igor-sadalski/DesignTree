@@ -1,0 +1,20 @@
+{
+ "chain": "C39",
+ "run": "ADMM-Grad__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.08343505859375,
+ "ppl_c4": 9.112088203430176,
+ "code_sha": "c774fce6bbe179601a1467438af50b94d5765733728f0d5b38cfdabbc3fb81c5",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/ADMM-Grad/code.py",
+ "finished": "2026-11-24 14:00:06",
+ "prune_s": 533.6330970989948,
+ "peak_gpu_gb": 17.314145792,
+ "se_wikitext2": 0.13286741038232294,
+ "se_c4": 0.20893935537176483,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/ADMM-Grad__llama-7b__unstructured__sp50__seed0/result.json"
+}

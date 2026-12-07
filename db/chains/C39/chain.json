@@ -1,0 +1,67 @@
+{
+ "title": "ADMM-Grad: scaled ADMM weight updates with iterative mask refresh",
+ "short": "ADMM-Grad",
+ "parent": "C4",
+ "branch_from": "C4/4.1",
+ "change": {
+  "assumption": "Q815",
+  "action": "replaced",
+  "summary": "Instead of adapting the ADMM penalty by support flips and running a post-ADMM conjugate-gradient solve, it keeps a fixed penalty so the regularised Gram matrix is inverted once, re-selects the mask for a fixed number of initial steps, and freezes the mask for the remaining ADMM steps."
+ },
+ "paper": {
+  "title": "Fast and Effective Weight Update for Pruned Large Language Models",
+  "authors": "Boža",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2401.02938"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # C1/1.2, R1, I39\n  collect layer inputs X_tilde_k on C through pruned blocks 1..b-1 and set Sigma_k = X_tilde_k X_tilde_k^T  # C1/S1, R1, I39\n  for each linear layer k in block b:  # C1/1.2, Q1\n    D_k = diag(Sigma_k)^{1/2} + eps_norm I;  Sigma_bar_k = D_k^{-1} Sigma_k D_k^{-1};  W_bar_k = W_k D_k  # C4/4.1, Q10, I39\n    Sigma_bar_k <- Sigma_bar_k + lambda_k I;  G_k = W_bar_k Sigma_bar_k;  H_inv = (Sigma_bar_k + rho I)^{-1}  # 39.1, Q816, R2, I39\n    B_k = W_bar_k;  U_k = 0  # 39.1, D39\n    for t = 1, ..., T_iter:  # 39.1, Q816, D39\n      if t <= T_prune: M_k = 1(|B_k + U_k| not in bottom floor(s * n_k) of layer k)  # 39.1, Q815, D39\n      Z_k = (B_k + U_k) odot M_k;  U_k = U_k + B_k - Z_k;  B_k = (G_k + rho (Z_k - U_k)) H_inv  # C4/4.1, 39.1, D39\n    W_hat_k = ((B_k + U_k) odot M_k) D_k^{-1}  # 39.1, D39",
+ "core_code": [
+  "prune"
+ ],
+ "paper_vs_code": "The paper specifies a cubic gradual sparsity schedule s_t = s (t / k_s)^3 during the first k_s = 15 ADMM steps, whereas the released unstructured code computes a cubic schedule variable but passes the final target sparsity s to topk at every mask-refresh step, re-selecting the mask 15 times at full sparsity s.",
+ "nodes": [
+  {
+   "id": "39.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Two-phase mask refresh and fixed-penalty ADMM",
+   "text": "With scaled dual $U_k:=V_k/\\rho$, fixed $\\rho\\gt 0$ and $G_k:=\\bar W_k\\bar\\Sigma_k$, set $B_k=\\bar W_k,U_k=0$. For $t=1,\\dots,T_{\\text{iter}}$, if $t\\le T_{\\text{prune}}$ set $M_k\\gets\\mathbf 1(P_{k_s}(B_k+U_k)\\ne 0)$ by zeroing the $\\lfloor s n_k\\rfloor$ smallest $|(B_k+U_k)_{ij}|$ (else keep $M_k$), then set $Z_k\\gets(B_k+U_k)\\odot M_k$, $U_k\\gets U_k+B_k-Z_k$ and $B_k\\gets(G_k+\\rho(Z_k-U_k))(\\bar\\Sigma_k+\\rho I)^{-1}$. Finally set $\\hat W_k=((B_k+U_k)\\odot M_k)D_k^{-1}$.",
+   "assumptions": [
+    {
+     "id": "Q815",
+     "text": "Heuristically re-selecting a layer's sparse mask by hard-thresholding the sum of the scaled primal weights and scaled ADMM dual variables for the first $T_{\\text{prune}}$ iterations before freezing the mask lets the support adapt to weight updates."
+    },
+    {
+     "id": "Q816",
+     "text": "Keeping the ADMM penalty $\\rho\\gt 0$ constant so the regularised Gram matrix is inverted once per layer and running $T_{\\text{iter}}-T_{\\text{prune}}$ fixed-mask ADMM steps accurately approximates the optimal reconstruction weights on the frozen support."
+    }
+   ]
+  },
+  {
+   "id": "D39",
+   "kind": "design",
+   "title": "ADMM-Grad",
+   "text": "Prune each layer $k=1,\\dots,K$ to sparsity $s$ across $W_k$. From $B_k=\\bar W_k,U_k=0$ and $G_k=\\bar W_k\\bar\\Sigma_k$, for $t=1,\\dots,T_{\\text{iter}}$: when $t\\le T_{\\text{prune}}$, score $W_k$ by $s_{ij}=|(B_k+U_k)_{ij}|$ and zero the $\\lfloor s n_k\\rfloor$ lowest in $M_k$; then set $Z_k\\gets(B_k+U_k)\\odot M_k$, $U_k\\gets U_k+B_k-Z_k$ and $B_k\\gets(G_k+\\rho(Z_k-U_k))(\\bar\\Sigma_k+\\rho I)^{-1}$. Set $\\hat W_k=((B_k+U_k)\\odot M_k)D_k^{-1}$ to solve the layer surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I39",
+   "kind": "implementation",
+   "title": "ADMM-Grad",
+   "text": "Process blocks $b=1,\\dots,L$ in forward order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$ in $\\tilde\\Sigma_k:=\\tilde X_k\\tilde X_k^\\top$. Add $\\epsilon_{\\text{norm}}I$ to $D_k=\\operatorname{diag}(\\tilde\\Sigma_k)^{1/2}$ to form $\\bar\\Sigma_k,\\bar W_k$, and damp $\\bar\\Sigma_k$ by $\\lambda_k I$, a small fraction of its mean diagonal, before $G_k$ and $(\\bar\\Sigma_k+\\rho I)^{-1}$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); Gram matrix XX = sum_t x_t x_t^T in fp32 (allow_tf32 = False); channel norm guard eps_norm = 1e-8; relative damping PERCDAMP = 0.1 of mean diagonal of normalized XX; ADMM penalty RHO = 1.0, total iterations ITERS = 20, mask-refresh iterations ITERATIVE_PRUNE = 15 with constant target sparsity s (CUBIC = False, as in official admm.py:110); per-layer mask via torch.topk(..., k=int(n_k * s), largest=False) on |W + U| in fp32; transposed solve on (din x dout) matrices, final weights cast to fp16.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C39",
+ "method": "ADMM-Grad",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:07 from papers/ADMM-Grad"
+}

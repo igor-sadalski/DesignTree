@@ -1,0 +1,127 @@
+{
+ "title": "GBLM-Pruner: gradient- and activation-weighted row-wise unstructured pruning",
+ "short": "GBLM-Pruner",
+ "parent": null,
+ "branch_from": "goal",
+ "change": null,
+ "paper": {
+  "title": "Beyond Size: How Gradients Shape Pruning Decisions in Large Language Models",
+  "authors": "Das, Ranjan, Sun, Ma & Shen",
+  "year": 2023,
+  "url": "https://arxiv.org/abs/2311.04902"
+ },
+ "pseudocode": "for each calibration sequence c_n in C (n = 1..N) on dense model theta:\n  compute layer gradients G_k^(n) = grad_{W_k} L_{c_n}(theta) and accumulate G_tilde_k = (sum_n |alpha * G_k^(n)|^p)^(1/p)  # 11.1, 11.4, Q31, I11\nfor each decoder block b = 1..L in forward order:\n  run calibration set C through pruned blocks 1..b-1 to record dense-block inputs X_tilde_k  # I11, R1\n  for each linear layer k in block b with weights W_k in R^(dout x din):\n    for each input channel j = 1..din:\n      compute root window-mean squared norm a_j = sqrt((1/N) * sum_{t=1}^M X_tilde_{j,t}^2)  # 11.3, Q6, I11\n    for each weight (i, j) in {1..dout} x {1..din}:\n      s_{ij} = |w_{ij}| * a_j + |w_{ij}| * G_tilde_{k,ij}  # 11.4, Q32, D11, I11\n    for each output row i = 1..dout:\n      zero the floor(s * din) weights in row i with the lowest scores s_{ij}; keep remaining w_{ij} unchanged  # 11.3, Q7, D11",
+ "core_code": [
+  "official_metric",
+  "score"
+ ],
+ "paper_vs_code": "Paper Eq. 5 writes the score with unscaled dense activation norms ||X_{:,j}||_2 and Algorithm 1 omits alpha, whereas the code collects activations sequentially through already pruned preceding blocks, scales ||X_{j,:}||_2 by 1/sqrt(N) (mean over N = 128 windows), and multiplies each window's dense gradient by alpha = 100 before accumulating ||100 G_{:,i,j}||_1 and |w_{ij}| * ||100 G_{:,i,j}||_1 in fp16 (where overflow to +inf or 0 * inf = NaN ranks above finite scores so the weight is kept). Section 2.2 prose also calls the comparison group column-wise, whereas Table 2, Algorithm 1 and the code prune independently within each output row.",
+ "nodes": [
+  {
+   "id": "11.1",
+   "kind": "step",
+   "step_kind": "loss-derived",
+   "title": "First- and second-order layer loss expansion",
+   "text": "Replace the test loss by the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ and expand it to second order around $\\theta$ retaining the first-order gradient: $\\mathcal L_{\\mathcal C}(\\hat\\theta)-\\mathcal L_{\\mathcal C}(\\theta)\\approx\\sum_{k=1}^K\\left(g_k^\\top\\delta_k+\\frac12\\delta_k^\\top\\mathbf H_k\\delta_k\\right)$, where $\\delta_k:=\\vecop(\\Delta W_k)$, $g_k:=\\vecop(G_k)$ with $G_k:=\\nabla_{W_k}\\mathcal L_{\\mathcal C}(\\theta)$, and $\\mathbf H_k:=\\nabla^2_{W_k}\\mathcal L_{\\mathcal C}(\\theta)$.",
+   "assumptions": [
+    {
+     "id": "O1"
+    },
+    {
+     "id": "P1"
+    },
+    {
+     "id": "P2"
+    },
+    {
+     "id": "P4"
+    }
+   ]
+  },
+  {
+   "id": "S11",
+   "kind": "surrogate",
+   "title": "Gradient-augmented layer output reconstruction",
+   "text": "By the chain rule through $Y_k=W_kX_k$ with $\\nabla^2_{Y_k}\\mathcal L_{\\mathcal C}(\\theta)=cI$ (at scale $c=2$), $\\frac12\\delta_k^\\top\\mathbf H_k\\delta_k=\\|(W_k-\\hat W_k)X_k\\|_F^2$, yielding the surrogate $\\min_{\\hat\\theta}\\sum_{k=1}^K\\sum_{i=1}^{\\dout}\\left(g_i(\\hat w_i-w_i)^\\top+(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top\\right)$ subject to $s(\\hat\\theta)=s$, where $g_i$ is row $i$ of $G_k$ and $g_{ij}$ its entry.",
+   "assumptions": [
+    {
+     "id": "P5"
+    }
+   ]
+  },
+  {
+   "id": "11.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "First-order OBS single-weight elimination",
+   "text": "With sparsity $s$ per layer, layer $k$ solves $\\min_{\\hat W_k}\\sum_{i=1}^{\\dout}(g_i(\\hat w_i-w_i)^\\top+(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top)$ subject to $\\|\\hat W_k\\|_0\\le(1-s)n_k$. Zeroing $w_{ij}$ while adjusting row $i$ and dropping $\\mathcal O(\\|g_i\\|_2)$ terms in $\\hat w_i-w_i$ changes row $i$ by $-\\frac{w_{ij}}{(\\Sigma_k^{-1})_{jj}}(\\Sigma_k^{-1})_{j,:}$ and adds error $\\varepsilon_{ij}=\\frac{w_{ij}^2}{(\\Sigma_k^{-1})_{jj}}-\\frac{w_{ij}(g_i\\Sigma_k^{-1})_j}{(\\Sigma_k^{-1})_{jj}}$.",
+   "assumptions": [
+    {
+     "id": "Q1"
+    },
+    {
+     "id": "Q2"
+    },
+    {
+     "id": "Q30",
+     "text": "The calibration loss gradients $\\nabla_{W_k}\\mathcal L_{\\mathcal C}(\\theta)$ are small enough that linear gradient terms in the optimal weight adjustment and quadratic gradient terms in the elimination error are negligible."
+    }
+   ]
+  },
+  {
+   "id": "11.3",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Diagonal row-wise single-weight error",
+   "text": "With $\\Sigma_k=\\operatorname{diag}(\\|X_{1,:}\\|_2^2,\\dots,\\|X_{\\din,:}\\|_2^2)$ and equal sparsity $s$ in every row $i=1,\\dots,\\dout$, each layer decouples into $\\dout$ row problems with $\\|\\hat w_i\\|_0\\le(1-s)\\din$ and $(\\Sigma_k^{-1})_{jj}=\\|X_{j,:}\\|_2^{-2}$. Since off-diagonal entries of $\\Sigma_k^{-1}$ vanish, kept weights stay unchanged ($\\hat w_{ij}=w_{ij}$) and $(\\Sigma_k^{-1})_{jj}$ cancels in the gradient term, giving $\\varepsilon_{ij}=w_{ij}^2\\|X_{j,:}\\|_2^2-w_{ij}g_{ij}$.",
+   "assumptions": [
+    {
+     "id": "Q6"
+    },
+    {
+     "id": "Q7"
+    }
+   ]
+  },
+  {
+   "id": "11.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Sample-norm gradient and activation score",
+   "text": "Let $G_k^{(n)}:=\\nabla_{W_k}\\mathcal L_{c_n}(\\theta)$ be layer $k$'s gradient on $c_n\\in\\mathcal C$ ($n=1,\\dots,N$) and $\\|G_{:,i,j}\\|_p:=(\\sum_{n=1}^N|(G_k^{(n)})_{ij}|^p)^{1/p}$ ($p\\in\\{1,2\\}$). Replacing $-w_{ij}g_{ij}$ in $\\varepsilon_{ij}=(|w_{ij}|\\,\\|X_{j,:}\\|_2)^2-w_{ij}g_{ij}$ by $|w_{ij}|\\,\\|G_{:,i,j}\\|_p$, taking the square root of the activation term and scaling the gradient term by $\\alpha\\gt 0$ gives $s_{ij}:=|w_{ij}|(\\|X_{j,:}\\|_2+\\alpha\\|G_{:,i,j}\\|_p)$.",
+   "assumptions": [
+    {
+     "id": "Q31",
+     "text": "Taking the $\\ell_p$ norm $\\|G_{:,i,j}\\|_p:=(\\sum_{n=1}^N|(G_k^{(n)})_{ij}|^p)^{1/p}$ ($p\\in\\{1,2\\}$) of per-sequence gradients $G_k^{(n)}:=\\nabla_{W_k}\\mathcal L_{c_n}(\\theta)$ is a heuristic measure of weight sensitivity without sign cancellation."
+    },
+    {
+     "id": "Q32",
+     "text": "Heuristically taking the square root $|w_{ij}|\\,\\|X_{j,:}\\|_2$ of the diagonal activation error and adding $\\alpha|w_{ij}|\\,\\|G_{:,i,j}\\|_p$ ($\\alpha\\gt 0$) for sample-norm gradient $\\|G_{:,i,j}\\|_p$ balances activation and gradient magnitudes."
+    }
+   ]
+  },
+  {
+   "id": "D11",
+   "kind": "design",
+   "title": "GBLM-Pruner",
+   "text": "Prune every linear layer $k=1,\\dots,K$ to sparsity $s$ independently within each output row $i=1,\\dots,\\dout$. From the per-sequence gradient norm $\\|G_{:,i,j}\\|_p=(\\sum_{n=1}^N|(G_k^{(n)})_{ij}|^p)^{1/p}$ and $\\|X_{j,:}\\|_2$, score each weight by $s_{ij}=|w_{ij}|(\\|X_{j,:}\\|_2+\\alpha\\|G_{:,i,j}\\|_p)$, zero the $\\lfloor s\\din\\rfloor$ lowest scores in row $i$, and leave kept weights unchanged ($\\hat w_{ij}=w_{ij}$), solving each row's gradient-augmented diagonal surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I11",
+   "kind": "implementation",
+   "title": "GBLM-Pruner",
+   "text": "A pass on the dense model $\\theta$ computes per-window gradients $G_k^{(n)}$ on $\\mathcal C$ and accumulates $\\|\\alpha G_{:,i,j}\\|_p$. Decoder blocks $b=1,\\dots,L$ are then pruned in order: the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$, with $\\|\\tilde X_{j,:}\\|_2$ scaled by $1/\\sqrt{N}$ as the root mean of per-window token-summed squares and non-finite gradient products kept.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); gradient scale alpha = 100, norm order p = 1 (GRAD = \"grad_l1\"; p = 2 for \"grad_l2\"); per-window dense gradients scaled by 100 and accumulated in fp16, with |W_ij| * |G_ij| computed in fp16 before casting to fp32 (overflowing +inf mapped to nextafter(fmax, 0) and 0 * inf NaN to fmax so both are kept); squared channel norms accumulated in fp32 as the mean over windows of the sum of squared token activations; row threshold at the floor(din * s) lowest fp32 scores via stable sort.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C11",
+ "method": "GBLM-Pruner",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:04 from papers/GBLM-Pruner"
+}

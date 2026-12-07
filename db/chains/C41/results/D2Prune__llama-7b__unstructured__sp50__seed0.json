@@ -1,0 +1,20 @@
+{
+ "chain": "C41",
+ "run": "D2Prune__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000012239026282,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.260230541229248,
+ "ppl_c4": 9.274818420410156,
+ "code_sha": "9ded678568f39e0095355737dcbb4d4c929453348990e8df98ae16f133a5a911",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/D2Prune/code.py",
+ "finished": "2026-11-24 14:05:23",
+ "prune_s": 886.1782755809982,
+ "peak_gpu_gb": 16.451426816,
+ "se_wikitext2": 0.13596939896103352,
+ "se_c4": 0.2124919960766722,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/D2Prune__llama-7b__unstructured__sp50__seed0/result.json"
+}

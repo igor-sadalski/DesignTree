@@ -1,0 +1,69 @@
+{
+ "title": "SLiM, Wanda row pruning with saliency-weighted low-rank error compensation",
+ "short": "SLiM",
+ "parent": "C2",
+ "branch_from": "C2/2.2",
+ "change": {
+  "assumption": "Q725",
+  "action": "added",
+  "summary": "Augments each row-pruned weight matrix with a low-rank adapter fitted to the channel-norm-scaled pruning error and subtracts the adapter on kept entries so unpruned weights remain unchanged."
+ },
+ "paper": {
+  "title": "SLiM: One-shot Quantization and Sparsity with Low-rank Approximation for LLM Weight Compression",
+  "authors": "Mozaffari, Yazdanbakhsh & Mehri Dehnavi",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2410.09615"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I36, R1\n    run calibration set C through blocks 1..b-1 to collect block b inputs \\tilde X_k  # I36, R1\n    for each linear layer k in block b with weights W_k in R^{dout x din}:  # C1/1.2, Q1\n        s_j <- (1 / N) ||\\tilde X_{j,:}||_2^2;  \\tilde s_j <- s_j + min_{q: s_q > 0} s_q;  d_j <- \\sqrt{\\tilde s_j}  # C2/2.1, I36, Q6, R694\n        for each row i = 1, ..., dout, mark the floor(s * din) lowest |w_{ij}| d_j in M_{k,i,:}  # C2/2.2, 36.1, D36, Q7\n        r_k <- floor(rho * min(dout, din));  E_k <- (W_k \\odot M_k) diag(d_1, ..., d_{din})  # 36.1, D36, Q725, Q726\n        L_k <- T_{r_k}(E_k) diag(d_1, ..., d_{din})^{-1} via top-r_k eigenvectors of smaller Gram matrix  # 36.1, D36, I36, Q725\n        S_k <- (W_k - L_k) \\odot (1 - M_k);  \\hat W_k <- S_k + L_k = W_k \\odot (1 - M_k) + L_k \\odot M_k  # 36.1, D36, Q725\n    push C through compressed block b to update the activation stream  # I36, R1",
+ "core_code": [
+  "prune_model",
+  "svt"
+ ],
+ "paper_vs_code": "In the sparsity-only setting, the paper defines channel saliency from the mean absolute input activation shifted by its minimum magnitude, whereas the code uses the square root of the mean per-window sum of squared activations shifted by its smallest positive value before the square root; the code also subtracts the low-rank adapter from the kept entries of the sparse matrix so kept weights stay unchanged.",
+ "nodes": [
+  {
+   "id": "36.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Saliency-weighted low-rank error compensation",
+   "text": "Zeroing the $\\lfloor s\\din\\rfloor$ lowest $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$ per row $i$ (mask $M_k\\in\\{0,1\\}^{\\dout\\times\\din}$) leaves error $E_k:=W_k\\odot M_k$. With $r_k:=\\lfloor\\rho\\min(\\dout,\\din)\\rfloor$ and $D_k:=\\operatorname{diag}(\\|X_{1,:}\\|_2,\\dots,\\|X_{\\din,:}\\|_2)$, $\\min_{\\operatorname{rank}(L_k)\\le r_k}\\|(E_k-L_k)D_k\\|_F^2$ has rank-$r_k$ SVD solution $L_k=\\mathcal T_{r_k}(E_k D_k)D_k^{-1}$, and $S_k:=(W_k-L_k)\\odot(1-M_k)$ gives $\\hat W_k:=S_k+L_k=W_k\\odot(1-M_k)+L_k\\odot M_k$.",
+   "assumptions": [
+    {
+     "id": "Q725",
+     "text": "Augmenting a row-pruned layer with a low-rank adapter $L_k$ fitted to the channel-norm-scaled pruned weights and subtracting $L_k$ on the kept support of the sparse matrix compensates for pruning error while leaving kept weights at $W_k$."
+    },
+    {
+     "id": "Q726",
+     "text": "Heuristically setting each layer's low-rank adapter rank to $r_k=\\lfloor\\rho\\min(\\dout,\\din)\\rfloor$ for a fixed fraction $\\rho\\in(0,1)$ of the smaller layer dimension balances error recovery against the $r_k(\\dout+\\din)$ adapter overhead."
+    }
+   ]
+  },
+  {
+   "id": "D36",
+   "kind": "design",
+   "title": "SLiM",
+   "text": "In each layer $k=1,\\dots,K$ (row sparsity $s$, rank $r_k=\\lfloor\\rho\\min(\\dout,\\din)\\rfloor$) and row $i=1,\\dots,\\dout$, score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and mark the $\\lfloor s\\din\\rfloor$ lowest in $M_k\\in\\{0,1\\}^{\\dout\\times\\din}$. Set $L_k=\\mathcal T_{r_k}((W_k\\odot M_k)D_k)D_k^{-1}$ and $S_k=(W_k-L_k)\\odot(1-M_k)$, so $\\hat W_k=S_k+L_k$ keeps $\\hat w_{ij}=w_{ij}$ on $M_{k,ij}=0$ and sets $\\hat w_{ij}=(L_k)_{ij}$ on $M_{k,ij}=1$, solving the layer surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I36",
+   "kind": "implementation",
+   "title": "SLiM",
+   "text": "Process blocks $b=1,\\dots,L$ in order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through compressed blocks $1,\\dots,b-1$ (block $b$ dense) and replace $X_k$. Set $s_j:=\\frac1N\\|\\tilde X_{j,:}\\|_2^2$, shift $\\tilde s_j:=s_j+\\min_{q:s_q\\gt 0}s_q$, and replace $\\|X_{j,:}\\|_2$ by $\\sqrt{\\tilde s_j}$ in $s_{ij}$ and $D_k$. Compute $\\mathcal T_{r_k}(M)$ as $U_r U_r^\\top M$ (or on $M^\\top$ if $\\dout\\gt\\din$) from the top-$r_k$ eigenvectors $U_r$ of $M M^\\top$, and write $\\hat W_k$ back.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); sparsity s = 0.5, rank ratio rho = 0.1 (LORA_RANK = 0.1, r_k = 409 for 4096x4096); squared channel norms s_j accumulated in fp32 as the mean over windows of token-summed squares, shifted by s[s > 0].min() before sqrt; row mask at the floor(din * s) lowest fp32 scores via stable sort; truncated SVD via fp64 torch.linalg.eigh of the smaller-side Gram matrix M M^T (or M^T M when dout > din), cast back to fp32; effective dense weight torch.where(mask, low, W) cast to fp16, stored parameter ratio ~0.658 on LLaMA-7B.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R694",
+     "text": "Adding the smallest positive channel squared norm $\\min_{q:\\|X_{q,:}\\|_2\\gt 0}\\|X_{q,:}\\|_2^2$ to every channel's squared norm $\\|X_{j,:}\\|_2^2$ ensures invertibility of the diagonal scaling without materially distorting saliency."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C36",
+ "method": "SLiM",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:05 from papers/SLiM"
+}

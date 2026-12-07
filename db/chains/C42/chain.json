@@ -1,0 +1,78 @@
+{
+ "title": "DaSS, intermediate-activation column-balanced pruning of GLU MLPs",
+ "short": "DaSS",
+ "parent": "C2",
+ "branch_from": "C2/2.1",
+ "change": {
+  "assumption": "Q905",
+  "action": "replaced",
+  "summary": "Instead of pruning every linear layer equally per output row, the MLP gate and up projections are pruned equally per input column so weights in each comparison group feed distinct intermediate neurons."
+ },
+ "paper": {
+  "title": "Dependency-Aware Semi-Structured Sparsity of GLU Variants in Large Language Models",
+  "authors": "Guo, Kamigaito & Watanabe",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2405.01943"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I42, R1\n  run dense block b on pruned-stream inputs from C to record sqnorm_k = ||tilde X_{k,j,:}||_2^2 / N  # I42, R1\n  set y2 = sqnorm_{mlp.down_proj}  # 42.2, I42\n  for each linear layer k in block b:  # C1/1.2, Q1\n    if k in {mlp.gate_proj, mlp.up_proj}:  # 42.1, 42.2\n      score S_{ij} = |W_{ij}| * (y2_i)^{alpha / 2}  # 42.2, Q906, Q907\n      zero the floor(s * d_out) lowest S_{ij} in each input column j = 1, ..., d_in  # 42.1, D42, Q905\n    else (mlp.down_proj and attention projections):  # 42.1, D42\n      score S_{ij} = |W_{ij}| * sqrt(sqnorm_{k,j})  # C2/2.1, D42, Q6\n      zero the floor(s * d_in) lowest S_{ij} in each output row i = 1, ..., d_out  # 42.1, D42, Q905\n  propagate calibration sequences through pruned block b  # I42, R1",
+ "core_code": [
+  "prune_model",
+  "_lowest"
+ ],
+ "paper_vs_code": "The official prune_wandinter function only prunes the three MLP projections and skips attention layers; following Section 4.1 of the paper for whole-model pruning, the benchmark code prunes all attention linear layers with Wanda at the same sparsity s.",
+ "nodes": [
+  {
+   "id": "42.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Column- and row-wise layer decomposition",
+   "text": "Let $\\mathcal K_{\\text{gu}}$ be the MLP gate and up layers. Imposing sparsity $s$ in each input column $j=1,\\dots,\\din$ for $k\\in\\mathcal K_{\\text{gu}}$ ($\\|\\hat W_{:,j}\\|_0\\le(1-s)\\dout$) and in each output row $i=1,\\dots,\\dout$ for $k\\notin\\mathcal K_{\\text{gu}}$ ($\\|\\hat w_i\\|_0\\le(1-s)\\din$) decouples layer $k$ into $\\din$ column problems ($k\\in\\mathcal K_{\\text{gu}}$) or $\\dout$ row problems ($k\\notin\\mathcal K_{\\text{gu}}$).",
+   "assumptions": [
+    {
+     "id": "Q905",
+     "text": "In the MLP gate and up projections every input column is pruned to sparsity $s$ ($\\|\\hat W_{:,j}\\|_0=(1-s)\\dout$), while in all other linear layers every output row is pruned to sparsity $s$ ($\\|\\hat w_i\\|_0=(1-s)\\din$)."
+    }
+   ]
+  },
+  {
+   "id": "42.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Intermediate-activation GLU weight score",
+   "text": "In each block's MLP, output row $i$ of $k\\in\\mathcal K_{\\text{gu}}$ feeds channel $i$ of the down-projection input $Z\\in\\mathbb R^{\\dout\\times M}$, which the down-projection root error weights by $\\|Z_{i,:}\\|_2$. Replacing $\\|X_{j,:}\\|_2$ by $\\|Z_{i,:}\\|_2^\\alpha$ ($\\alpha\\gt 0$) in $\\sqrt{\\varepsilon_{ij}}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ for $k\\in\\mathcal K_{\\text{gu}}$ gives $s_{ij}:=|w_{ij}|\\,\\|Z_{i,:}\\|_2^\\alpha$, while $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$ for $k\\notin\\mathcal K_{\\text{gu}}$.",
+   "assumptions": [
+    {
+     "id": "Q906",
+     "text": "In a gated MLP, the $\\ell_2$ norm $\\|Z_{i,:}\\|_2$ of intermediate channel $i$'s calibration activations $Z_{i,:}$ (input channel $i$ of the down projection) is a heuristic measure of the importance of output row $i$ in the gate and up projections."
+    },
+    {
+     "id": "Q907",
+     "text": "Heuristically replacing $\\|X_{j,:}\\|_2$ in $|w_{ij}|\\,\\|X_{j,:}\\|_2$ by $\\|Z_{i,:}\\|_2^\\alpha$ ($\\alpha\\gt 0$), for MLP intermediate channel $i$'s activations $Z_{i,:}$, in the gate and up projections aligns their pruning with the down projection."
+    }
+   ]
+  },
+  {
+   "id": "D42",
+   "kind": "design",
+   "title": "DaSS",
+   "text": "Prune every layer $k=1,\\dots,K$ to sparsity $s$. For $k\\in\\mathcal K_{\\text{gu}}$, score weights by $s_{ij}=|w_{ij}|\\,\\|Z_{i,:}\\|_2^\\alpha$ and zero the $\\lfloor s\\dout\\rfloor$ lowest scores in each input column $j=1,\\dots,\\din$. For $k\\notin\\mathcal K_{\\text{gu}}$, score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and zero the $\\lfloor s\\din\\rfloor$ lowest scores in each output row $i=1,\\dots,\\dout$. Leave kept weights unchanged ($\\hat w_{ij}=w_{ij}$), solving each column or row diagonal surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I42",
+   "kind": "implementation",
+   "title": "DaSS",
+   "text": "Process the decoder blocks $b=1,\\dots,L$ in forward order; the inputs $\\tilde X_k$ of block $b$'s linear layers (including the down-projection input $\\tilde Z$) come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (with block $b$ still dense) and replace $X_k$ and $Z$. Over the $N$ calibration windows, $\\|\\tilde X_{j,:}\\|_2^2$ and $\\|\\tilde Z_{i,:}\\|_2^2$ are accumulated as the mean over windows of the sum of squared token activations, scaling $s_{ij}$ by $N^{-1/2}$ or $N^{-\\alpha/2}$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); exponent alpha = 0.5 on ||Z_{i,:}||_2 (computed as (||Z_{i,:}||_2^2 / N)^0.25 in fp32); squared channel norms accumulated in fp32 as the mean over windows of the sum of squared token activations; gate_proj and up_proj pruned per input column (dim = 0) at the floor(dout * s) lowest fp32 scores via stable sort; down_proj and all attention projections pruned per output row (dim = 1) at the floor(din * s) lowest fp32 scores via stable sort.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C42",
+ "method": "DaSS",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:13 from papers/DaSS"
+}

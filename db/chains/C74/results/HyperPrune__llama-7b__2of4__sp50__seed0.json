@@ -1,0 +1,20 @@
+{
+ "chain": "C74",
+ "run": "HyperPrune__llama-7b__2of4__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000558986565,
+ "pattern": "2:4",
+ "ppl_wikitext2": 10.067630767822266,
+ "ppl_c4": 12.453580856323242,
+ "code_sha": "6fbd19128e310ccf20a16bc35122caf9d25c9554b16bbd62870ac9077b25a94a",
+ "date": "2026-11-26",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/HyperPrune/code.py",
+ "finished": "2026-11-26 14:39:56",
+ "prune_s": 2669.1278690660256,
+ "peak_gpu_gb": 18.920100864,
+ "se_wikitext2": 0.1967268896931621,
+ "se_c4": 0.2920453195955883,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/HyperPrune__llama-7b__2of4__sp50__seed0/result.json"
+}

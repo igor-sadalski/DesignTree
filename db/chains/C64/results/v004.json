@@ -1,0 +1,19 @@
+{
+ "chain": "C64",
+ "run": "v004",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.308521747589111,
+ "ppl_c4": null,
+ "code_sha": "55576fb44dee532d21ca0514d9b13e4a78b560157ec520497f48dee11088d684",
+ "date": "2026-11-25 02:54",
+ "ppl_wikitext2_val": 7.399829864501953,
+ "score": 0.7784097885320347,
+ "prune_s": 1515.6997981249879,
+ "candidate": "experiments/harness from wall of curated tree of designs/runs/gemini-3.8-flash_seed2/random5/candidate_v004",
+ "status": "scored",
+ "note": "fitness = WikiText-2 validation; ppl_wikitext2 (test) and ppl_c4 are held out",
+ "source": "harness run gemini-3.8-flash_seed2/random5, experiments/harness from wall of curated tree of designs/runs/gemini-3.8-flash_seed2/random5/candidate_v004",
+ "kind": "sparse"
+}

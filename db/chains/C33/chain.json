@@ -1,0 +1,125 @@
+{
+ "title": "PermLLM, end-to-end learnable block-wise channel permutation for 2:4 pruning",
+ "short": "PermLLM",
+ "parent": null,
+ "branch_from": "goal",
+ "change": null,
+ "paper": {
+  "title": "PermLLM: Learnable Channel Permutation for N:M Sparse Large Language Models",
+  "authors": "Zou et al.",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2510.10136"
+ },
+ "pseudocode": "truncate each of the N calibration sequences in C to L_seq tokens # I33, R604\nrun one dense pass of theta on C to cache last-block outputs h_m(theta) and channel norms ||X_{j,:}||_2 / sqrt(N) # 33.1, S33, I33\nfor each block b and shared-input group g in {(q,k,v), (o), (gate,up), (down)}: # 33.2, Q636\n  init A_u ~ U(-1/sqrt(B), 1/sqrt(B)) (u = 1..d_in/B), alpha_g = sqrt(B), S_k = |W_k| * ||X_{j,:}||_2 / sqrt(N) # 33.2, 33.3, I33\nfor epoch e = 0 .. E - 1 with tau_e = tau_0 + (tau_1 - tau_0) * e / E: # 33.4, Q640\n  for each shuffled mini-batch of calibration sequences: # 33.4, I33\n    B_bar_u = sg(clamp(A_u * alpha_g, -1, 1) - A_u * alpha_g) + A_u * alpha_g # 33.3, Q637\n    P_tilde_u = Sinkhorn_{L_sink}(softmax_row(B_bar_u / tau_e)); P_{g,u} = Hungarian(P_tilde_u) # 33.3, Q637, Q638\n    P_hat_g = blkdiag_u(sg(P_{g,u} - P_tilde_u) + P_tilde_u) # 33.3, Q638\n    for each layer k in g: M_bar_k = sg(top2(S_k P_g) P_g^T - sm_4(S_k P_hat_g) P_hat_g^T) + sm_4(S_k P_hat_g) P_hat_g^T # 33.2, 33.4, Q635, Q639\n    update {(A_u, alpha_g)}_g by one AdamW step (cosine lr) on mean token cosine distance L_cos(h_m(theta), h_m(theta_hat)) # S33, 33.4, P610, Q640\nusing final step's hard P_g, set W_hat_k = W_k * (top2(S_k P_g) P_g^T) for all k in g # D33",
+ "core_code": [
+  "soft",
+  "hungarian",
+  "mask_ste",
+  "prune_model"
+ ],
+ "paper_vs_code": "The paper parameterises each block permutation by an unscaled matrix with $\\exp(\\mathbf W_P/\\tau)$ before Sinkhorn normalisation and permutes adjacent layers' rows and columns, whereas the code scales each block matrix $A_u$ by a shared learnable scalar $\\alpha_g$, clamps $A_u\\alpha_g$ to $[-1,1]$ (straight-through) before a row softmax, shares one permutation per input group $(q,k,v),(o),(\\text{gate},\\text{up}),(\\text{down})$, and maps the 2:4 mask back via $P_g^\\top$. In the official training loop, the best-loss tracker is reset every epoch, so the code uses the hard permutation from the final step of the last epoch.",
+ "nodes": [
+  {
+   "id": "33.1",
+   "kind": "step",
+   "step_kind": "loss-derived",
+   "title": "Calibration loss via final hidden states",
+   "text": "Replace the test loss by the mean calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta):=\\frac1M\\sum_{m=1}^M\\ell_m(\\hat\\theta)$ over the $M$ tokens of $\\mathcal C$. Because $\\hat\\theta$ keeps the dense final normalisation and output head $\\psi$ unchanged, each token loss $\\ell_m(\\hat\\theta)=-\\log p_\\psi(x_m\\mid h_m(\\hat\\theta))$ depends on $\\hat W_1,\\dots,\\hat W_K$ only through the last decoder block's output $h_m(\\hat\\theta)\\in\\mathbb R^d$, matching $\\ell_m(\\theta)$ when $h_m(\\hat\\theta)=h_m(\\theta)$.",
+   "assumptions": [
+    {
+     "id": "O1"
+    },
+    {
+     "id": "P1"
+    }
+   ]
+  },
+  {
+   "id": "S33",
+   "kind": "surrogate",
+   "title": "Final hidden-state cosine distance",
+   "text": "Measuring the discrepancy between the dense and pruned last-decoder-block outputs $h_m(\\theta),h_m(\\hat\\theta)\\in\\mathbb R^d$ at each calibration token $m=1,\\dots,M$ by their cosine distance yields the end-to-end surrogate problem $\\min_{\\hat\\theta}\\mathcal L_{\\cos}(\\hat\\theta):=\\frac1M\\sum_{m=1}^M\\left(1-\\frac{h_m(\\theta)^\\top h_m(\\hat\\theta)}{\\|h_m(\\theta)\\|_2\\,\\|h_m(\\hat\\theta)\\|_2}\\right)$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "P610",
+     "text": "Minimising the mean token-wise cosine distance between the dense and pruned outputs of the final decoder block on $\\mathcal C$ is an accurate proxy for minimising the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$."
+    }
+   ]
+  },
+  {
+   "id": "33.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Group-shared block-permuted 2:4 Wanda masking",
+   "text": "In each block, group layers by input into $g\\in\\{(q,k,v),(o),(\\text{gate},\\text{up}),(\\text{down})\\}$ with $B\\times B$ permutations $P_{g,u}$ in $P_g=\\operatorname{blkdiag}_u(P_{g,u})$. For $k\\in g$ and $S_{k,ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2/\\sqrt{N}$, $\\operatorname{top2}(S_k P_g)$ sets the 2 largest entries per row in each $G_m:=\\{4m-3,\\dots,4m\\}$ to $1$ and the rest to $0$, giving $M_k(P_g):=\\operatorname{top2}(S_k P_g)P_g^\\top$, $\\hat W_k=W_k\\odot M_k(P_g)$ and $\\min_{\\{P_g\\}}\\mathcal L_{\\cos}(\\hat\\theta)$.",
+   "assumptions": [
+    {
+     "id": "Q635",
+     "text": "Restricting each layer $k$ to binary masking $\\hat W_k=W_k\\odot M_k$ that keeps the two weights of largest $|w_{ij}|\\,\\|X_{j,:}\\|_2$ per consecutive 4-column group after an input-channel permutation enforces 2:4 sparsity at $s=1/2$."
+    },
+    {
+     "id": "Q636",
+     "text": "Sharing one block-diagonal input permutation $P_g=\\operatorname{blkdiag}(P_{g,1},\\dots,P_{g,\\din/B})$ of $B\\times B$ permutation blocks $P_{g,u}$ across layers with the same input in a decoder block aligns their channel order at $O(\\din B)$ cost."
+    }
+   ]
+  },
+  {
+   "id": "33.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Sinkhorn-Hungarian block permutation STE",
+   "text": "For block $u$ of $g$ with $A_u\\in\\mathbb R^{B\\times B}$ and $\\alpha_g\\in\\mathbb R$, clamp $\\bar B_u:=\\operatorname{clamp}(A_u\\alpha_g,-1,1)$ straight-through and run $L_{\\text{sink}}$ row-and-column normalisations on $\\operatorname{softmax}_{\\text{row}}(\\bar B_u/\\tau)$ ($\\tau\\gt 0$) for $\\tilde P_u$. Harden $P_{g,u}:=\\operatorname*{arg\\,max}_P\\operatorname{tr}(P^\\top\\tilde P_u)$ and set $\\hat P_{g,u}:=\\operatorname{sg}(P_{g,u}-\\tilde P_u)+\\tilde P_u$ ($\\operatorname{sg}$ stops gradients).",
+   "assumptions": [
+    {
+     "id": "Q637",
+     "text": "Heuristically clamping scaled $B\\times B$ block scores $A_u\\alpha_g$ to $[-1,1]$ (straight-through), taking a row softmax at temperature $\\tau\\gt 0$, and running $L_{\\text{sink}}$ Sinkhorn row-and-column normalisations yields a smooth soft permutation."
+    },
+    {
+     "id": "Q638",
+     "text": "Hardening each soft block $\\tilde P_u$ to a $B\\times B$ permutation matrix $P_{g,u}$ maximising $\\operatorname{tr}(P_{g,u}^\\top\\tilde P_u)$ in the forward pass with a straight-through gradient preserves exact channel reordering during training."
+    }
+   ]
+  },
+  {
+   "id": "33.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Group-softmax mask STE and annealed AdamW",
+   "text": "In layer $k\\in g$, with $\\hat P_g:=\\operatorname{blkdiag}_u(\\hat P_{g,u})$ and group-wise softmax $\\operatorname{sm}_4$ on each $G_m$, set $\\tilde M_k:=\\operatorname{sm}_4(S_k\\hat P_g)\\hat P_g^\\top$, $\\bar M_k:=\\operatorname{sg}(M_k(P_g)-\\tilde M_k)+\\tilde M_k$ and $\\hat W_k=W_k\\odot\\bar M_k$. Over epochs $e=0,\\dots,E-1$, anneal $\\tau_e:=\\tau_0+(\\tau_1-\\tau_0)\\frac{e}{E}$ ($\\tau_0\\gt\\tau_1\\gt 0$) and update all $(A_u,\\alpha_g)$ by mini-batch AdamW with cosine learning-rate decay on $\\mathcal L_{\\cos}$.",
+   "assumptions": [
+    {
+     "id": "Q639",
+     "text": "Replacing the discrete top-2 permuted 4-group mask in the backward pass by a group-wise softmax over the permuted scores via a straight-through estimator is a heuristic that propagates loss gradients to the permutation parameters."
+    },
+    {
+     "id": "Q640",
+     "text": "Heuristically optimising the block permutation parameters by mini-batch AdamW with cosine learning-rate decay over $E$ epochs while linearly annealing temperature $\\tau$ from $\\tau_0$ to $\\tau_1$ guides the hard permutations toward lower output cosine loss."
+    }
+   ]
+  },
+  {
+   "id": "D33",
+   "kind": "design",
+   "title": "PermLLM",
+   "text": "Score each layer $k$ by $S_{k,ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2/\\sqrt{N}$ and train all $(A_u,\\alpha_g)$ for $E$ epochs of AdamW on $\\mathcal L_{\\cos}$ with $\\tau_e$, $\\hat P_g$ and $\\bar M_k$, keeping the final step's hard $P_g$. In each row $i$ and 4-group $G_m$ of $S_k P_g$, set the 2 lowest-scored entries to $0$ and the 2 highest to $1$ to form $\\operatorname{top2}(S_k P_g)$ (sparsity $s=1/2$), set $M_k=\\operatorname{top2}(S_k P_g)P_g^\\top$, and keep $\\hat W_k=W_k\\odot M_k$, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I33",
+   "kind": "implementation",
+   "title": "PermLLM",
+   "text": "Truncate each of the $N$ sequences in $\\mathcal C$ to $L_{\\text{seq}}$ tokens and run one dense pass of $\\theta$ to cache the last-block outputs $h_m(\\theta)$ and channel norms $\\frac{1}{\\sqrt{N}}\\|X_{j,:}\\|_2$ for all layers $k$. Initialise $A_u\\sim\\mathcal U(-1/\\sqrt{B},1/\\sqrt{B})$ and $\\alpha_g=\\sqrt{B}$; at each mini-batch step over $E$ reshuffled epochs, solve all Hungarian assignments on $-\\tilde P_u(\\tau_e)$ before the forward pass and apply the final step's masks $M_k$ to $W_k$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0) truncated to L_seq = 1024 tokens (SEQ_DIV = 2); dense forward pass in bf16 with squared channel norms accumulated in fp64 then square-rooted to fp32; block size B = 64, A_u ~ U(-1/8, 1/8) (seed 0), scale alpha_g = 8.0, Sinkhorn iterations L_sink = 5 in fp32, batched Hungarian solver in fp64; E = 50 epochs, batch size B_batch = 16 sequences (400 steps, shuffle seed 0), tau_0 = 1.0 to tau_1 = 0.1, AdamW lr = 1e-3, weight_decay = 0.1 with CosineAnnealingLR over 400 steps; cosine loss in fp32, final masks applied to fp16 weights with permuted 2:4 order stored in PERMS.",
+   "assumptions": [
+    {
+     "id": "R604",
+     "text": "Truncating each calibration sequence in $\\mathcal C$ to its first $L_{\\text{seq}}$ tokens suffices to estimate the dense input channel norms $\\|X_{j,:}\\|_2$ and train the block permutations."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C33",
+ "method": "PermLLM",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:06 from papers/PermLLM"
+}

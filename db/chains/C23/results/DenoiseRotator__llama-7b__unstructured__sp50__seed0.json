@@ -1,0 +1,20 @@
+{
+ "chain": "C23",
+ "run": "DenoiseRotator__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 3.878007898676581e-06,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.378904342651367,
+ "ppl_c4": 8.356205940246582,
+ "code_sha": "5df6953143ce01adfeabd1b672e3bdf19ec9c7ab04b82cb2bbebbacfc6b8e132",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/DenoiseRotator/code.py",
+ "finished": "2026-11-24 17:39:32",
+ "prune_s": 6112.672852553995,
+ "peak_gpu_gb": 21.344049664,
+ "se_wikitext2": 0.12205409079556653,
+ "se_c4": 0.20287080079884673,
+ "kind": "rotated",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/DenoiseRotator__llama-7b__unstructured__sp50__seed0/result.json"
+}

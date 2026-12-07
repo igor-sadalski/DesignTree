@@ -1,0 +1,1006 @@
+{
+ "written": "2026-12-01",
+ "author": "claude-harness",
+ "rule": "Two designs share a problem iff they minimise the same function of the final weights under the sparsity budget (same terms, same data up to the choice of calibration set, same scope: layer, block or model); mask vs re-fit, how the budget is spread, penalties that only reach the budget and parameterisations of the final weights are design choices.",
+ "problems": [
+  {
+   "id": "P1",
+   "name": "layer output error",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\|\\Delta W_\\ell X_\\ell\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The loss increase is replaced by the squared error of each linear layer's output on calibration inputs, one layer at a time; each layer becomes a least-squares problem in $\\hat W$ with the full Gram matrix, $\\|\\Delta W X\\|_F^2 = \\mathrm{tr}(\\Delta W H \\Delta W^\\top)$.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$X$, $H = XX^\\top$",
+     "what": "inputs of each linear layer on calibration text (one stream, in most ports taken through the already-pruned prefix) and their Gram matrix"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C1",
+    "C2",
+    "C6",
+    "C7",
+    "C44",
+    "C39",
+    "C9",
+    "C13",
+    "C22",
+    "C18",
+    "C53",
+    "C28",
+    "C56",
+    "C59",
+    "C21",
+    "C23",
+    "C32",
+    "C49",
+    "C50",
+    "C73"
+   ]
+  },
+  {
+   "id": "P2",
+   "name": "whole-model next-token loss",
+   "function": "$\\min_{\\hat\\theta} \\mathcal L(\\hat\\theta)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "No approximation: the next-token cross-entropy of the whole pruned model on text is minimised directly. Perplexity is $\\exp\\mathcal L$, so designs that rank candidates by perplexity minimise the same function.",
+   "scope": "whole model",
+   "inputs": [
+    {
+     "sym": "$\\hat\\theta$",
+     "what": "the whole pruned model (forward, and backward for gradient methods)"
+    },
+    {
+     "sym": "text",
+     "what": "calibration or training text with next-token labels"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C77",
+    "C12",
+    "C34",
+    "C30",
+    "C25",
+    "C19"
+   ]
+  },
+  {
+   "id": "P3",
+   "name": "weight distance, no data",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\|\\Delta W_\\ell\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The layer output error with the inputs taken as white ($H = I$): without data, the loss increase is replaced by the squared distance between the final and the dense weights.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C3",
+    "C75"
+   ]
+  },
+  {
+   "id": "P4",
+   "name": "block error, dense vs pruned stream",
+   "function": "$\\min_{\\hat\\theta} \\sum_b \\|\\mathrm{blk}_b(\\theta, Z_b) - \\mathrm{blk}_b(\\hat\\theta, \\hat Z_b)\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The loss is replaced by the squared error of each decoder block's output: the target is the dense block on the dense model's inputs, the pruned block runs on the pruned model's own inputs, so each block also absorbs the error of the blocks before it. (Our EBFT port, like its official code, computes the dense target on the pruned-stream inputs.)",
+   "scope": "per decoder block",
+   "inputs": [
+    {
+     "sym": "$\\theta$",
+     "what": "dense weights of every decoder block"
+    },
+    {
+     "sym": "$\\mathrm{blk}_b(\\theta, Z_b)$",
+     "what": "dense block outputs on the dense stream (targets)"
+    },
+    {
+     "sym": "$\\hat Z_b$",
+     "what": "block inputs from the already-pruned prefix"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C51",
+    "C79"
+   ]
+  },
+  {
+   "id": "P5",
+   "name": "decoder-block output error, same inputs",
+   "function": "$\\min_{\\hat\\theta} \\sum_b \\|\\mathrm{blk}_b(\\theta, Z_b) - \\mathrm{blk}_b(\\hat\\theta, Z_b)\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The loss is replaced by the squared error of each decoder block's output: dense block vs pruned block, both run on the same block inputs $Z_b$, one block at a time.",
+   "scope": "per decoder block",
+   "inputs": [
+    {
+     "sym": "$\\theta$",
+     "what": "dense weights of every decoder block"
+    },
+    {
+     "sym": "$Z_b$",
+     "what": "block inputs on calibration text, taken through the already-pruned prefix and fed to both the dense and the pruned block"
+    },
+    {
+     "sym": "$\\mathrm{blk}_b(\\theta, Z_b)$",
+     "what": "dense block outputs on those inputs (targets)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C20",
+    "C16"
+   ]
+  },
+  {
+   "id": "P6",
+   "name": "diagonal layer output error",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\|\\Delta W_\\ell D_\\ell\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The layer output error with $H$ replaced by its diagonal: each weight change is weighted by the norm of its input channel, $\\|\\Delta W D\\|_F^2 = \\sum_{ij}\\Delta W_{ij}^2\\|X_j\\|_2^2$.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$D = \\mathrm{diag}(\\|X_j\\|_2)$",
+     "what": "input-channel norms of each layer on calibration text"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C31",
+    "C36"
+   ]
+  },
+  {
+   "id": "P7",
+   "name": "normalised-weight diagonal error",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\|N_{r,\\ell}^{-1}\\Delta W_\\ell N_{c,\\ell}^{-1} D_\\ell\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The layer output error with only the diagonal of $H$ kept, measured on the weights after dividing each column and then each row by its norm (NoWag normalisation), so rows and columns of different scale count equally.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$N_c$, $N_r$",
+     "what": "column norms of $W$, then row norms of $WN_c^{-1}$ (weights only)"
+    },
+    {
+     "sym": "$D = \\mathrm{diag}(\\|X_j\\|_2)$",
+     "what": "input-channel norms of each layer on calibration text"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C72",
+    "C17"
+   ]
+  },
+  {
+   "id": "P8",
+   "name": "lost entropy-weighted saliency",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\sum_{i,j} (1-M_{\\ell,ij})\\,\\psi_{\\ell,ij}$ s.t. $\\hat\\theta$ has sparsity $s$, $\\psi_{ij} = |W_{ij}|\\,(\\mathrm{IR}_j + \\alpha\\,\\|X_j\\|_2)$, $M_\\ell$ = support of $\\hat W_\\ell$",
+   "how": "The layer output error is replaced by the total saliency of the removed weights, a weight's saliency being its magnitude times its input channel's activation entropy plus a scaled channel norm; this is linear in the mask.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$\\|X_j\\|_2$",
+     "what": "input-channel norms on calibration text"
+    },
+    {
+     "sym": "$\\mathrm{IR}_j$",
+     "what": "histogram entropy of each input channel's activations on calibration text"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\alpha$",
+     "what": "weight of channel norm against entropy"
+    },
+    {
+     "sym": "$K$",
+     "what": "histogram bins for the entropy"
+    }
+   ],
+   "members": [
+    "C8"
+   ]
+  },
+  {
+   "id": "P9",
+   "name": "layer error plus loss gradient",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\left(\\|\\Delta W_\\ell X_\\ell\\|_F^2 - \\langle g_\\ell, \\Delta W_\\ell\\rangle\\right)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "A Taylor expansion of the loss change around the dense weights that keeps the first-order gradient term, with the second-order term given by the layer Gram matrix $H$.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$H = XX^\\top$",
+     "what": "Gram matrix of the layer inputs on calibration text (one forward pass)"
+    },
+    {
+     "sym": "$g$",
+     "what": "loss gradient of the dense model on calibration text (one backward pass)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C11"
+   ]
+  },
+  {
+   "id": "P10",
+   "name": "per-layer Fisher quadratic",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\mathrm{vec}(\\Delta W_\\ell)^\\top F_\\ell \\mathrm{vec}(\\Delta W_\\ell)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Second-order Taylor expansion of the model loss around the dense weights, gradient term dropped, Hessian replaced by the Fisher and kept block-diagonal over layers.",
+   "scope": "per layer (curvature from the whole-model loss)",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$F_\\ell$",
+     "what": "per-layer Fisher block: needs per-token layer inputs and output gradients of $\\mathcal L$ (forward + backward on calibration text)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity over all linear weights (0.5)"
+    }
+   ],
+   "members": [
+    "C27"
+   ]
+  },
+  {
+   "id": "P11",
+   "name": "attention-layer plus FFN-module error",
+   "function": "$\\min_{\\hat\\theta} \\sum_{\\ell\\in\\mathrm{attn}} \\|\\Delta W_\\ell X_\\ell\\|_F^2 + \\sum_b \\|\\mathrm{blk}_{b,\\mathrm{mlp}}(\\theta, Z_{b,\\mathrm{mlp}}) - \\mathrm{blk}_{b,\\mathrm{mlp}}(\\hat\\theta, Z_{b,\\mathrm{mlp}})\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The whole-model output loss is split with auxiliary activation variables; with attention activations fixed to dense values it becomes the per-layer error of q/k/v/o plus the output error of each whole FFN module.",
+   "scope": "per decoder block",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$H = XX^\\top$",
+     "what": "Gram matrix of each attention projection's inputs on calibration text"
+    },
+    {
+     "sym": "$Z_{b,\\mathrm{mlp}}$",
+     "what": "token-level FFN inputs of each block (one forward)"
+    },
+    {
+     "sym": "$\\mathrm{blk}_{b,\\mathrm{mlp}}(\\theta, Z_{b,\\mathrm{mlp}})$",
+     "what": "dense FFN outputs on those inputs (target)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C37"
+   ]
+  },
+  {
+   "id": "P12",
+   "name": "diagonal error, neuron-norm weighting",
+   "function": "$\\min_{\\hat\\theta} \\sum_{\\ell\\notin\\{\\mathrm{gate},\\mathrm{up}\\}} \\|\\Delta W_\\ell D_\\ell\\|_F^2 + \\sum_{\\ell\\in\\{\\mathrm{gate},\\mathrm{up}\\}} \\|D_{y,\\ell}^{\\alpha}\\Delta W_\\ell\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Diagonal-$H$ layer error for attention and down projections; on the GLU gate and up projections each weight is weighted by the norm (power $\\alpha$) of the intermediate neuron it feeds.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$\\|X_j\\|_2$",
+     "what": "input-channel norms of every linear on calibration text (one forward pass)"
+    },
+    {
+     "sym": "$\\|y_i\\|_2$",
+     "what": "norms of the GLU intermediate neurons (input of down_proj, same pass)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\alpha$",
+     "what": "exponent on the intermediate-neuron norm (0.5)"
+    }
+   ],
+   "members": [
+    "C42"
+   ]
+  },
+  {
+   "id": "P13",
+   "name": "layer output error plus ridge",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\left(\\|\\Delta W_\\ell X_\\ell\\|_F^2 + \\lambda \\|\\Delta W_\\ell\\|_F^2\\right)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The layer output error plus a ridge term that keeps $\\hat W$ close to $W$, stated as part of the problem; equivalently the layer error with $H$ replaced by $H + \\lambda I$.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$H = XX^\\top$",
+     "what": "Gram matrix of each layer's inputs on calibration text"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\lambda$",
+     "what": "ridge weight towards the dense weights"
+    }
+   ],
+   "members": [
+    "C4"
+   ]
+  },
+  {
+   "id": "P14",
+   "name": "diagonal error plus output range",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\big(\\|\\Delta W_\\ell D_\\ell\\|_F^2 + \\lambda \\sum_i \\mathrm{range}(\\hat w_{\\ell,i} X_\\ell)\\big)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Diagonal-$H$ layer error plus $\\lambda$ times the token range of every output channel of the pruned layer, a term that keeps the layer easy to quantise.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$\\|X_j\\|_2$",
+     "what": "input-channel norms on calibration text (one forward pass per block)"
+    },
+    {
+     "sym": "$X$",
+     "what": "layer inputs on calibration tokens, to measure the output-channel ranges"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\lambda$",
+     "what": "weight of the range term (port: 2.1; paper: 2)"
+    }
+   ],
+   "members": [
+    "C76"
+   ]
+  },
+  {
+   "id": "P15",
+   "name": "cross-entropy plus distillation KL",
+   "function": "$\\min_{\\hat\\theta} \\mathcal L(\\hat\\theta) + \\lambda\\tau^2\\,\\mathrm{KL}(p^{\\tau}_{\\theta}\\,\\|\\,p^{\\tau}_{\\hat\\theta})$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The next-token cross-entropy of the pruned model on training text plus a temperature-softened KL from the dense model's next-token distribution.",
+   "scope": "whole model",
+   "inputs": [
+    {
+     "sym": "$\\hat\\theta$",
+     "what": "all weights of the model (decoder linears sparse, embeddings, norms, head dense)"
+    },
+    {
+     "sym": "$p^\\tau_\\theta$",
+     "what": "dense-model logits on every training token (teacher)"
+    },
+    {
+     "sym": "$\\mathcal L$",
+     "what": "next-token labels of the training text"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity (2:4 = 50 %)"
+    },
+    {
+     "sym": "$\\lambda$",
+     "what": "weight of the KL term (paper: alpha = 1/3) = 0.5"
+    },
+    {
+     "sym": "$\\tau$",
+     "what": "distillation temperature = 2"
+    }
+   ],
+   "members": [
+    "C40"
+   ]
+  },
+  {
+   "id": "P16",
+   "name": "attention and MLP sub-block error",
+   "function": "$\\min_{\\hat\\theta} \\sum_b \\sum_{m\\in\\{\\mathrm{attn},\\mathrm{mlp}\\}} \\|\\mathrm{blk}_{b,m}(\\theta, Z_{b,m}) - \\mathrm{blk}_{b,m}(\\hat\\theta, Z_{b,m})\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Squared output error of each attention sub-block and each MLP sub-block, dense vs pruned on the same inputs, summed over decoder blocks.",
+   "scope": "per decoder block",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer (kept beside the pruned model)"
+    },
+    {
+     "sym": "$Z_{b,m}$",
+     "what": "calibration inputs of every attention and MLP sub-block (block-sequential forward pass)"
+    },
+    {
+     "sym": "$\\mathrm{blk}_{b,m}(\\theta, Z_{b,m})$",
+     "what": "dense sub-block outputs on those inputs"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C47"
+   ]
+  },
+  {
+   "id": "P17",
+   "name": "KL to dense next-token distribution",
+   "function": "$\\min_{\\hat\\theta} \\mathrm{KL}(p_\\theta \\| p_{\\hat\\theta})$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The loss is replaced by the KL divergence from the dense model's next-token distribution to the pruned model's, averaged over calibration tokens.",
+   "scope": "whole model",
+   "inputs": [
+    {
+     "sym": "$p_\\theta$",
+     "what": "dense next-token distributions on calibration text (cached dense logits)"
+    },
+    {
+     "sym": "$p_{\\hat\\theta}$",
+     "what": "forward pass of the whole pruned model on the same text"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target average sparsity (0.5), as total parameter budget"
+    }
+   ],
+   "members": [
+    "C26"
+   ]
+  },
+  {
+   "id": "P18",
+   "name": "activation alignment distance",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\frac{1}{d_{in}} \\Big\\| \\frac{a_\\ell(\\theta)}{\\mathbf 1^\\top a_\\ell(\\theta)} - \\frac{a_\\ell(\\hat\\theta)}{\\mathbf 1^\\top a_\\ell(\\hat\\theta)} \\Big\\|_2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The loss is replaced by the distance between the sum-normalised input-channel activation norms of every linear layer in the dense and in the pruned model.",
+   "scope": "whole model",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$a_\\ell(\\theta)$",
+     "what": "input-channel norms of every linear layer in the dense model (calibration forward pass)"
+    },
+    {
+     "sym": "$a_\\ell(\\hat\\theta)$",
+     "what": "input-channel norms of every linear layer in the pruned model (one forward pass per candidate)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C45"
+   ]
+  },
+  {
+   "id": "P19",
+   "name": "spread of block redundancy",
+   "function": "$\\min_{\\hat\\theta} \\max_b o_b(\\hat\\theta) - \\min_b o_b(\\hat\\theta)$, $o_b(\\hat\\theta) = 1 - \\frac{\\#\\{(\\ell,i,j)\\in b:\\ |\\hat W_{\\ell,ij}|\\,\\|\\hat X_{\\ell,j}\\|_2 > \\tau_b\\}}{\\|\\hat\\theta_b\\|_0}$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Instead of a loss, the spread (max minus min) across decoder blocks of each block's share of non-outlier weights in the pruned model, with outlier thresholds fixed on the dense model.",
+   "scope": "whole model",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$\\|X_j\\|_2$",
+     "what": "input-channel norms in the dense model (fix the thresholds $\\tau_b$)"
+    },
+    {
+     "sym": "$\\|\\hat X_j\\|_2$",
+     "what": "input-channel norms in the current pruned model (one calibration pass per evaluation)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\kappa$",
+     "what": "outlier factor, 5"
+    }
+   ],
+   "members": [
+    "C48"
+   ]
+  },
+  {
+   "id": "P20",
+   "name": "cosine of layer outputs",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\big(1 - \\cos(W_\\ell X_\\ell,\\ \\hat W_\\ell X_\\ell)\\big)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The squared layer output error is replaced by the cosine similarity of the dense and pruned layer outputs (flattened), which ignores scale.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$X$",
+     "what": "inputs of each linear layer on calibration text"
+    },
+    {
+     "sym": "$WX$",
+     "what": "dense layer outputs, the reference of the cosine"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C58"
+   ]
+  },
+  {
+   "id": "P21",
+   "name": "worst-case block output error",
+   "function": "$\\min_{\\hat\\theta} \\sum_b \\max_{\\|\\epsilon_b\\|_2\\le\\rho} \\|\\mathrm{blk}_b(\\theta, Z_b) - \\mathrm{blk}_b(\\hat\\theta+\\epsilon_b, Z_b)\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Decoder-block output error (dense vs pruned block on the same inputs) at the worst weight perturbation inside an $\\ell_2$ ball of radius $\\rho$, so the pruned block also sits in a flat region.",
+   "scope": "per decoder block",
+   "inputs": [
+    {
+     "sym": "$\\theta$",
+     "what": "dense weights of each decoder block"
+    },
+    {
+     "sym": "$Z_b$",
+     "what": "block inputs from the already-pruned prefix (sequential forward)"
+    },
+    {
+     "sym": "$\\mathrm{blk}_b(\\theta, Z_b)$",
+     "what": "dense block outputs on those inputs, stored as targets (fp32)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\rho$",
+     "what": "radius of the weight-perturbation ball"
+    }
+   ],
+   "members": [
+    "C35"
+   ]
+  },
+  {
+   "id": "P22",
+   "name": "layer error with sparse activations",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\|\\hat W_\\ell \\mathcal A_{s_x}(\\hat X_\\ell) - W_\\ell X_\\ell\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Layer output error where the pruned layer runs on the pruned model's inputs with activation sparsity applied and the target is the dense layer on the dense model's inputs.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$X$",
+     "what": "layer inputs of the dense model on calibration text (dense stream)"
+    },
+    {
+     "sym": "$\\mathcal A_{s_x}(\\hat X)$",
+     "what": "layer inputs of the already-pruned model with activation sparsification applied (pruned stream)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target weight sparsity (0.5)"
+    },
+    {
+     "sym": "$s_x$",
+     "what": "activation sparsity (0.5)"
+    }
+   ],
+   "members": [
+    "C24"
+   ]
+  },
+  {
+   "id": "P23",
+   "name": "match dense model, no distance",
+   "function": "$\\min_{\\hat\\theta} d\\big(f_{\\hat\\theta}(x), f_\\theta(x)\\big)$ (no distance named) s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The goal is only that the pruned model's outputs stay close to the dense model's on calibration text; no distance is named.",
+   "scope": "whole model",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$f_\\theta(x)$",
+     "what": "dense model outputs on calibration text (one dense forward pass)"
+    },
+    {
+     "sym": "$f_{\\hat\\theta}(x)$",
+     "what": "pruned model outputs on the same text"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C10"
+   ]
+  },
+  {
+   "id": "P24",
+   "name": "loss plus saliency alignment",
+   "function": "$\\min_{\\hat\\theta} \\min_{\\tilde\\theta,\\,\\Xi:\\ \\hat\\theta = \\theta\\odot M(\\Xi)} \\mathcal L(\\tilde\\theta) + \\rho\\,\\|\\Xi - \\psi(\\tilde\\theta, X)\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The calibration loss of a trainable weight copy plus a term aligning a saliency variable $\\Xi$ with a local score $\\psi$ at that copy; the final weights are the dense weights masked by the largest $|\\Xi|$.",
+   "scope": "whole model",
+   "inputs": [
+    {
+     "sym": "$\\theta$",
+     "what": "dense weights; the mask is applied to them and $\\tilde\\theta$ starts from them"
+    },
+    {
+     "sym": "$\\mathcal L(\\tilde\\theta)$",
+     "what": "next-token cross-entropy on calibration text (full forward pass)"
+    },
+    {
+     "sym": "$\\|X_j\\|_2^2$",
+     "what": "per-channel mean squared input of every decoder linear under $\\tilde\\theta$, for $\\psi$"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\rho$",
+     "what": "weight of the alignment term (port: enters only through the step kappa = 0.01)"
+    },
+    {
+     "sym": "$\\psi$",
+     "what": "local score = stochastic RIA (subset fraction 0.2) times mean squared input to the power 0.35, divided by its mean"
+    }
+   ],
+   "members": [
+    "C60"
+   ]
+  },
+  {
+   "id": "P25",
+   "name": "cosine distance of model outputs",
+   "function": "$\\min_{\\hat\\theta} \\sum_t \\big(1 - \\cos(f_\\theta(x_t), f_{\\hat\\theta}(x_t))\\big)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "The loss is replaced by one minus the cosine similarity of the dense and pruned model outputs at every calibration token.",
+   "scope": "whole model",
+   "inputs": [
+    {
+     "sym": "$\\theta$",
+     "what": "dense weights of the whole model"
+    },
+    {
+     "sym": "$f_\\theta(x_t)$",
+     "what": "dense model output on every calibration token (cached once; 128 x 1024 tokens)"
+    },
+    {
+     "sym": "$f_{\\hat\\theta}(x_t)$",
+     "what": "forward pass of the pruned model on the same tokens"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C33"
+   ]
+  },
+  {
+   "id": "P26",
+   "name": "layer error plus attention KL",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\|\\Delta W_\\ell X_\\ell\\|_F^2 + \\beta\\sum_b \\mathrm{KL}\\big(\\mathrm{attn}_b(\\hat\\theta)\\,\\|\\,\\mathrm{attn}_b(\\theta)\\big)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Layer output error with full $H$ plus a KL divergence between the pruned and the dense attention distributions of every block.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$H = XX^\\top$",
+     "what": "Gram matrix of the layer inputs on calibration text (one forward pass)"
+    },
+    {
+     "sym": "$\\mathrm{attn}_b(\\theta)$",
+     "what": "dense attention maps of every block on calibration text (forward pass of the dense q/k)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\beta$",
+     "what": "weight of the attention KL term (never set: the solver replaces the term by a calibration-loss search)"
+    }
+   ],
+   "members": [
+    "C41"
+   ]
+  },
+  {
+   "id": "P27",
+   "name": "layer error minus outlier reward",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\left(\\|\\Delta W_\\ell X_\\ell\\|_F^2 - \\lambda \\|\\hat W_\\ell D_\\ell\\|_F^2\\right)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Layer output error with full $H$ minus $\\lambda$ times the input-weighted energy $\\|\\hat W D\\|_F^2$ of the kept weights, which rewards keeping weights on high-magnitude input channels.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$X$, $H = XX^\\top$",
+     "what": "inputs of each linear on calibration text (already-pruned prefix) and their Gram matrix"
+    },
+    {
+     "sym": "$D = \\mathrm{diag}(\\|X_j\\|_2)$",
+     "what": "input-channel norms of the same inputs"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity (0.5 as 2:4)"
+    },
+    {
+     "sym": "$\\lambda$",
+     "what": "weight of the outlier reward (paper $\\lambda_1$; port: 0, term dropped)"
+    }
+   ],
+   "members": [
+    "C74"
+   ]
+  },
+  {
+   "id": "P28",
+   "name": "block error over many sparsities",
+   "function": "$\\min_{\\{\\hat\\theta_\\sigma\\}} \\sum_{\\sigma\\in\\mathcal S}\\sum_b \\|\\mathrm{blk}_b(\\theta, Z_b) - \\mathrm{blk}_b(\\hat\\theta_\\sigma, Z_b)\\|_F^2$ s.t. $\\hat\\theta_\\sigma$ has sparsity $\\sigma$; deployed $\\hat\\theta = \\hat\\theta_s$",
+   "how": "Decoder-block output error summed over a set of sparsities whose pruned models share the dense weights and nested compensation factors; the deployed model is the one at $s$.",
+   "scope": "per decoder block",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$Z_b$",
+     "what": "block inputs on calibration text (sequential forward)"
+    },
+    {
+     "sym": "$\\mathrm{blk}_b(\\theta, Z_b)$",
+     "what": "dense block outputs as targets (same pass)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\mathcal S$",
+     "what": "sparsities trained jointly: (0, 0.7]"
+    }
+   ],
+   "members": [
+    "C43"
+   ]
+  },
+  {
+   "id": "P29",
+   "name": "worst-case layer error over H",
+   "function": "$\\min_{\\hat\\theta} \\sum_\\ell \\big(\\|\\Delta W_\\ell X_\\ell\\|_F^2 + \\max_{\\|E_\\ell\\|_F \\le \\varepsilon_\\ell} \\mathrm{tr}(\\Delta W_\\ell E_\\ell \\Delta W_\\ell^\\top)\\big)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Layer output error with $H$ replaced by its worst case in a Frobenius ball of radius $\\varepsilon = \\gamma\\,\\mathrm{tr}(H)/\\sqrt n$.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$H = XX^\\top$",
+     "what": "Gram matrix of the layer inputs on calibration text (pruned-prefix stream, one forward pass per block)"
+    },
+    {
+     "sym": "$\\mathrm{tr}(H)$, $n$",
+     "what": "trace of the Gram and number of calibration tokens (radius)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\gamma$",
+     "what": "uncertainty scale of the radius, chosen per run from a 16-value grid by validation perplexity"
+    }
+   ],
+   "members": [
+    "C78"
+   ]
+  },
+  {
+   "id": "P30",
+   "name": "layer error plus input-difference error",
+   "function": "$\\min_{\\hat\\theta} \\sum_{\\ell\\notin\\mathcal U} \\|\\Delta W_\\ell X_\\ell\\|_F^2 + \\sum_{\\ell\\in\\mathcal U} \\left(\\gamma\\|\\Delta W_\\ell X_\\ell\\|_F^2 + (1-\\gamma)\\tfrac{\\mu_\\ell}{\\mu_{\\Delta,\\ell}}\\|\\Delta W_\\ell X_{\\Delta,\\ell}\\|_F^2\\right)$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "Layer output error on every linear; on the MLP up and gate projections it is blended (weight $\\gamma$, trace-matched) with the error on paired differences of inputs within a window.",
+   "scope": "per layer",
+   "inputs": [
+    {
+     "sym": "$W$",
+     "what": "dense weights of every linear layer"
+    },
+    {
+     "sym": "$H = XX^\\top$",
+     "what": "Gram matrix of the layer inputs on calibration text (one forward)"
+    },
+    {
+     "sym": "$H_\\Delta = X_\\Delta X_\\Delta^\\top$",
+     "what": "Gram of within-window paired differences (up and gate only)"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    },
+    {
+     "sym": "$\\gamma$",
+     "what": "share of the plain output error (0.01)"
+    }
+   ],
+   "members": [
+    "C38"
+   ]
+  },
+  {
+   "id": "P31",
+   "name": "query-key product error",
+   "function": "$\\min_{\\hat\\theta} \\sum_b \\sum_n \\sum_g \\sum_{h\\in\\mathcal H_g} \\|Q_{b,h}^{(n)\\top} K_{b,g}^{(n)} - \\hat Q_{b,h}^{(n)\\top} \\hat K_{b,g}^{(n)}\\|_F^2 + \\sum_{\\ell \\notin \\{q,k\\}} \\|\\Delta W_\\ell X_\\ell\\|_F^2$ s.t. $\\hat\\theta$ has sparsity $s$",
+   "how": "For the Q and K projections, the squared error of all pre-RoPE query-key dot products per calibration sequence; for the other five linears, the layer output error.",
+   "scope": "per decoder block",
+   "inputs": [
+    {
+     "sym": "$W_q, W_k$",
+     "what": "dense query and key weights of every block"
+    },
+    {
+     "sym": "$X^{(n)}$",
+     "what": "attention-block inputs per calibration sequence (pruned-prefix stream)"
+    },
+    {
+     "sym": "$H = XX^\\top$",
+     "what": "Gram matrix of the inputs of the other five linears"
+    }
+   ],
+   "params": [
+    {
+     "sym": "$s$",
+     "what": "target sparsity"
+    }
+   ],
+   "members": [
+    "C55"
+   ]
+  }
+ ]
+}

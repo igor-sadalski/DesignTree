@@ -1,0 +1,19 @@
+{
+ "chain": "C28",
+ "run": "LoSA__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.4998950073447252,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 16.848705291748047,
+ "ppl_c4": 19.472244262695312,
+ "code_sha": "7baa02acfd6022a56ac5b4b0c947599d8450bdaff85b3175928f44c6b8c0eb14",
+ "date": "2026-11-24",
+ "finished": "2026-11-24 15:21:57",
+ "prune_s": 2050.9497663319926,
+ "peak_gpu_gb": 16.847217664,
+ "se_wikitext2": 0.388645567426237,
+ "se_c4": 0.531580885812722,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/LoSA__llama-7b__unstructured__sp50__seed0/result.json"
+}

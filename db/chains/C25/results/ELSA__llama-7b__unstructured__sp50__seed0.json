@@ -1,0 +1,20 @@
+{
+ "chain": "C25",
+ "run": "ELSA__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.500000004323653,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.6664323806762695,
+ "ppl_c4": 9.4998140335083,
+ "code_sha": "e530bc55a585e3b41968d67894762413ecf19999b2c933f12a323ec84f9fc942",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms_v2/ELSA-paper-table/code.py",
+ "finished": "2026-11-25 14:44:43",
+ "prune_s": 14643.951648948016,
+ "peak_gpu_gb": 56.182777856,
+ "se_wikitext2": 0.1442901368373097,
+ "se_c4": 0.23908663093665575,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/ELSA__llama-7b__unstructured__sp50__seed0/result.json"
+}

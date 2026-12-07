@@ -1,0 +1,20 @@
+{
+ "chain": "C42",
+ "run": "DaSS__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.3887410163879395,
+ "ppl_c4": 9.448561668395996,
+ "code_sha": "1934b01fe43433d640286c7c3dc031c5a5fc638125c9e68b1fd82818c2a29d64",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/DaSS/code.py",
+ "finished": "2026-11-24 14:05:33",
+ "prune_s": 45.90198984699964,
+ "peak_gpu_gb": 15.90263552,
+ "se_wikitext2": 0.1397796076204059,
+ "se_c4": 0.21623876889119753,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/DaSS__llama-7b__unstructured__sp50__seed0/result.json"
+}

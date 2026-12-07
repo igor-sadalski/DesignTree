@@ -1,0 +1,82 @@
+{
+ "title": "SparseLLM, alternating auxiliary-activation FFN splitting with SparseGPT",
+ "short": "SparseLLM",
+ "parent": "C1",
+ "branch_from": "C1/1.4",
+ "change": {
+  "assumption": "Q755",
+  "action": "added",
+  "summary": "Couples each decoder block's three feed-forward layers via auxiliary intermediate activations under quadratic penalties, alternating SparseGPT pruning on least-squares refit weights with coordinate and gradient activation updates."
+ },
+ "paper": {
+  "title": "SparseLLM: Towards Global Pruning for Pre-trained Language Models",
+  "authors": "Bai, Li, Ling, Kim & Zhao",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2402.17946"
+ },
+ "pseudocode": "for each decoder block b = 1..L on pruned-stream inputs:\n  run dense block b to collect H_k = (2/N) X_k X_k^T and FFN states X, z = W_u X, s = W_g X, p = silu(s) * z, Y = W_d p  # C1/S1, 37.1, R1, I37\n  for each attention layer k in {q, k, v, o}: W_k <- SparseGPT(W_k, H_k, s)  # C1/1.2, C1/1.3, C1/1.4, Q4, Q5, R2, D37\n  T_b <- 1 if b in {2, L-1, L} else T_ep  # I37\n  for t = 0..T_b - 1:\n    if t > 0: W_u <- z X^+, W_g <- s X^+, W_d <- Y p^+, H_d <- (2/N) p p^T  # 37.1, Q755, D37, I37\n    for k in {u, g, d}: W_k <- SparseGPT(W_k, H_k, s)  # C1/1.3, C1/1.4, Q4, Q5, R2, D37, I37\n    if t < T_b - 1:\n      p <- (beta W_d^T W_d + gamma I)^-1 (beta W_d^T Y + gamma silu(s) * z)  # 37.2, Q755, D37\n      z <- (W_u X + silu(s) * p) / (silu(s)^2 + 1)  # 37.2, Q755, D37\n      for e = 1..E_s: s <- s - eta_s grad_s J_b(s; W_g, z, p)  # 37.2, Q755, D37\n  propagate calibration tokens through pruned block b  # R1, I37",
+ "core_code": [
+  "prune_model",
+  "mlp_phase",
+  "sparsegpt",
+  "solve_right"
+ ],
+ "paper_vs_code": "For LLaMA's gate activation subproblem, the paper claims an analytical lookup-table solution with two penalty weights (alpha, beta), whereas the code introduces a third weight gamma (with alpha = beta = gamma = 5 in the p and s updates and unit weights in the z update) and updates s by 2 gradient-descent passes with learning rate 0.01. The paper also states that only the first 50% of decoder layers are pruned, whereas the code prunes all blocks, hard-coding 1 FFN epoch (plain SparseGPT) for 0-indexed blocks {1, L-2, L-1} and accumulating in-place diagonal damping on H_up and H_gate across epochs.",
+ "nodes": [
+  {
+   "id": "37.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Auxiliary-variable FFN splitting and refitting",
+   "text": "In each block's FFN $(W_u,W_g,W_d)$ with $X,z_0:=W_uX,s_0:=W_gX,p_0:=\\operatorname{silu}(s_0)\\odot z_0,Y:=W_dp_0$, initialise $(z,s,p)=(z_0,s_0,p_0)$ and $\\alpha=\\gamma,\\beta\\gt 0$ to minimise $\\mathcal J_b:=\\alpha\\|z-\\hat W_uX\\|_F^2+\\alpha\\|s-\\hat W_gX\\|_F^2+\\gamma\\|p-\\operatorname{silu}(s)\\odot z\\|_F^2+\\beta\\|Y-\\hat W_dp\\|_F^2$. With $B^+:=B^\\top(BB^\\top)^{-1}$, $\\|A-\\hat WB\\|_F^2=\\|A-AB^+B\\|_F^2+\\|(AB^+-\\hat W)B\\|_F^2$, so $W_u=zX^+,W_g=sX^+,W_d=Yp^+$ ($\\Sigma_d=pp^\\top$) reduce to suffix OBS.",
+   "assumptions": [
+    {
+     "id": "Q755",
+     "text": "Coupling each block's FFN layers via auxiliary activations $(z,s,p)$ under quadratic penalties ($\\alpha=\\gamma,\\beta\\gt 0$) and alternating least-squares weight pruning with coordinate $(p,z)$ and gradient $s$ updates reduces block output error."
+    }
+   ]
+  },
+  {
+   "id": "37.2",
+   "kind": "step",
+   "step_kind": "exact",
+   "title": "Coordinate updates of FFN activations",
+   "text": "At fixed weights ($\\alpha=\\gamma$), $\\nabla_p\\mathcal J_b=0$ gives $p=(\\beta\\hat W_d^\\top\\hat W_d+\\gamma I)^{-1}(\\beta\\hat W_d^\\top Y+\\gamma\\operatorname{silu}(s)\\odot z)$ and $\\nabla_z\\mathcal J_b=0$ gives $z=\\frac{\\hat W_uX+\\operatorname{silu}(s)\\odot p}{\\operatorname{silu}(s)^{\\odot 2}+1}$. For $\\operatorname{silu}(s)=s\\odot\\sigma(s)$ ($\\sigma(s):=(1+e^{-s})^{-1}$), $\\nabla_s\\mathcal J_b=2\\alpha(s-\\hat W_gX)+2\\gamma(\\operatorname{silu}(s)\\odot z-p)\\odot z\\odot\\sigma(s)\\odot(1+s\\odot(1-\\sigma(s)))$.",
+   "why": "Setting the gradients of $\\mathcal J_b$ with respect to $p$ and $z$ (at $\\alpha=\\gamma$) to zero yields linear systems in $p$ and entrywise in $z$, and $\\nabla_s\\mathcal J_b$ follows by the product and chain rules on $\\operatorname{silu}(s)=s\\odot\\sigma(s)$ with $\\sigma'(s)=\\sigma(s)\\odot(1-\\sigma(s))$.",
+   "assumptions": []
+  },
+  {
+   "id": "D37",
+   "kind": "design",
+   "title": "SparseLLM",
+   "text": "Prune layer $k$ to sparsity $s$ on blocks $B_m$ ($\\Sigma_k^{-1}=U^\\top U$): mask the $\\lfloor s\\dout|B_m|\\rfloor$ lowest $s_{ij}=w_{ij}^2/U_{jj}^2$ in $W_{:,B_m}$, zero masked $w_{ij}$, add $-\\frac{w_{ij}}{U_{jj}}U_{j,j+1:}$ to $w_{i,j+1:}$. Attention runs once; from $(z_0,s_0,p_0)$, FFN runs $t=0,\\dots,T_b-1$: if $t\\gt 0$ set $W_u=zX^+,W_g=sX^+,W_d=Yp^+$ ($\\Sigma_d=pp^\\top$), prune $W_u,W_g,W_d$; if $t\\lt T_b-1$ update $p,z$ and $s\\gets s-\\eta_s\\nabla_s\\mathcal J_b$ ($E_s$ steps), solving the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q4"
+    },
+    {
+     "id": "Q5"
+    }
+   ]
+  },
+  {
+   "id": "I37",
+   "kind": "implementation",
+   "title": "SparseLLM",
+   "text": "Process blocks $b=1,\\dots,L$ in order; inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$ (block $b$ dense) replace $X_k$ and form $X,z_0,s_0,p_0,Y$. Set $T_b=1$ for $b\\in\\{2,L-1,L\\}$ and $T_b=T_{\\text{ep}}$ otherwise. Before computing $U$, each Gram matrix $H_k=\\frac2N\\tilde X_k\\tilde X_k^\\top$ is damped in place by $\\lambda_k I$, a small fraction of its mean diagonal (accumulating on $H_u,H_g$ across epochs while $H_d=\\frac2N pp^\\top$ is reset at $t\\gt 0$), and $p,z,s$ are cast to fp16 after each update.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); FFN epochs T_ep = 4 (T_b = 1 on 0-indexed blocks {1, L - 2, L - 1}), alpha = beta = gamma = 5.0, gate gradient passes E_s = 2 with lr eta_s = 0.01 over 1000-column chunks; damping factor PERCDAMP = 0.01 of mean diagonal (in-place, with dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0), column block size B = 128, threshold by <= at index int(dout * |B_m| * s) of sorted fp32 scores; least-squares refits via fp64 Gram chunks (CHUNK = 8192) and Cholesky solve (truncated eigh fallback), with rollback to last finite epoch on non-finite weights or LinAlgError.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C37",
+ "method": "SparseLLM",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:21 from papers/SparseLLM"
+}

@@ -1,0 +1,19 @@
+{
+ "chain": "C61",
+ "run": "v003",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.932940483093262,
+ "ppl_c4": null,
+ "code_sha": "0f6aac247d7f2d4c39c33fa8553a3d5efa0a9aa888d2a0d292b92e795c15b922",
+ "date": "2026-11-25 03:07",
+ "ppl_wikitext2_val": 8.015552520751953,
+ "score": 0.7186154647589578,
+ "prune_s": 66.33832386200083,
+ "candidate": "experiments/harness from wall of curated tree of designs/runs/gemini-3.8-flash_seed1/contrastive/candidate_v003",
+ "status": "scored",
+ "note": "fitness = WikiText-2 validation; ppl_wikitext2 (test) and ppl_c4 are held out",
+ "source": "harness run gemini-3.8-flash_seed1/contrastive, experiments/harness from wall of curated tree of designs/runs/gemini-3.8-flash_seed1/contrastive/candidate_v003",
+ "kind": "sparse"
+}

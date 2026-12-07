@@ -1,0 +1,20 @@
+{
+ "chain": "C75",
+ "run": "HWSP__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.06958902082912663,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 8.243080139160156,
+ "ppl_c4": 10.826812744140625,
+ "code_sha": "e0ddd15d3acf14cd092c80013d3d22b78b840348cefa2992d2b4a8150c326534",
+ "date": "2026-11-26",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/HWSP/code.py",
+ "finished": "2026-11-26 13:56:01",
+ "prune_s": 7.561970944982022,
+ "peak_gpu_gb": 14.27116288,
+ "se_wikitext2": 0.16278371081458523,
+ "se_c4": 0.2645626608404452,
+ "kind": "wavelet-sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/HWSP__llama-7b__unstructured__sp50__seed0/result.json"
+}

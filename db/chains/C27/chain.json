@@ -1,0 +1,101 @@
+{
+ "title": "LLM-Surgeon, multi-shot global K-FAC OBS pruning with correlated row-group updates",
+ "short": "LLM-Surgeon",
+ "parent": "C1",
+ "branch_from": "C1/1.1",
+ "change": {
+  "assumption": "P431",
+  "action": "replaced",
+  "summary": "Instead of assuming each layer's output-loss Hessian is a multiple of the identity, approximate each layer's parameter Hessian by the Kronecker product of its input covariance and backpropagated output-gradient covariance."
+ },
+ "paper": {
+  "title": "The LLM Surgeon",
+  "authors": "van der Ouderaa, Nagel, van Baalen, Asano & Blankevoort",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2312.17244"
+ },
+ "pseudocode": "for shot q = 1, ..., S with target sparsity s_q = (q / S) * s:  # D27, Q457\n    run forward/backward pass on C under current model to accumulate A_k and G_k  # S27, I27, P430, P431\n    for each linear layer k = 1, ..., K:  # C1/1.1, P4\n        invert damped G_k + lambda_{G,k} I and A_k + lambda_{A,k} I  # I27, R2, R424\n        score every weight (i, j) by c_{ij} = w_{ij}^2 / (2 (G_k^{-1})_{ii} (A_k^{-1})_{jj})  # 27.1\n    set global threshold tau at the floor(s_q * N_lin) lowest costs c_{ij} across all K layers  # 27.1, D27, Q455\n    for each linear layer k = 1, ..., K:  # 27.2\n        mask Q_k = {(i, j) : c_{ij} <= tau} and split Q_k into whole-row groups Q_g of size <= m_max  # 27.1, 27.2, Q456\n        from E_k = 0, for each group Q_g in order:  # 27.2\n            solve C_{Q_g} lambda_g = (W_k + E_k)|_{Q_g} and update E_k <- E_k - G_k^{-1} Lambda_{Q_g} A_k^{-1}  # 27.2\n        set W_k <- (W_k + E_k) with all masked entries in Q_k zeroed  # 27.2, D27",
+ "core_code": [
+  "curvature",
+  "groups_of",
+  "update",
+  "prune_model"
+ ],
+ "paper_vs_code": "The paper describes optional interleaved low-rank (LoRA) first-order updates between shots and Kronecker power iterations for multi-term nearest Kronecker factors, whereas the official unstructured Llama-2-7B scripts and code run single-factor K-FAC under independent activations and derivatives without LoRA. The paper's appendix states a gradient damping factor of 0.01 for unstructured pruning, while the official scripts and code use 0.1.",
+ "nodes": [
+  {
+   "id": "S27",
+   "kind": "surrogate",
+   "title": "Kronecker-factored layer curvature",
+   "text": "For token $m\\in\\{1,\\dots,M\\}$ with input $x_{k,m}$, output $y_{k,m}=W_k x_{k,m}$ and gradient $g_{k,m}:=\\nabla_{y_{k,m}}\\ell_m(\\theta)$, $\\vecop(\\nabla_{W_k}\\ell_m(\\theta))=x_{k,m}\\otimes g_{k,m}$. Approximating $\\mathbf H_k$ by $A_k\\otimes G_k$ with $A_k:=\\frac1M\\Sigma_k$ and $G_k:=\\frac1M\\sum_{m=1}^M g_{k,m}g_{k,m}^\\top$ yields $\\min_{\\hat\\theta}\\frac12\\sum_{k=1}^K\\delta_k^\\top(A_k\\otimes G_k)\\delta_k=\\frac12\\sum_{k=1}^K\\operatorname{tr}(\\Delta W_k^\\top G_k\\Delta W_k A_k)$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "P430",
+     "text": "Each layer's calibration Hessian $\\nabla^2_{W_k}\\mathcal L_{\\mathcal C}(\\theta)$ equals the empirical Fisher matrix $\\frac1M\\sum_{m=1}^M\\vecop(\\nabla_{W_k}\\ell_m(\\theta))\\vecop(\\nabla_{W_k}\\ell_m(\\theta))^\\top$ over the $M$ calibration tokens."
+    },
+    {
+     "id": "P431",
+     "text": "In each linear layer, input activations and backpropagated output-loss gradients are independent across calibration tokens, so the expectation of their Kronecker-product outer products factors into the Kronecker product of their covariances."
+    }
+   ]
+  },
+  {
+   "id": "27.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Global single-weight K-FAC OBS mask",
+   "text": "With $G_k,A_k\\succ 0$, $(A_k\\otimes G_k)^{-1}=A_k^{-1}\\otimes G_k^{-1}$, so minimising $\\frac12\\delta_k^\\top(A_k\\otimes G_k)\\delta_k$ subject to zeroing one weight $w_{ij}$ incurs error $c_{ij}:=\\frac{w_{ij}^2}{2(G_k^{-1})_{ii}(A_k^{-1})_{jj}}$. Approximating the joint removal cost by $\\sum_{k=1}^K\\sum_{(i,j)\\in Q_k}c_{ij}$, a single global threshold on $c_{ij}$ across all $K$ layers selects the pruned sets $Q_k$ of minimum total cost.",
+   "assumptions": [
+    {
+     "id": "Q455",
+     "text": "For selecting which weights to prune under a global sparsity budget, the joint K-FAC elimination cost of a set of weights across layers is well approximated by the sum of their independent single-weight elimination costs."
+    }
+   ]
+  },
+  {
+   "id": "27.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Sequential row-group correlated updates",
+   "text": "Minimising $\\frac12\\delta_k^\\top(A_k\\otimes G_k)\\delta_k$ under $\\Delta w_{i_u,j_u}=-e_u$ on $Q=\\{(i_u,j_u)\\}_{u=1}^P$ gives $\\Delta W_k=-G_k^{-1}\\Lambda_Q A_k^{-1}$, with $(C_Q)_{u,v}:=(G_k^{-1})_{i_u,i_v}(A_k^{-1})_{j_u,j_v}$ and $\\Lambda_Q$ placing $C_Q^{-1}e$ at $Q$ ($0$ elsewhere). Split $Q_k$ into whole-row groups $Q_g$ of $\\le m_{\\max}$ entries (or one row); from $E_k=0$, set $e:=(W_k+E_k)|_{Q_g}$ and $E_k\\gets E_k-G_k^{-1}\\Lambda_{Q_g}A_k^{-1}$.",
+   "assumptions": [
+    {
+     "id": "Q456",
+     "text": "Partitioning a layer's pruned weights into contiguous whole-row groups of at most $m_{\\max}$ pruned entries and sequentially applying each group's joint K-FAC update to the already-updated weights approximates the full-layer correlated update."
+    }
+   ]
+  },
+  {
+   "id": "D27",
+   "kind": "design",
+   "title": "LLM-Surgeon",
+   "text": "For shots $q=1,\\dots,S$ ($s_q:=\\frac{q}{S}s$), re-estimate $A_k,G_k$ on $\\mathcal C$ and score weights by $c_{ij}=\\frac{w_{ij}^2}{2(G_k^{-1})_{ii}(A_k^{-1})_{jj}}$. Mask the $\\lfloor s_q\\Nlin\\rfloor$ lowest $c_{ij}$ globally across all $K$ layers to form $Q_k$ (setting layer sparsities; zero weights have $c_{ij}=0$). In layer $k$, update $E_k\\gets E_k-G_k^{-1}\\Lambda_{Q_g}A_k^{-1}$ over row groups $Q_g\\subseteq Q_k$ and set $W_k\\gets(W_k+E_k)\\odot\\mathbf 1_{Q_k^c}$, solving the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q457",
+     "text": "Pruning in $S$ shots along the linear sparsity schedule $s_q=\\frac{q}{S}s$ while re-estimating the K-FAC curvature matrices $A_k$ and $G_k$ on $\\mathcal C$ at each shot keeps each weight update within the region where the quadratic Taylor surrogate holds."
+    }
+   ]
+  },
+  {
+   "id": "I27",
+   "kind": "implementation",
+   "title": "LLM-Surgeon",
+   "text": "At each shot $q=1,\\dots,S$, a forward and backward pass over $c_n\\in\\mathcal C$ under the current model differentiates each window's mean token cross-entropy $L_n$ to accumulate $A_k=\\frac1M X_k X_k^\\top$ and $G_k=\\frac1M\\sum_{n=1}^N(\\nabla_{Y_k^{(n)}}L_n)(\\nabla_{Y_k^{(n)}}L_n)^\\top$ on active rows and columns. Before Cholesky inversion, $G_k$ and $A_k$ are damped by $\\lambda_{G,k}I$ and $\\lambda_{A,k}I$, where $\\lambda_{G,k},\\lambda_{A,k}$ are small fractions of their mean diagonals.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); model cast to fp32 during pruning and back to fp16 at the end; S = 5 shots (SHOTS = 5), max correlated group size m_max = 2000 (MAX_CORRELATE = 2000), damping factors alpha_G = 0.1 (DAMP_G) and alpha_A = 0.01 (DAMP_A) with Cholesky inversion in fp64 cast to fp32; NaN output gradients zeroed; inactive rows/columns (all-zero weights or zero curvature diagonal) given cost 0 and excluded from inversion; global threshold at index floor(s_q * N_lin) + 1 (<= thr) via int32 bit bisection; single-row groups with |Q| > d_in / 2 solved via kept-column block (A_k)_{P,P} in fp32 (with fp64 and 1e-6 mean-diagonal jitter fallback).",
+   "assumptions": [
+    {
+     "id": "R2"
+    },
+    {
+     "id": "R424",
+     "text": "Adding a small positive multiple of the mean diagonal of a layer's output-gradient covariance matrix $G_k$ to its diagonal makes $G_k$ invertible without materially distorting the K-FAC curvature objective."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C27",
+ "method": "LLM-Surgeon",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:49 from papers/LLM-Surgeon"
+}

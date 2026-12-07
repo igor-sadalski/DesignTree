@@ -1,0 +1,20 @@
+{
+ "chain": "C56",
+ "run": "STADE__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.423806190490723,
+ "ppl_c4": 9.549103736877441,
+ "code_sha": "bde2d605e5aa0c8980f75a56b7365bc382ad346605fb5f7b0e121bcbe2573b93",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/STADE/code.py",
+ "finished": "2026-11-24 15:59:51",
+ "prune_s": 94.42020904200035,
+ "peak_gpu_gb": 15.181363712,
+ "se_wikitext2": 0.13973490625631207,
+ "se_c4": 0.21688342236364055,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/STADE__llama-7b__unstructured__sp50__seed0/result.json"
+}

@@ -1,0 +1,20 @@
+{
+ "chain": "C38",
+ "run": "Sparsity-Whisperer__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000014155331053,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.140736103057861,
+ "ppl_c4": 9.155731201171875,
+ "code_sha": "c11652329daa15f2919348a1ea3817d2972df3e1036340f8ef9077fb99a1b8e9",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/Sparsity-Whisperer/code.py",
+ "finished": "2026-11-24 15:32:44",
+ "prune_s": 411.0951288359938,
+ "peak_gpu_gb": 17.406917632,
+ "se_wikitext2": 0.1335434027150783,
+ "se_c4": 0.20915609053108297,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/Sparsity-Whisperer__llama-7b__unstructured__sp50__seed0/result.json"
+}

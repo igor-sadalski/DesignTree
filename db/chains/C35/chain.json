@@ -1,0 +1,112 @@
+{
+ "title": "SAFE: block-wise output reconstruction via sharpness-aware ADMM",
+ "short": "SAFE",
+ "parent": "C20",
+ "branch_from": "C20/S20",
+ "change": {
+  "assumption": "Q695",
+  "action": "added",
+  "summary": "Each decoder block's output reconstruction error is minimised under worst-case parameter perturbations in an l2 ball over both linear and normalisation weights to seek flat sparse minima, with uniform sparsity per linear layer."
+ },
+ "paper": {
+  "title": "SAFE: Finding Sparse and Flat Minima to Improve Pruning",
+  "authors": "Lee, Lee, Chung & Lee",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2506.06866"
+ },
+ "pseudocode": "for each decoder block b = 1..L on pruned-stream inputs X_b:  # 35.1, I35, R1\n  Y_b = F_b(X_b; W_b, g_b)  # C20/S20, I35\n  hat_theta_b = (W_b, g_b); Z_k = P_k(W_k), U_k = 0 for all k in B_b  # 35.1, 35.4\n  for epoch = 1..E over shuffled B_win-window batches B_t of C (t = 0..T_s-1):  # 35.4, D35\n    G = grad_{hat_theta_b} MSE(F_b(X_b[B_t]; hat_theta_b), Y_b[B_t])  # 35.1, 35.3\n    tilde_theta_b = hat_theta_b + rho * G / (||G||_2 + eps_sam)  # 35.3, I35, Q697\n    tilde_G = grad_{tilde_theta_b} MSE(F_b(X_b[B_t]; tilde_theta_b), Y_b[B_t])  # 35.3, Q697\n    for k in B_b: tilde_G[W_k] += lambda * (tilde_W_k - Z_k + U_k)  # 35.3, Q698\n    hat_theta_b = AdamStep(hat_theta_b, tilde_G, lr = eta_t)  # 35.4, D35, Q699\n    if (t + 1) mod K_u == 0: for k in B_b: Z_k = P_k(hat_W_k + U_k); U_k = U_k + hat_W_k - Z_k  # 35.2, 35.4, Q696, Q700\n  for k in B_b: hat_W_k = P_k(hat_W_k)  # 35.4, D35, Q700\n  X_{b+1} = F_b(X_b; hat_W_b, hat_g_b)  # I35, R1",
+ "core_code": [
+  "_project",
+  "_train_block",
+  "prune_model"
+ ],
+ "paper_vs_code": "For LLMs, the code does not use the language-modelling loss or cosine penalty warmup, but instead trains each decoder block (both linear weights and RMSNorm scales) on its block output MSE with constant penalty lambda, and defaults to plain Euclidean projection (--activation False) rather than the Wanda-weighted projection of SAFE+. Within each SAM step, the code adds the proximal gradient lambda * (w' - z + u) at the perturbed weights w' before restoring the unperturbed weights, whereas Algorithm 1 in the paper evaluates it at the unperturbed weights.",
+ "nodes": [
+  {
+   "id": "35.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Sharpness-aware block reconstruction",
+   "text": "With sparsity $s$ per linear layer and block parameters $\\hat\\theta_b:=(\\hat{\\mathcal W}_b,\\hat g_b)$ including block $b$'s normalisation weights $\\hat g_b$, the surrogate decouples over $b=1,\\dots,L$ on $f_b(\\hat\\theta_b):=\\frac{1}{dM}\\|Y_{\\mathcal B_b}-F_b(X_{\\mathcal B_b};\\hat\\theta_b)\\|_F^2$. Seeking flat minima over an $\\ell_2$-ball of radius $\\rho\\gt 0$ gives $\\min_{\\hat\\theta_b}\\max_{\\|\\epsilon\\|_2\\le\\rho}f_b(\\hat\\theta_b+\\epsilon)$ subject to $\\|\\hat W_k\\|_0\\le(1-s)n_k$ for all $k\\in\\mathcal B_b$.",
+   "assumptions": [
+    {
+     "id": "Q1"
+    },
+    {
+     "id": "Q695",
+     "text": "Minimising the worst-case block reconstruction error $\\max_{\\|\\epsilon\\|_2\\le\\rho}f_b(\\hat\\theta_b+\\epsilon)$ in an $\\ell_2$-ball of radius $\\rho\\gt 0$ over block $b$'s linear and normalisation weights $\\hat\\theta_b$ biases pruning toward flatter minima."
+    }
+   ]
+  },
+  {
+   "id": "35.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Augmented Lagrangian variable splitting",
+   "text": "In block $b$, split $\\hat W_k=Z_k$ ($Z_k,U_k\\in\\mathbb R^{\\dout\\times\\din}$, penalty $\\lambda\\gt 0$): $\\min_{\\hat\\theta_b,Z}\\max_{\\|\\epsilon\\|_2\\le\\rho}f_b(\\hat\\theta_b+\\epsilon)+\\frac{\\lambda}{2}\\sum_{k\\in\\mathcal B_b}\\|\\hat W_k-Z_k+U_k\\|_F^2$ s.t. $\\|Z_k\\|_0\\le(1-s)n_k$. At fixed $\\hat\\theta_b,U$, the optimal $Z_k$ is $P_k(\\hat W_k+U_k)$, which zeroes the $\\lfloor sn_k\\rfloor$ smallest-$|\\cdot|$ entries of $\\hat W_k+U_k$, with dual step $U_k\\gets U_k+\\hat W_k-Z_k$.",
+   "assumptions": [
+    {
+     "id": "Q696",
+     "text": "Splitting the linear-layer weights $\\hat W_k$ from auxiliary sparse matrices $Z_k$ via an augmented Lagrangian penalty $\\lambda\\gt 0$ and scaled duals $U_k$ relaxes the $\\ell_0$-constrained block problem into a tractable alternating optimization."
+    }
+   ]
+  },
+  {
+   "id": "35.3",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "First-order SAM and perturbed proximal gradient",
+   "text": "On batch $\\mathcal B_t\\subset\\mathcal C$ with MSE $f_b^{(t)}$ and $G:=\\nabla_{\\hat\\theta_b}f_b^{(t)}(\\hat\\theta_b)$, linearising $f_b^{(t)}(\\hat\\theta_b+\\epsilon)$ in $\\epsilon$ gives $\\tilde\\theta_b=(\\tilde{\\mathcal W}_b,\\tilde g_b):=\\hat\\theta_b+\\rho G/\\|G\\|_2$. Dropping $\\nabla_{\\hat\\theta_b}(G/\\|G\\|_2)$ and evaluating the penalty at $\\tilde W_k$ gives $\\hat G_{W_k}:=\\nabla_{W_k}f_b^{(t)}(\\tilde\\theta_b)+\\lambda(\\tilde W_k-Z_k+U_k)$ and $\\hat G_{g_b}:=\\nabla_{g_b}f_b^{(t)}(\\tilde\\theta_b)$.",
+   "assumptions": [
+    {
+     "id": "Q697",
+     "text": "Linearising the inner maximization in $\\epsilon$ to set $\\epsilon^\\star(\\hat\\theta_b)=\\rho\\nabla f_b(\\hat\\theta_b)/\\|\\nabla f_b(\\hat\\theta_b)\\|_2$ and dropping $\\nabla_{\\hat\\theta_b}\\epsilon^\\star$ accurately approximates the sharpness-aware gradient."
+    },
+    {
+     "id": "Q698",
+     "text": "Evaluating the augmented Lagrangian proximal gradient $\\lambda(\\tilde W_k-Z_k+U_k)$ at the perturbed weights $\\tilde W_k$ rather than the unperturbed weights $\\hat W_k$ introduces a negligible $\\mathcal O(\\lambda\\rho)$ shift in the primal update."
+    }
+   ]
+  },
+  {
+   "id": "35.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Warm-started Adam and periodic dual updates",
+   "text": "In block $b$, set $Z_k=P_k(W_k)$ and $U_k=0$. Across $E$ epochs of shuffled mini-batches $\\mathcal B_t\\subset\\mathcal C$ ($t=0,\\dots,T_s-1$), update $\\hat\\theta_b$ by one Adam step with gradient $\\hat G$ and rate $\\eta_t$ (linearly warmed up over $T_w$ steps to $\\eta_0$ then linearly decayed to $0$). Whenever $(t+1)\\bmod K_u=0$, set $Z_k\\gets P_k(\\hat W_k+U_k)$ and $U_k\\gets U_k+\\hat W_k-Z_k$; after step $T_s-1$, set $\\hat W_k\\gets P_k(\\hat W_k)$.",
+   "assumptions": [
+    {
+     "id": "Q699",
+     "text": "Performing online mini-batch Adam steps with a linearly warmed-up and decaying learning rate over $T_s$ steps suffices to track the block ADMM primal objective without solving each primal subproblem to convergence."
+    },
+    {
+     "id": "Q700",
+     "text": "Updating the sparse auxiliary matrices $Z_k$ and scaled duals $U_k$ once every $K_u$ primal steps while holding them fixed in between gives the primal parameters enough steps to adapt before the final hard-threshold projection."
+    }
+   ]
+  },
+  {
+   "id": "D35",
+   "kind": "design",
+   "title": "SAFE",
+   "text": "In block $b=1,\\dots,L$, set $\\hat\\theta_b=(\\mathcal W_b,g_b)$, $Z_k=P_k(W_k),U_k=0$ ($k\\in\\mathcal B_b$). For $t=0,\\dots,T_s-1$, set $\\tilde\\theta_b=\\hat\\theta_b+\\rho G/\\|G\\|_2$, step $\\hat\\theta_b$ by Adam (rate $\\eta_t$) with $\\hat G_{W_k},\\hat G_{g_b}$ at $\\tilde\\theta_b$, and every $K_u$ steps set $Z_k\\gets P_k(\\hat W_k+U_k),U_k\\gets U_k+\\hat W_k-Z_k$. Finally, score each $k\\in\\mathcal B_b$ by $s_{ij}=|\\hat w_{ij}|$, zero the $\\lfloor sn_k\\rfloor$ lowest in $\\hat W_k$ and keep the rest, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I35",
+   "kind": "implementation",
+   "title": "SAFE",
+   "text": "Process blocks $b=1,\\dots,L$ in forward order: block $b$'s inputs $\\tilde X_{\\mathcal B_b}$ come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$, replacing $X_{\\mathcal B_b}$, and dense block $b$ on $\\tilde X_{\\mathcal B_b}$ gives $Y_{\\mathcal B_b}$. In block $b$, parameters are cast to fp32 with training forward passes in bf16 autocast, $\\|G\\|_2$ is guarded by $+\\epsilon_{\\text{sam}}$ in the SAM step, and after $P_k(\\hat W_k)$ the block is cast back to fp16.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); ACTIVATION = False (plain SAFE; SAFE+ weights P_k by dense-block input channel root mean squared norms); E = 30 epochs, batch size B_win = 8 windows (T_s = 480 steps/block), warmup E_w = 2 epochs (T_w = 32 steps); Adam lr eta_0 = 2e-4 with linear warmup and linear decay to 0, betas = (0.9, 0.95), eps = 1e-8; SAM radius rho = 2e-4 with norm guard eps_sam = 1e-12; ADMM penalty lambda = 1e-3, dual interval K_u = 32; fp32 master parameters and targets with bf16 autocast training passes; per-layer threshold by <= at index floor(n_k * s) of sorted fp32 magnitudes.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C35",
+ "method": "SAFE",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:10 from papers/SAFE"
+}

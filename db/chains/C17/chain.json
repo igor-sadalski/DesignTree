@@ -1,0 +1,88 @@
+{
+ "title": "ARMOR, block-diagonal wrapped 2:4 sparse matrix factorization",
+ "short": "ARMOR",
+ "parent": "C2",
+ "branch_from": "C2/2.1",
+ "change": {
+  "assumption": "Q155",
+  "action": "added",
+  "summary": "Each layer's normalized weight matrix is factorized into a 2:4 semi-structured sparse core wrapped by learnable block-diagonal matrices instead of being directly masked with unchanged kept weights."
+ },
+ "paper": {
+  "title": "ARMOR: High-Performance Semi-Structured Pruning via Adaptive Matrix Factorization",
+  "authors": "Liu, Jain, Shen, Li & Yang",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2510.05528"
+ },
+ "pseudocode": "for each decoder block in forward order (dense-stream activations X_k on C):  # O1, I17\n    for each linear layer W_k in the block:  # C1/1.2, Q1\n        h_j <- (2 / M) ||X_{j,:}||_2^2 (non-positive entries set to mean valid h)  # C2/2.1, Q6, I17\n        c_j <- ||W_{:,j}||_2 + eps_norm; r_i <- ||(W_k / c)_{i,:}||_2 + eps_norm; W_bar <- W_k / (r c^T)  # 17.1, Q156, I17\n        A <- I; B <- I; M <- top-2 of W_bar_{ij}^2 h_j per 1x4 row group; W' <- W_bar * M  # C2/2.1, 17.2, Q155, Q157\n        for t = 1, ..., T_max (stop if loss L_k stagnates for P steps under rtol, atol):  # 17.2, Q157\n            update (A, B, W') by one Adam step (lr eta) on dL_k/dA, dL_k/dB, (dL_k/dS) * M  # 17.2, Q157\n            in each b x b block pair (p, q), sample one 1x4 group g with prob prop to ||(dL_k/dS)_{pq,g}||_1  # 17.3, Q158\n            pick 2-of-4 support C minimising -f_C^T (B_C B_C^T + lambda_g I)^-1 f_C; set W'_{i',C} <- -(B_C B_C^T + lambda_g I)^-1 f_C / (||a||_2^2 + eps_a)  # 17.3, D17, I17\n        W_hat_k <- diag(r) A (W' * M) B diag(c)  # 17.1, D17",
+ "core_code": [
+  "armor",
+  "gradients",
+  "core_step"
+ ],
+ "paper_vs_code": "The paper presents sequential gradient descent on A, B, and W' with local beta-smoothness step sizes for its convergence proof (while noting joint Adam in prose) and runs a fixed 20,000 iterations on an unnormalised loss; the code runs joint Adam (lr 1e-4) on the loss normalised by the dense weighted norm for up to 10,000 iterations with patience-100 early stopping.",
+ "nodes": [
+  {
+   "id": "17.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Normalized block-wrapped 2:4 objective",
+   "text": "Set $c_j:=\\sqrt{\\sum_i w_{ij}^2}$, $r_i:=\\sqrt{\\sum_j(w_{ij}/c_j)^2}$, $\\bar w_{ij}:=w_{ij}/(r_i c_j)$, and $\\hat w_{ij}=r_i c_j[A(W'\\odot M)B]_{ij}$ with $b\\times b$ block-diagonal $A=\\operatorname{diag}(A_p)$, $B=\\operatorname{diag}(B_q)$ and 2:4 mask $M\\in\\{0,1\\}^{\\dout\\times\\din}$ ($\\|M_{i,4m-3:4m}\\|_0=2$). Fitting $\\bar W_k$ gives $\\min_{A,B,W',M}\\mathcal L_k:=\\frac{\\sum_{i,j}(\\bar w_{ij}-[A(W'\\odot M)B]_{ij})^2\\|X_{j,:}\\|_2^2}{\\sum_{i,j}\\bar w_{ij}^2\\|X_{j,:}\\|_2^2}$.",
+   "assumptions": [
+    {
+     "id": "Q155",
+     "text": "Factorizing each layer's normalized weights into a 2:4 sparse core $W'\\odot M$ (two nonzeros per four consecutive columns in each row) wrapped by block-diagonal matrices $A,B$ of block size $b$ enables cross-weight error compensation at low overhead."
+    },
+    {
+     "id": "Q156",
+     "text": "Normalizing $W_k$ sequentially by column norms $c_j:=\\sqrt{\\sum_{i=1}^{\\dout}w_{ij}^2}$ and row norms $r_i:=\\sqrt{\\sum_{j=1}^{\\din}(w_{ij}/c_j)^2}$ to $\\bar w_{ij}:=w_{ij}/(r_i c_j)$ and fitting the diagonal error on $\\bar W_k$ equalizes channel scales."
+    }
+   ]
+  },
+  {
+   "id": "17.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Elementwise 2:4 start and continuous Adam step",
+   "text": "At $A=I,B=I$, $\\mathcal L_k$ decouples by entry, so keeping the 2 largest $\\bar w_{ij}^2\\|X_{j,:}\\|_2^2$ per 4-group $M_{i,4m-3:4m}$ with $W'=\\bar W_k\\odot M$ is optimal. Each step $t=1,\\dots,T_{\\max}$ then updates $(A,B,W')$ jointly by one Adam step (rate $\\eta$) using $\\nabla_A\\mathcal L_k$, $\\nabla_B\\mathcal L_k$ and $\\nabla_{W'}\\mathcal L_k=(\\nabla_S\\mathcal L_k)\\odot M$ ($S:=W'\\odot M$), stopping if $\\mathcal L_k$ fails to drop by relative $\\tau_r$ and absolute $\\tau_a$ for $P$ steps.",
+   "assumptions": [
+    {
+     "id": "Q157",
+     "text": "Starting from $A=I,B=I$ and the optimal elementwise 2:4 mask on $\\bar W_k$, alternating one joint Adam step on $(A,B,W')$ with one discrete core step and stopping after $P$ stagnant steps is a heuristic that lowers the factorized reconstruction loss."
+    }
+   ]
+  },
+  {
+   "id": "17.3",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Block-pair group sampling and 2:4 least squares",
+   "text": "By block-diagonality of $A,B$, $\\mathcal L_k$ splits into blocks $(p,q)$ with $D_q:=\\operatorname{diag}(\\|X_{j,:}\\|_2)_{j\\in q}$. Each $(p,q)$ samples a 4-group $g=(i',G_m)$ with probability $\\propto\\|(\\nabla_S\\mathcal L_k)_{pq,g}\\|_1$; with $a:=(A_p)_{:,i'}$, $B_g:=(B_q)_{G_m,:}D_q$, $R_g:=(A_p S_{pq,-g}B_q-\\bar W_{pq})D_q$ ($g$ zeroed) and $f:=B_g R_g^\\top a$, it picks $C\\subset G_m$ ($|C|=2$) minimising $-f_C^\\top(B_C B_C^\\top)^{-1}f_C$ and sets $W'_{i',C}=-(B_C B_C^\\top)^{-1}f_C/\\|a\\|_2^2$.",
+   "assumptions": [
+    {
+     "id": "Q158",
+     "text": "Updating one $1\\times 4$ core group per $b\\times b$ block pair at each iteration, sampled with probability proportional to the group's $\\ell_1$ loss-gradient norm, is a heuristic that focuses discrete mask updates on sensitive groups without cycling."
+    }
+   ]
+  },
+  {
+   "id": "D17",
+   "kind": "design",
+   "title": "ARMOR",
+   "text": "Compress each layer $k=1,\\dots,K$ into a 2:4 core $W'\\odot M$ wrapped by $b\\times b$ block-diagonal $A,B$. From $\\bar w_{ij}=w_{ij}/(r_i c_j)$ and $A=I,B=I$, score $\\bar W_k$ by $s_{ij}=\\bar w_{ij}^2\\|X_{j,:}\\|_2^2$ to keep the top 2 per 4-group in $M$ ($W'=\\bar W_k\\odot M$), then alternate up to $T_{\\max}$ Adam steps on $(A,B,W')$ and $\\ell_1$-gradient-sampled 2:4 least-squares steps on $(W',M)$ (patience $P$). Set $\\hat w_{ij}=r_i c_j[A(W'\\odot M)B]_{ij}$, solving the diagonal layer surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I17",
+   "kind": "implementation",
+   "title": "ARMOR",
+   "text": "Process decoder blocks in forward order using dense-model activations: each block runs on the dense stream from $\\mathcal C$ to accumulate $h_j=\\frac{2}{M}\\|X_{j,:}\\|_2^2$ (replacing non-positive or non-finite entries by the mean of valid ones) before its layers are compressed. Column and row norms add $\\epsilon_{\\text{norm}}$, each $2\\times 2$ group Gram matrix $B_C B_C^\\top$ adds $\\lambda_g I_2$ before Cholesky inversion, $\\|a\\|_2^2$ adds $\\epsilon_a$, and the dense product $\\hat W_k$ is written back.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); dense-model activations accumulated in fp64 then cast to fp32 as h_j = 2 * mean_t(x_{j,t}^2); block size b = gcd(128, d) (128 on LLaMA-7B), 2:4 pattern, T_max = 10000, Adam lr eta = 1e-4, early-stopping patience P = 100 with tau_r = 1e-6 and tau_a = 1e-8, norm guard eps_norm = 1e-5, 2x2 Cholesky damping lambda_g = 1e-9, denominator guard eps_a = 1e-8, RNG seed 0 for group sampling; stored parameter ratio ~0.549 on LLaMA-7B.",
+   "assumptions": [],
+   "code": "code.py"
+  }
+ ],
+ "id": "C17",
+ "method": "ARMOR",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:36 from papers/ARMOR"
+}

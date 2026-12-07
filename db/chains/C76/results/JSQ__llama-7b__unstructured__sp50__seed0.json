@@ -1,0 +1,20 @@
+{
+ "chain": "C76",
+ "run": "JSQ__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000350524725,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.686550617218018,
+ "ppl_c4": 9.922696113586426,
+ "code_sha": "0fc699df018af15613ffc4c0711e6c46e0ea724c02037f66e656576ffc6a52fb",
+ "date": "2026-11-26",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/JSQ/code.py",
+ "finished": "2026-11-26 14:07:46",
+ "prune_s": 693.513257741055,
+ "peak_gpu_gb": 16.644262912,
+ "se_wikitext2": 0.14382149117191215,
+ "se_c4": 0.2216113931045933,
+ "kind": "sparse+quantized",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/JSQ__llama-7b__unstructured__sp50__seed0/result.json"
+}

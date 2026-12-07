@@ -1,0 +1,20 @@
+{
+ "chain": "C33",
+ "run": "PermLLM__llama-7b__2of4__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "2:4",
+ "ppl_wikitext2": 9.604832649230957,
+ "ppl_c4": 11.258984565734863,
+ "code_sha": "d561f0d0622d431b205b513d10e6eeb8280b94c835df428279fc1e9bdad31ea8",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/PermLLM/code.py",
+ "finished": "2026-11-25 00:22:55",
+ "prune_s": 3910.141348842997,
+ "peak_gpu_gb": 25.369609216,
+ "se_wikitext2": 0.1866588857626719,
+ "se_c4": 0.25131008582813386,
+ "kind": "permuted 2:4",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/PermLLM__llama-7b__2of4__sp50__seed0/result.json"
+}

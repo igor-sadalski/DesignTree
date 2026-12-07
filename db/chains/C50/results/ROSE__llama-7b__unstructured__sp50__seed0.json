@@ -1,0 +1,20 @@
+{
+ "chain": "C50",
+ "run": "ROSE__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.500001410128539,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.202556133270264,
+ "ppl_c4": 9.277868270874023,
+ "code_sha": "fdb745b5c9792447d6ff14369296e487c747ccb2450022af43b35461737c0ef9",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/ROSE/code.py",
+ "finished": "2026-11-24 13:55:18",
+ "prune_s": 284.6838308479928,
+ "peak_gpu_gb": 17.184849408,
+ "se_wikitext2": 0.13417661665346992,
+ "se_c4": 0.21484489592622769,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/ROSE__llama-7b__unstructured__sp50__seed0/result.json"
+}

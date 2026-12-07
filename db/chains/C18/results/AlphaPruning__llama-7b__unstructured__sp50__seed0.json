@@ -1,0 +1,19 @@
+{
+ "chain": "C18",
+ "run": "AlphaPruning__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.4998909747662322,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.252980709075928,
+ "ppl_c4": 9.369083404541016,
+ "code_sha": "4923c8f55da88d22fee85f72b5707d0f72c1a3b6f7c32e35ea84f593ee861c5a",
+ "date": "2026-11-24",
+ "finished": "2026-11-24 14:08:37",
+ "prune_s": 182.44672923299368,
+ "peak_gpu_gb": 15.492906496,
+ "se_wikitext2": 0.1360252920445078,
+ "se_c4": 0.2086934946394816,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/AlphaPruning__llama-7b__unstructured__sp50__seed0/result.json"
+}

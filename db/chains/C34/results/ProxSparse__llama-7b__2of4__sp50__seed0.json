@@ -1,0 +1,20 @@
+{
+ "chain": "C34",
+ "run": "ProxSparse__llama-7b__2of4__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000055589824,
+ "pattern": "2:4",
+ "ppl_wikitext2": 9.57352066040039,
+ "ppl_c4": 12.031716346740723,
+ "code_sha": "067315a3e9f2dd5a7403d6293685dc99df4632e528c93bb11785fd583bfd477a",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/ProxSparse/code.py",
+ "finished": "2026-11-25 01:41:31",
+ "prune_s": 1565.0132033010013,
+ "peak_gpu_gb": 54.498735616,
+ "se_wikitext2": 0.18520697622736745,
+ "se_c4": 0.28484792917407836,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/ProxSparse__llama-7b__2of4__sp50__seed0/result.json"
+}

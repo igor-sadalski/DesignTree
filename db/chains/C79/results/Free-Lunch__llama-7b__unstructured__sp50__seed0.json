@@ -1,0 +1,20 @@
+{
+ "chain": "C79",
+ "run": "Free-Lunch__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000006176647,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.61616325378418,
+ "ppl_c4": 8.490375518798828,
+ "code_sha": "00f3b8212d9fec50e3439acf966cec4686023de61d628a548763df2c83584d61",
+ "date": "2026-11-26",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/Free-Lunch/code.py",
+ "finished": "2026-11-26 15:17:56",
+ "prune_s": 4209.590426245995,
+ "peak_gpu_gb": 19.088865792,
+ "se_wikitext2": 0.12387250031211117,
+ "se_c4": 0.19710174520398352,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/Free-Lunch__llama-7b__unstructured__sp50__seed0/result.json"
+}

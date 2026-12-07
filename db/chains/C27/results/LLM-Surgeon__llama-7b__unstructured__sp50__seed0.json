@@ -1,0 +1,20 @@
+{
+ "chain": "C27",
+ "run": "LLM-Surgeon__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000044780691,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.488763332366943,
+ "ppl_c4": 9.410876274108887,
+ "code_sha": "f2d52530b19baf73f92ce955f2aca6dcb407dd86399849f98006c7dda2e758b9",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/LLM-Surgeon/code.py",
+ "finished": "2026-11-25 02:57:00",
+ "prune_s": 9170.56679615099,
+ "peak_gpu_gb": 51.46149888,
+ "se_wikitext2": 0.1384001353067291,
+ "se_c4": 0.22453194690422582,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/LLM-Surgeon__llama-7b__unstructured__sp50__seed0/result.json"
+}

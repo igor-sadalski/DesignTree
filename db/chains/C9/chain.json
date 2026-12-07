@@ -1,0 +1,67 @@
+{
+ "title": "RIA, layer-wise pruning by row-and-column relative weight importance and tempered input activation norms",
+ "short": "RIA",
+ "parent": "C2",
+ "branch_from": "C2/2.1",
+ "change": {
+  "assumption": "Q25",
+  "action": "replaced",
+  "summary": "Instead of enforcing equal sparsity in every output row with raw weight magnitudes, RIA keeps a layer-wide sparsity budget and replaces weight magnitude by the sum of its input-column and output-row L1 shares scaled by a fractional power of the input channel norm."
+ },
+ "paper": {
+  "title": "Plug-and-Play: An Efficient Post-training Pruning Method for Large Language Models",
+  "authors": "Zhang, Bai, Lin, Zhao, Hou & Cannistraci",
+  "year": 2024,
+  "url": "https://openreview.net/forum?id=Tr0lPx9woF"
+ },
+ "pseudocode": "Initialize calibration inputs H_0 on C from the dense embedding layer  # O1, P1\nFor each decoder block b = 1, ..., L in forward order:  # R1\n  Run dense block b on H_{b-1} to record layer inputs Xtilde_k for k in B_b  # C1/S1, R1\n  For each linear layer k in B_b with weights W_k in R^{dout x din}:  # C1/1.2, Q1\n    Accumulate channel norms ||Xtilde_{j,:}||_2 = (sum_t Xtilde_{j,t}^2)^{1/2} for j = 1, ..., din  # C2/2.1, Q6, I9\n    Compute column sums c_j = sum_{p=1}^{dout} |w_{pj}| and row sums r_i = sum_{q=1}^{din} |w_{iq}|  # 9.1, Q25\n    Score each weight by s_{ij} = (|w_{ij}| / c_j + |w_{ij}| / r_i) * ||Xtilde_{j,:}||_2^a  # 9.1, Q25, Q26\n    Zero the floor(s * n_k) weights with the lowest scores s_{ij} across W_k and keep others unchanged  # D9, I9\n  Update H_b by running the pruned block b on H_{b-1}  # R1\nReturn the pruned model thetahat  # goal",
+ "core_code": [
+  "relative_importance",
+  "metric",
+  "official_mask",
+  "apply"
+ ],
+ "paper_vs_code": "Equations (2) and (3) of the paper swap the row and column indices in the text by writing the activation norm as ||X_i||_2^a on index i despite defining W_l in R^{r x c} as output-by-input channels; the code multiplies each weight's row-and-column relative importance by its input-channel norm ||X_{j,:}||_2^a along column j and thresholds across the whole layer matrix by default (per_outneuron = False).",
+ "nodes": [
+  {
+   "id": "9.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Relative importance and activation score",
+   "text": "In each layer $k$, define the relative importance of weight $w_{ij}$ as the sum of its column and row $\\ell_1$ shares, $\\mathrm{RI}_{ij}:=\\frac{|w_{ij}|}{\\sum_{p=1}^{\\dout}|w_{pj}|}+\\frac{|w_{ij}|}{\\sum_{q=1}^{\\din}|w_{iq}|}$. Replacing $|w_{ij}|$ by $\\mathrm{RI}_{ij}$ and $\\|X_{j,:}\\|_2$ by $\\|X_{j,:}\\|_2^a$ ($a\\gt 0$) in the root diagonal error $\\sqrt{\\varepsilon_{ij}}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ yields the weight score $s_{ij}:=\\mathrm{RI}_{ij}\\,\\|X_{j,:}\\|_2^a$.",
+   "assumptions": [
+    {
+     "id": "Q25",
+     "text": "Replacing $|w_{ij}|$ by the sum of its column and row $\\ell_1$ shares $\\mathrm{RI}_{ij}:=|w_{ij}|/\\sum_{p=1}^{\\dout}|w_{pj}|+|w_{ij}|/\\sum_{q=1}^{\\din}|w_{iq}|$ is a heuristic measure of connection importance that prevents pruning whole channels."
+    },
+    {
+     "id": "Q26",
+     "text": "Heuristically raising the input channel norm $\\|X_{j,:}\\|_2$ to an exponent $a\\gt 0$ before multiplying the row-and-column $\\ell_1$-normalised weight share tempers extreme activation outliers while ranking weights by both relative weight and activity."
+    }
+   ]
+  },
+  {
+   "id": "D9",
+   "kind": "design",
+   "title": "RIA",
+   "text": "Prune every linear layer $k=1,\\dots,K$ independently to sparsity $s$ across the full weight matrix $W_k$. Score each weight by $s_{ij}=\\left(\\frac{|w_{ij}|}{\\sum_{p=1}^{\\dout}|w_{pj}|}+\\frac{|w_{ij}|}{\\sum_{q=1}^{\\din}|w_{iq}|}\\right)\\|X_{j,:}\\|_2^a$, zero the $\\lfloor sn_k\\rfloor$ weights with the lowest scores $s_{ij}$ in layer $k$, and leave all kept weights unchanged ($\\hat w_{ij}=w_{ij}$), solving each layer's diagonal surrogate with channel-normalised weights and tempered activation norms.",
+   "assumptions": []
+  },
+  {
+   "id": "I9",
+   "kind": "implementation",
+   "title": "RIA",
+   "text": "Process the decoder blocks $b=1,\\dots,L$ in forward order; the inputs $\\tilde X_k$ of the linear layers in block $b$ come from the calibration set $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (with block $b$ itself still dense) and replace $X_k$ in $\\|\\tilde X_{j,:}\\|_2$. Over the $N$ calibration windows, $\\|\\tilde X_{j,:}\\|_2^2$ is accumulated as the mean over windows of the sum of squared token activations, scaling $s_{ij}$ by a constant $N^{-a/2}$ per layer.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); exponent a = 0.5; relative importance RI_ij computed in native fp16 weight dtype; squared channel norms accumulated in fp32 as the mean over windows of the sum of squared token activations; per-layer threshold by <= at index floor(n_k * s) of flattened sorted fp32 scores (per_outneuron = False).",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C9",
+ "method": "RIA",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 14:37 from removed/RIA"
+}

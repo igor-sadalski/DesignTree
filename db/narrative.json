@@ -1,0 +1,646 @@
+{
+ "goal": {
+  "sha": "6a205301f4b2",
+  "title": "Minimizing Test Loss Under Sparsity",
+  "text": "Given a trained model $\\theta$ and a target sparsity $s$, weight pruning seeks a sparse model $\\hat\\theta$ with a fraction $s$ of its linear-layer weights removed that minimizes the test loss $L_D(\\hat\\theta)$. Because solving this combinatorial problem over billions of parameters and unseen test data is intractable, every algorithm must simplify the objective. Approaches split here on how to make the problem tractable, choosing whether to decompose the model into independent layers or blocks (such as Wanda, SparseGPT, and BESA), approximate the global loss with gradients, or learn pruning masks directly on a small calibration set.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:45"
+ },
+ "C1/1.1": {
+  "sha": "c40cceb2f638",
+  "title": "Independent Quadratic Loss Per Layer",
+  "text": "Evaluating a second-order Taylor expansion on a small calibration set around the converged weights, while ignoring cross-layer interactions, decouples pruning into an independent problem for each linear layer. Each layer's loss increase becomes a local quadratic objective $\\frac12\\delta_k^\\top\\mathbf H_k\\delta_k$ governed by its weight perturbation and layer Hessian. Approaches split here on how to approximate this layer Hessian, choosing whether to reduce it to standard layer-output reconstruction (like SparseGPT and Wanda), incorporate backpropagated output gradients (LLM-Surgeon), preserve query-key dot products, or normalize by input and output energy.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:45"
+ },
+ "C11/11.1": {
+  "sha": "9893654f2694",
+  "title": "Combining Layer Activations and Loss Gradients",
+  "text": "Expanding the calibration loss to second order while retaining first-order gradients captures both each layer's output reconstruction error and the direct sensitivity of the loss to weight changes. Assuming uncorrelated layer inputs and uniform row-wise sparsity removes the need to update kept weights, simplifying the error of dropping a single weight to $\\varepsilon_{ij}=w_{ij}^2\\|X_{j,:}\\|_2^2-w_{ij}g_{ij}$. Approaches split here on how to scale and combine these weight, activation, and gradient terms into a final importance score, leading to GBLM-Pruner and Pruner-Zero.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:45"
+ },
+ "C20/20.1": {
+  "sha": "9b4a2d608650",
+  "title": "Reconstructing Outputs per Decoder Block",
+  "text": "Assuming that different decoder blocks do not interact in the second-order calibration loss lets pruning treat each block independently while still capturing how layers within the same block affect one another. Equating each block's local loss curvature with its output shift then simplifies the objective to minimizing the squared block reconstruction error $\\|Y_{\\mathcal B_b}-F_b(X_{\\mathcal B_b};\\hat{\\mathcal W}_b)\\|_F^2$ on calibration data. Approaches split here over how to minimize this block error, choosing whether to learn non-uniform sparsity allocations on frozen weights (like BESA) or fix uniform masks and update the surviving parameters via fine-tuning, flatness-seeking perturbations, or low-rank adapters (like SAFE and EBFT).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:45"
+ },
+ "C25/25.1": {
+  "sha": "b47322dddfb1",
+  "title": "End-to-End Optimization on Calibration Data",
+  "text": "This path replaces the unseen test objective with the end-to-end loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ on a small calibration set, assuming this proxy generalizes without overfitting. Along the way, it updates unpruned parameters like embeddings and normalizations jointly with the linear weights so the whole network adapts to weight removal. Approaches split here on whether to tackle this constrained calibration objective directly via variable splitting (ELSA) or to augment it with knowledge distillation from the dense model (AST).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:45"
+ },
+ "C28/28.1": {
+  "sha": "bcf033051cfb",
+  "title": "Simplifying to Layer-Wise Output Reconstruction",
+  "text": "Expanding the calibration loss to second order around the converged model while ignoring cross-layer interactions breaks the global problem into independent per-layer quadratic losses. Treating all layer outputs as equally important further simplifies each layer's objective to the output reconstruction error $\\|(W_k-\\hat W_k)X_k\\|_F^2$, avoiding global Hessian computations. Approaches split here on how to minimize this summed reconstruction error, choosing whether to refit the kept weights via conjugate-gradient least squares (Wanda-OBS-CG) or to pair layer-wise sparsity allocation with low-rank updates (LoSA).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:45"
+ },
+ "C30/30.1": {
+  "sha": "a42de64074a3",
+  "title": "Learning Binary Masks via Policy Gradients",
+  "text": "Instead of decomposing the model into layers, this approach freezes the dense weights and relaxes the discrete mask search into minimizing the expected calibration loss $\\mathbb E_{M\\sim p(M\\mid\\pi)}[\\mathcal L_{\\mathcal C}(\\theta\\odot M)]$ over a factorized 2:4 mask distribution. To reduce sampling variance during policy-gradient updates, it warm-starts the distribution logits from a SparseGPT mask and tracks a smoothed loss residual relative to that initial mask across calibration mini-batches. In practice, MaskPro scores each weight by its final learned logit, allocates uniform 2:4 sparsity by zeroing the two lowest-scoring weights in every four-weight row group, and leaves the kept weights unadjusted.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:45"
+ },
+ "C33/33.1": {
+  "sha": "f2eb6aa8b1cd",
+  "title": "Learning Input Permutations for Structured Sparsity",
+  "text": "Instead of decomposing the model by layer, this approach works end-to-end on a calibration set by minimizing the cosine distance between dense and pruned final hidden states. To prevent fixed four-column groups from forcing important weights to compete, it reorders shared input channels through block permutations learned with Sinkhorn normalization and straight-through gradients. In practice, PermLLM scores each weight by $|w_{ij}|\\,\\|X_{j,:}\\|_2/\\sqrt{N}$, keeps the top two weights per four-column group under the learned permutation for uniform 2:4 sparsity, and leaves the kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:45"
+ },
+ "C34/34.0": {
+  "sha": "e6277e376ee9",
+  "title": "Optimizing Binary Masks with Frozen Weights",
+  "text": "This approach replaces the test objective with the loss on a small calibration set and freezes all dense weights. Assuming that zeroing weights without retraining preserves model quality, the problem reduces to finding binary masks $\\hat W_k = W_k \\odot M_k$ across the linear layers. Methods split here on how to relax this discrete mask search for gradient optimization, either by regularizing auxiliary weights toward sparsity (ProxSparse) or by updating continuous saliency scores anchored to local weight-and-activation metrics (UniPruning).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:46"
+ },
+ "C1/S1": {
+  "sha": "f0df470a29cb",
+  "title": "Minimizing Layer-Wise Output Reconstruction Error",
+  "text": "Assuming the loss is equally sensitive to all layer outputs replaces the layer Hessian with the local input covariance, avoiding any backward pass. The pruning objective simplifies to minimizing the layer-wise output reconstruction error $\\|(W_k-\\hat W_k)X_k\\|_F^2$. Approaches split here on how to allocate the sparsity budget and structure the compressed layers, choosing whether to prune each layer or row to a uniform sparsity (like SparseGPT and Wanda), assign non-uniform sparsity across layers or blocks (like OWL and EvoPress), or decompose each weight matrix into sparse or low-rank factors.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:46"
+ },
+ "C27/S27": {
+  "sha": "08e652cc26e7",
+  "title": "Global Pruning with Kronecker-Factored Curvature",
+  "text": "Instead of reducing the objective to layer-output reconstruction, this approach assumes input activations and backpropagated output gradients are independent so each layer's Hessian factors into a tractable Kronecker product of input and output-gradient covariances. Approximating joint pruning error as an additive single-weight cost and partitioning each layer into row groups allows the method to rank weights globally and compute correlated weight updates without inverting a full-layer matrix. In practice, LLM-Surgeon prunes iteratively over multiple shots, scoring every weight by $c_{ij}=\\frac{w_{ij}^2}{2(G_k^{-1})_{ii}(A_k^{-1})_{jj}}$ from the damped input and output-gradient covariances, allocating sparsity globally across all layers with a single threshold, and updating the kept weights in sequential row groups between shots.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C55/S55": {
+  "sha": "0384257f7241",
+  "title": "Preserving Coupled Query-Key Dot Products",
+  "text": "Instead of treating every layer's output independently, this approach assumes the loss Hessian for query and key projections is isotropic in their pre-RoPE head dot products, coupling them to preserve attention scores while keeping standard output reconstruction for other layers. Assuming uncorrelated inputs, leaving surviving weights unchanged, and treating multi-weight deletion errors as additive reduces this coupled objective to single-weight deletion costs that scale with the partner projection's activation norms. In practice, QK-Wanda leaves kept weights untouched, pooling and pruning each block's query and key weights under a shared sparsity budget using partner-aware scores like $\\frac{w_{ij}^2}{Nm}\\sum_n\\|K_{g,i,:}^{(n)}\\|_2^2\\|X_{j,:}^{(n)}\\|_2^2$ for queries, while pruning all other layers row by row via standard input-weighted magnitudes.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C61/S61": {
+  "sha": "5b36e2283fac",
+  "title": "Pruning by Dual Relative Channel Energy",
+  "text": "Instead of measuring raw output reconstruction error, this approach assumes each layer's loss is proportional to the sum of relative errors across output rows and input columns, protecting low-energy channels from being wiped out. Assuming uncorrelated layer inputs and leaving surviving weights untouched decouples this objective into an additive per-weight score. In practice, Dual-Relative Energy Pruning scores each weight by its share of output-row and input-column energy, $s_{ij}=\\frac{w_{ij}^2\\|X_{j,:}\\|_2^2}{\\sum_m w_{im}^2\\|X_{m,:}\\|_2^2}+\\frac{w_{ij}^2}{\\sum_m w_{mj}^2}$, zeroes the lowest-scoring fraction $s$ across each layer, and leaves the kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C11/11.4": {
+  "sha": "293f4f0a689b",
+  "title": "Balancing Activation and Sample-Gradient Norms",
+  "text": "To prevent opposite-signed gradients from canceling across calibration sequences, this approach replaces the average gradient with a norm over per-sample gradients. It then takes the square root of the quadratic activation term so that activation and gradient magnitudes combine on the same linear scale. In practice, GBLM-Pruner scores each weight by $s_{ij}=|w_{ij}|(\\|X_{j,:}\\|_2+\\alpha\\|G_{:,i,j}\\|_p)$ using activations passed through already-pruned preceding blocks, removes the lowest-scoring target fraction within each output row, and leaves the kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C12/12.1": {
+  "sha": "721e4f04da64",
+  "title": "Multiplying Squared Weights by Scaled Gradients",
+  "text": "Instead of adding activation error to a scaled gradient term, this approach drops layer activations entirely and multiplies each squared weight by a min-max scaled gradient norm. Aggregating per-sample gradients by their Euclidean norm avoids sign cancellation across calibration sequences, while layer-wise min-max scaling tempers extreme gradient outliers. In practice, Pruner-Zero scores each weight by $s_{ij}=w_{ij}^2\\,\\sigma(\\|G_{:,i,j}\\|_2)$, removes the lowest-scoring weights uniformly within each output row to reach the target sparsity, and leaves the kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:46"
+ },
+ "C20/20.2": {
+  "sha": "53c770661dd3",
+  "title": "Learning Non-Uniform Block Row Sparsities",
+  "text": "Keeping surviving weights frozen and assuming each row only prunes a prefix of its lowest-scoring weights under $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$ reduces the combinatorial mask search to finding a single sparsity ratio per row. Parameterizing these row ratios as differentiable mixtures under a soft block-sparsity penalty allows adaptive gradient descent to optimize them against channel-normalized block reconstruction error. In practice, BESA processes decoder blocks sequentially, scores each row's weights by input-weighted magnitude, learns non-uniform row and layer sparsities within each uniform-budget block via gradient descent, and zeroes the lowest-scored weights without updating the remaining parameters.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C35/35.1": {
+  "sha": "5aa969d4c169",
+  "title": "Sharpness-Aware Block Pruning via Variable Splitting",
+  "text": "Instead of minimizing plain block error or learning layer-wise sparsity ratios, this approach assumes uniform sparsity and minimizes the worst-case error $\\max_{\\|\\epsilon\\|_2\\le\\rho}f_b(\\hat\\theta_b+\\epsilon)$ over perturbed linear and normalization weights to find flatter minima. Splitting the continuous weights from an auxiliary sparse copy via an augmented Lagrangian penalty and linearizing the worst-case perturbation reduces the discrete minimax problem to tractable alternating updates. In practice, SAFE updates each block's linear and normalization weights via sharpness-aware Adam steps and periodic threshold projections, then scores the updated weights by magnitude to prune an equal fraction from every linear layer.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C43/43.1": {
+  "sha": "efeb04e84425",
+  "title": "Hierarchical Low-Rank Adapters Across Sparsity Intervals",
+  "text": "Instead of learning non-uniform masks on frozen weights or tuning at a single sparsity, this approach keeps uniform row-wise masks and assumes that a cumulative hierarchy of low-rank adapters transfers weight recovery from low to high sparsities. Each block trains these interval adapters jointly by anchoring higher-sparsity outputs to both the dense and lowest-sparsity outputs, gating the base adapter against overfitting, and passing a mixture of multi-sparsity outputs to the next block. In practice, EPTS allocates sparsity uniformly across every output row by pruning the lowest-scoring weights under $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and updates the kept weights by adding the cumulative low-rank adapters for the target sparsity interval.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C51/51.1": {
+  "sha": "0620b96826a4",
+  "title": "Block Fine-Tuning Under Fixed Row Masks",
+  "text": "Instead of learning non-uniform sparsities on frozen weights, this branch assumes every output row can keep a fixed fraction of weights with the largest initial scores $s_{ij} = |w_{ij}|\\,\\|X_{j,:}\\|_2$. Freezing these row-wise masks turns block reconstruction into a continuous optimization problem that updates the surviving linear weights and normalization parameters to compensate for intra-block pruning error. Approaches split here over the fine-tuning details, disagreeing on optimizer schedules and whether to match block targets from the pruned stream or the original dense stream (leading to EBFT and Free-Lunch).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:08"
+ },
+ "C25/S25": {
+  "sha": "547bf47d8c60",
+  "title": "Augmented Lagrangian Splitting with Adam Curvature",
+  "text": "This approach splits the continuous weights from auxiliary sparse targets with an augmented Lagrangian penalty, decoupling smooth gradient optimization from discrete pruning. To keep optimization fast without computing Hessians, it updates the network online with mini-batch Adam and reuses Adam's second-moment statistics as a diagonal curvature proxy during periodic target projections. In practice, ELSA updates kept weights and unpruned parameters end-to-end with Adam, then enforces uniform sparsity in each layer by zeroing the weights with the lowest curvature-weighted score $s_{ij}=(V_k)_{ij}\\hat w_{ij}^2$.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:09"
+ },
+ "C40/S40": {
+  "sha": "f0f7a568f28f",
+  "title": "Logit Distillation and Straight-Through Masking",
+  "text": "Instead of splitting the calibration objective via ADMM, this approach assumes that adding logit knowledge distillation from the dense model prevents overfitting the small calibration set. It maintains dense latent weights with straight-through gradients so masked weights can revive, while ramping up weight decay on the masked subset to transition from early mask exploration to late stabilization. In practice, AST allocates uniform 2:4 sparsity by periodically keeping the two largest latent weights by magnitude $|\\tilde w_{ij}|$ in each four-weight row group, while jointly updating all weights and unpruned parameters with clipped Adam.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C28/28.2": {
+  "sha": "86d69c32e924",
+  "title": "Progressive Block Sparsity and Low-Rank Updates",
+  "text": "Assuming uncorrelated inputs and shared block-level sparsity reduces pruning to a simple row-wise rule, while masked low-rank adapters restore lost accuracy without altering the sparsity pattern. Raising sparsity and adapter capacity gradually over multiple rounds allows redundant blocks to be pruned more heavily while directing higher ranks to blocks with larger output errors. In practice, LoSA assigns block sparsities via an input-similarity linear program, prunes each row uniformly by $|w_{ij}|\\,\\|X_{j,:}\\|_2$, and updates the kept weights by fine-tuning and merging error-allocated low-rank adapters across progressive rounds.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C66/66.1": {
+  "sha": "648b91beda3c",
+  "title": "Row-Wise Weight Compensation via Conjugate Gradient",
+  "text": "Instead of pairing uneven layer-wise sparsity with low-rank updates, this approach assumes uniform sparsity in every output row and uncorrelated layer inputs to quickly select a pruning mask. Once the mask is fixed, it drops the uncorrelated-input assumption and solves for the optimal surviving weights against the full input covariance using batched conjugate gradient, avoiding explicit matrix inversions. In practice, Wanda-OBS-CG prunes an equal fraction of every row, scores weights by $|w_{ij}|\\,\\|X_{j,:}\\|_2$ to decide which to keep, and updates the kept weights via conjugate-gradient least squares.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C34/S34": {
+  "sha": "2fa32e6344f2",
+  "title": "Proximal Auxiliary Search for Structured Sparsity",
+  "text": "This path lets a working copy of all model parameters drift under the calibration loss while penalising each group of four consecutive row weights with the cubic regulariser $R_{2:4}(w):=\\sum_{1\\le a\\lt b\\lt c\\le 4}|w_a w_b w_c|$, which vanishes only when at most two weights in the group are nonzero. Alternating clipped Adam updates with the groupwise proximal operator of this penalty smoothly shrinks the two weakest weights per group toward zero. In practice, ProxSparse scores weights by their final auxiliary magnitudes after these proximal steps, enforces uniform 2:4 sparsity by zeroing the two smallest magnitudes in every four-weight group, and restores all kept weights to their original dense values without modifying them.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:47"
+ },
+ "C60/S60": {
+  "sha": "f401339e11ab",
+  "title": "Tracking Saliency via Anchored Mirror Descent",
+  "text": "Instead of regularizing auxiliary weights directly toward zero, this approach keeps the auxiliary weight trajectory unconstrained under accumulated calibration gradients and anchors separate saliency matrices to a local importance metric. Dropping the gradient through that local metric—a product of relative row-and-column weight magnitude and input activation energy—lets mirror descent accumulate scores via $Z_k \\gets Z_k + \\kappa(S_k - \\Gamma_k)$ and soft-threshold a fixed quantile at each step. In practice, UniPruning scores each weight by its final thresholded saliency magnitude, prunes every linear layer uniformly to the target sparsity, and restores the kept weights to their original dense values without updating them.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:48"
+ },
+ "C1/1.2": {
+  "sha": "006ac4f38551",
+  "title": "Decoupling Layers Under Uniform Sparsity",
+  "text": "Enforcing the same target sparsity in every linear layer removes any global budget coupling across the network. Each layer can then be pruned independently by minimizing the quadratic error $(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top$ of its output rows under the layer's input covariance. Approaches split here on how to solve this layer-wise reconstruction problem, choosing whether to assume uncorrelated inputs and skip weight updates (like Wanda), eliminate weights while compensating kept ones using the inverse covariance (like SparseGPT), or optimize the kept weights via operator splitting and conjugate gradients (like ALPS).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:48"
+ },
+ "C6/6.1": {
+  "sha": "5a414573e621",
+  "title": "Non-Uniform Sparsity Across Decoder Blocks",
+  "text": "Instead of pruning every linear layer to the same global sparsity $s$, this approach assumes each decoder block $b$ takes its own target sparsity $s_b$ while keeping the block average $\\frac1L\\sum_{b=1}^L s_b=s$. Varying sparsity across blocks protects more sensitive depths of the network while still decoupling pruning into independent layer-wise reconstruction problems. Approaches split here on how to apply each block's budget within its layers, choosing whether to prune every output row uniformly to $s_b$ (like OWL and AlphaPruning) or assign each row its own sparsity around the block average (like NeuronAl and TRIM).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:48"
+ },
+ "C16/16.1": {
+  "sha": "6329247bbcfe",
+  "title": "Sparse Plus Low-Rank Layer Decomposition",
+  "text": "Instead of compressing each layer into a single sparse matrix, this approach decomposes each weight matrix into a sparse component plus a low-rank component, $\\hat W_k = S_k + L_k$, that share the retained parameter budget in a fixed ratio. This decomposition lets the low-rank factors capture broad structural patterns while the sparse matrix preserves individual outlier weights. Approaches split here on how to jointly optimize the two components, choosing whether to assume uncorrelated inputs for fast alternating projections (OATS), solve the full-covariance problem with ADMM (3BASiL), or alternate between second-order pruning and gradient updates (HASSLE-free).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:48"
+ },
+ "C22/22.1": {
+  "sha": "a7ca0e8edf9f",
+  "title": "Factorising Layers Into Two Sparse Matrices",
+  "text": "Instead of pruning each layer to a single sparse matrix, this approach assumes each compressed weight matrix factors into two sparse matrices $\\hat W_k = A_b B_b$ that share the layer's nonzero budget to increase expressiveness. To find both factors without solving coupled matrix equations, it approximates the input covariance by its diagonal during alternating ADMM search and restores the full covariance only at the end to refit the output factor on its fixed mask. In practice, DSF splits each layer's uniform nonzero budget between the two factors, alternates ADMM steps that update factor weights while pruning each factor globally by the magnitude of its weight plus dual variable, and finally refits the kept weights of the output factor under the full input covariance.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:48"
+ },
+ "C26/26.1": {
+  "sha": "31eceef088c2",
+  "title": "Evolutionary Search Over Discrete Layer Sparsities",
+  "text": "Instead of pruning every layer to a uniform ratio, this approach assumes each layer can be restricted to a discrete grid of candidate sparsities separated by a fixed number of weights, decoupling local layer pruning from global budget allocation. Precomputing pruned weights for every candidate level lets an evolutionary search rapidly trade sparsity steps between layers in zero-sum pairs to minimize token-wise Kullback-Leibler divergence on calibration data. In practice, EvoPress builds this level database by zeroing weights with the lowest score $w_{ij}^2/U_{jj}^2$—where $U$ is the Cholesky factor of the layer's inverse input covariance—while updating the remaining columns block by block, and then allocates non-uniform layer sparsities via multi-stage evolutionary hill-climbing.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:48"
+ },
+ "C44/44.1": {
+  "sha": "78804d575607",
+  "title": "Trace-Ranked Sparsity and Combined Saliency",
+  "text": "Instead of assuming uniform sparsity across layers, this approach ranks layers by their global Hessian trace to prune sensitive layers less. Eliminating input channels in sequence restricts error compensation to the remaining channels, which lets every row share one inverse Cholesky factor of the layer Hessian. In practice, ISC allocates per-layer sparsity from the Hessian-trace ranks, scores weights in column blocks by $w_{ij}^2((H_k)_{jj}+U_{jj}^{-1})$ to combine uncompensated and compensated curvature, and updates the remaining kept weights as low-scoring ones are zeroed.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:48"
+ },
+ "C68/68.1": {
+  "sha": "abb2c9db4c96",
+  "title": "Row-Wise Alternating Direction Pruning with Refinement",
+  "text": "Instead of allocating sparsity freely across a whole layer or model, this approach enforces uniform sparsity within every output row so that the reconstruction problem decouples across output channels. Rescaling weight columns by their input channel norms equalizes curvature, allowing an alternating direction method (ADMM) with a support-driven penalty schedule to iteratively update weights and search for each row's sparse mask. In practice, Row-wise ALPS (RALPS) prunes every output row to the same target sparsity, scores weights by the magnitude of the final scaled ADMM iterate $|(B_k)_{j,i}|$, and updates the kept weights on the fixed mask using conjugate gradients.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:48"
+ },
+ "C1/1.3": {
+  "sha": "c96812a6c6ba",
+  "title": "Greedy Elimination With Shared Suffix Updates",
+  "text": "Greedily zeroing weights one at a time while optimally adjusting the remaining weights turns combinatorial subset selection into sequential elimination, though each row's unique sparsity pattern would still require its own matrix inverse. Eliminating input channels in a fixed order and restricting weight adjustments to the remaining channel suffix lets all rows share one upper-triangular factor of the inverse covariance, scoring each weight by $\\varepsilon_{ij}(A_j)=w_{ij}^2/U_{jj}^2$. Approaches split here on how to execute or refine this ordered elimination, choosing whether to run it directly in column blocks (like SparseGPT), rotate or reorder the channels beforehand (like ROSE), modify the covariance and error terms for activation shifts or token differences, or couple the updates across adjacent layers (like SparseLLM).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C2/2.1": {
+  "sha": "36a42d2e0257",
+  "title": "Scoring Weights Under Uncorrelated Inputs",
+  "text": "Instead of inverting the input covariance to update surviving weights, this approach assumes each layer's input channels are uncorrelated. Because the reconstruction error decouples into independent terms, kept weights need no adjustment and zeroing a weight simply adds $\\varepsilon_{ij}=w_{ij}^2\\|X_{j,:}\\|_2^2$ to the error. Approaches split here on how to compare and refine these scores, choosing whether to prune per output row (like Wanda), input column, or full layer, drop activation norms (like Magnitude), normalize weights across rows and columns (like RIA), or introduce learnable block-diagonal factors.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C4/4.1": {
+  "sha": "b8e949d85650",
+  "title": "Scaled Operator Splitting via ADMM",
+  "text": "Instead of assuming uncorrelated inputs or eliminating weights one by one, this approach assumes that ADMM operator splitting can separate the continuous quadratic weight update from the discrete sparsity projection. Rescaling each weight column by its input channel norm $D_k:=\\operatorname{diag}(\\Sigma_k)^{1/2}$ equalizes channel curvatures so the solver can alternate cleanly between a regularized linear solve and hard magnitude thresholding. Approaches split here on how to schedule the ADMM updates and select the sparse mask, choosing whether to adapt the penalty and polish kept weights with conjugate gradients (ALPS), fix the penalty to invert the regularized covariance only once (ADMM-Grad), or replace magnitude thresholding with relative importance scoring (ARIA-ADMM).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C24/24.1": {
+  "sha": "9230219f0361",
+  "title": "Dual-Sparse Reconstruction With Residual Compensation",
+  "text": "Instead of reconstructing layer outputs on dense inputs, this approach assumes each layer also zeroes the smallest-magnitude input activations per token at runtime and minimizes the asymmetric dual-sparse error $\\|\\hat W_k\\hat X_k-W_k X_k\\|_F^2$. Approximating the activation error channel by channel and sorting columns by input energy allows a single Cholesky factorization of the inverse sparse-input covariance to compensate for both pruned weights and zeroed activations across all rows at once. In practice, DuoGPT enforces uniform weight sparsity within contiguous column blocks, scores each weight by its combined weight-elimination and damped activation-residual error, and updates the remaining weights to absorb both perturbations.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C32/32.1": {
+  "sha": "2ed133f91b61",
+  "title": "Row-Wise Diagonal Masking With Group Restoration",
+  "text": "Instead of eliminating weights one by one or skipping weight updates, this approach assumes each output row can be pruned to uniform sparsity and its kept weights restored as a group under the full input covariance. To avoid a combinatorial search over masks, it first selects which weights to drop in each row using the diagonal score $|w_{ij}|\\,\\|X_{j,:}\\|_2$ before solving for the optimal adjustment of the remaining weights. Approaches split here on how to solve each row's fixed-mask restoration problem, choosing whether to invert the kept-column covariance submatrix directly (OBR) or solve all rows in parallel via preconditioned conjugate gradients (OPTIMA).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C59/59.1": {
+  "sha": "70d779ff0c6f",
+  "title": "Joint Block Elimination With Suffix Updates",
+  "text": "Instead of greedily eliminating one column at a time, this approach assumes each row can jointly zero all its masked weights within a contiguous block of columns while adjusting only the remaining column suffix. Restricting updates to this shared suffix lets every row reuse a single inverse covariance matrix $S_m:=(\\Sigma_k)_{A_m A_m}^{-1}$ to compensate for multiple removed weights at once. Approaches split here on how to score candidate weights when refreshing the pruning mask between blocks, choosing between a fast diagonal covariance proxy (Thanos) and the exact single-weight elimination error from the shared inverse matrix (OBS-guided Thanos).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C63/63.1": {
+  "sha": "574ec8809838",
+  "title": "Row-Balanced Saliency With Block Cholesky Compensation",
+  "text": "Instead of optimizing weights iteratively or recomputing masks during sequential updates, this approach assumes that fixing a uniform mask across each output row up front from the damped inverse input covariance preserves the most critical feature channels. Factorizing that inverse covariance into an upper-triangular Cholesky factor then allows the pruning error from zeroed weights to be compensated exactly across surviving columns in vectorized blocks without solver instability. In practice, RO-OBS prunes a uniform fraction of weights in each output row by scoring every weight with $|w_{ij}|/\\sqrt{((\\Sigma_k+\\lambda_k I)^{-1})_{jj}}$, and then updates the kept weights across sequential column blocks using the Cholesky factor of the inverse covariance.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C65/65.1": {
+  "sha": "8d37efb213a7",
+  "title": "Causal Elimination With Conjugate Gradient Refinement",
+  "text": "Instead of jointly searching for the mask and weights via iterative operator splitting, this approach assumes that inverse-Hessian sensitivity and causal block-Cholesky elimination find an accurate sparse support in one pass. Because sequential elimination only pushes reconstruction error forward onto later columns, a subsequent conjugate gradient pass restricted to the fixed support symmetrically refines all surviving weights together. In practice, OBS-CG enforces uniform sparsity in every output row by scoring weights with $|w_{ij}| / \\sqrt{(\\mathbf H_k^{-1})_{jj}}$, then updates the kept weights via block-wise Cholesky compensation followed by masked conjugate gradient steps.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C67/67.1": {
+  "sha": "16875504ed7b",
+  "title": "Cholesky Elimination with Conjugate Gradient Refinement",
+  "text": "Instead of relying solely on one-way sequential elimination or full operator splitting, this approach assumes that a block-wise Cholesky Optimal Brain Surgeon pass finds an effective sparse support even though its forward updates pile compensation error into later columns. Fixing that support and running a few support-masked conjugate gradient steps redistributes the accumulated compensation across all surviving weights to further reduce layer reconstruction error. In practice, COBS-CG prunes each output row to uniform sparsity by removing the weights with the smallest Cholesky-scaled scores $w_{ij}^2/U_{jj}^2$ with block-wise forward compensation, and then jointly refines all kept weights via conjugate gradients.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C69/69.1": {
+  "sha": "b51a93b299d7",
+  "title": "Relative Importance With Output Mean Compensation",
+  "text": "Instead of assuming zero-mean uncorrelated inputs or inverting a full covariance matrix, this approach assumes input channels fluctuate independently around non-zero calibration means, allowing a closed-form update that cancels each row's pruned mean offset $B_i=\\sum_{j\\in\\mathcal P_i}w_{ij}\\mu_{k,j}$ with minimal added variance. To select the pruning mask before applying this correction, it replaces raw weight magnitude with the sum of row and column relative weight shares and tempers the input channel norms, preventing entire channels from being pruned and dampening activation outliers. In practice, Mean-Compensated RIA (MC-RIA) scores each weight by its combined row-and-column relative magnitude scaled by a tempered input norm, prunes each layer uniformly across the full matrix, and shifts the kept weights using calibration means and variances to eliminate output bias.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:50"
+ },
+ "C6/6.2": {
+  "sha": "e088413881fe",
+  "title": "Independent Row Pruning Within Each Block",
+  "text": "Pruning every output row to its block's target sparsity while assuming uncorrelated input channels decouples each layer into independent row-wise problems where kept weights need no adjustment. Zeroing a weight adds an isolated error $\\varepsilon_{ij}=w_{ij}^2\\|X_{j,:}\\|_2^2$, so each row simply drops the weights with the smallest scores up to its block's budget. Approaches split here on how to measure each block's sensitivity to set those budgets, choosing whether to count activation-weighted outliers (OWL), take median weight-activation scores (DLP), analyze the weight eigenspectrum (AlphaPruning), or re-evaluate sensitivity iteratively during pruning.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:50"
+ },
+ "C45/45.1": {
+  "sha": "fea15155ec50",
+  "title": "Row-Specific Sparsity With Uncorrelated Inputs",
+  "text": "Instead of pruning every output row to the same block sparsity, this approach assigns each row its own target sparsity whose layer average matches the block budget. Assuming the layer's input channels are uncorrelated further decouples reconstruction across weights, so kept weights stay unchanged and each row simply drops the weights with the smallest error $\\varepsilon_{ij}:=w_{ij}^2\\|X_{j,:}\\|_2^2$. Approaches split here on how to determine these block and row sparsity targets, either aligning row budgets with input-channel structure along a linear block schedule (NeuronAl) or deriving block budgets from outlier ratios and refining row budgets iteratively (TRIM).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C16/16.2": {
+  "sha": "07ae29cc2d6e",
+  "title": "Full-Covariance ADMM and Block Refinement",
+  "text": "Instead of simplifying the input covariance, this approach keeps the full correlation structure and rescales weight columns by their input channel norms to equalize curvature for three-block ADMM. It adapts the splitting penalty as the active weight mask stabilizes, and then refines each transformer block end-to-end to compensate for non-linearities and cross-layer interactions. In practice, 3BASiL divides each layer's parameter budget uniformly between sparse and low-rank components, prunes the smallest column-scaled ADMM weights $|(\\bar S)_{ij}|$ across the layer, and updates the surviving sparse weights, low-rank factors, and normalization parameters via ADMM and block-wise Adam.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:49"
+ },
+ "C31/31.1": {
+  "sha": "76e4aa92dacf",
+  "title": "Alternating Projections on Input-Scaled Weights",
+  "text": "Instead of accounting for correlations across input channels, this branch assumes a layer's inputs are uncorrelated, turning the reconstruction problem into a direct Frobenius approximation $\\|\\tilde W_k-\\tilde S_k-\\tilde L_k\\|_F^2$ on weights scaled by their input channel norms. Because each component now has a closed-form optimum when the other is fixed, the decomposition can simply alternate between truncated SVD for the low-rank matrix and row-wise hard thresholding for the sparse matrix. In practice, OATS splits each layer's parameter budget between a low-rank factor and a uniformly row-sparse matrix, alternates SVD updates with scoring weights by their input-scaled residual magnitudes, and updates the kept sparse weights to absorb the remaining residual.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:50"
+ },
+ "C53/53.1": {
+  "sha": "9c1acf4459b9",
+  "title": "Alternating Sparse Pruning and Low-Rank Adam",
+  "text": "Instead of assuming uncorrelated inputs or solving a multi-block ADMM problem, this approach keeps the full input covariance and assumes that alternating between second-order sparse pruning and first-order low-rank updates finds a near-optimal decomposition. Rescaling each column by its input energy equalizes curvature across channels, allowing a few warm-started Adam steps to fit the low-rank factors to the pruning residual without expensive matrix decompositions. In practice, HASSLE-free enforces uniform sparsity across column blocks and alternates between pruning the low-rank residual by the inverse-Cholesky score $s_{ij} = (w'_{ij})^2 / U_{jj}^2$, updating the remaining weights in each row to compensate, and refining the low-rank factors with Adam.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:50"
+ },
+ "C1/D1": {
+  "sha": "3bc875ef3b59",
+  "title": "Blockwise Elimination and Sequential Calibration",
+  "text": "Selecting the pruning mask once per contiguous block of columns avoids recomputing saliency after every column while still tracking how earlier weight updates shift importance. Passing calibration data through already-pruned decoder blocks and damping each layer's input Gram matrix yields an invertible covariance that reflects upstream compression errors. In practice, SparseGPT prunes a uniform fraction of weights within each column block of every layer using the score $s_{ij}=w_{ij}^2/U_{jj}^2$ and updates the remaining kept weights to compensate for the zeroed ones.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C23/23.1": {
+  "sha": "9185b54b10de",
+  "title": "Concentrating Weight Importance via Entropy-Minimizing Rotations",
+  "text": "Instead of pruning layers in their original coordinate basis, this approach assumes that rotating a decoder block's weights and activations with shared orthogonal matrices can concentrate importance onto fewer parameters without altering the block's output. Optimizing these rotations to minimize the row and column Shannon entropies of the single-weight elimination errors pushes most of the layer's signal into a small subset of rotated weights. In practice, DenoiseRotator fuses normalization scales to learn entropy-minimizing block rotations, enforces uniform sparsity within contiguous column blocks by pruning the rotated weights with the lowest scores $s_{ij}={w'_{ij}}^2/U_{jj}^2$, updates the remaining kept weights using the rotated inverse-covariance factor, and rotates the pruned weights back.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C37/37.1": {
+  "sha": "97f2066bb416",
+  "title": "Coupling Feed-Forward Layers via Auxiliary Activations",
+  "text": "Instead of keeping every linear layer decoupled, this approach couples each block's three feed-forward layers through auxiliary intermediate activations under quadratic penalties. Fixing these auxiliary activations reduces each layer's least-squares refit back to standard ordered elimination, while fixing the pruned weights lets the activations adjust via coordinate and gradient updates to absorb error across the block. In practice, SparseLLM allocates uniform sparsity within contiguous column blocks by scoring weights with $s_{ij}=w_{ij}^2/U_{jj}^2$ and updating the remaining weights, running once on attention layers and alternating weight pruning with activation updates on feed-forward blocks.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C38/38.1": {
+  "sha": "72847b936375",
+  "title": "Preserving Token Differences in MLP Pruning",
+  "text": "Instead of relying solely on standard input reconstructions, Sparsity-Whisperer replaces the input covariance in MLP gate and up projections with a trace-matched blend $\\tilde\\Sigma_k=\\gamma\\Sigma_k+(1-\\gamma)r_k\\Sigma_{\\Delta,k}$ of the standard and sequence-centered covariances. Penalizing the expected error between token pairs within each sequence preserves distinct token representations while keeping mean layer outputs aligned. In practice, the algorithm factors the inverse of this blended covariance to score weights by their squared value over the factor's squared diagonal, prunes a uniform fraction of the lowest-scoring weights within each contiguous column block, and sequentially updates the remaining weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C41/41.1": {
+  "sha": "d2c8664a4208",
+  "title": "Activation-Shift Scores With Selective Attention Updates",
+  "text": "Instead of assuming layer inputs stay fixed as earlier layers are pruned, this approach models both weight and input-activation perturbations to capture activation drift. To prevent weight compensation from distorting attention patterns, it also drops weight updates on one attention projection type (query, key, or value) under a diagonal covariance, picking the choice with the lowest calibration loss. In practice, D2Prune enforces uniform sparsity by pruning the selected attention projection row-wise without weight updates, while pruning all other layers in column blocks using the shift-augmented score $s_{ij}^{\\text{upd}}=w_{ij}^2/U_{jj}^2+S_{X,ij}$ and updating the remaining weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C50/50.1": {
+  "sha": "12427ab63d2c",
+  "title": "Reordering Columns by Pre-Pruning Loss",
+  "text": "Instead of eliminating input channels in their original order, this approach assumes that sorting high-error columns and column blocks to the front lets a longer suffix of remaining weights absorb their pruning error. Whenever a layer's pre-pruning loss—estimated from the product of weight magnitude and input channel norm—varies strongly across column blocks, both the columns within each block and the blocks themselves are reordered by descending loss. In practice, ROSE enforces uniform sparsity within every contiguous column block of the reordered layer, scoring weights by $s_{ij}=(w'_{ij})^2/U_{jj}^2$ to select each block's mask at once while sequentially updating the remaining suffix weights via the permuted inverse covariance factor.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C2/2.2": {
+  "sha": "2f0edcc1ff5f",
+  "title": "Pruning Each Output Row Independently",
+  "text": "Enforcing the same target sparsity $s$ within every output row prevents individual output channels from being disproportionately pruned. This decouples each layer into independent row problems that each minimize the weighted error $\\sum_j (w_{ij}-\\hat w_{ij})^2\\|X_{j,:}\\|_2^2$ under a fixed per-row budget. Approaches split here on whether to prune each row directly with this score (Wanda), replace the activation norm with channel variance, entropy, or submodule gradients, or refine the pruned rows via iterative mask swapping (DSnoT) or low-rank adapters (SLiM).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C3/3.1": {
+  "sha": "a53fa7301728",
+  "title": "Layer-Wise Weight Reconstruction Without Calibration Data",
+  "text": "Instead of scaling weights by calibration activations, this approach assumes all input channels have equal activation norms, eliminating the need for calibration data. The pruning objective reduces to minimizing the layer-wide squared weight error $\\|W_k-\\hat W_k\\|_F^2$ with no adjustment to the kept weights. Approaches split here on whether to score each weight directly by its raw magnitude (Magnitude) or normalize it by its row and column shares to prevent pruning entire channels (RI).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C9/9.1": {
+  "sha": "4051a5926e0b",
+  "title": "Relative Weight Importance and Tempered Activations",
+  "text": "Instead of enforcing equal sparsity per output row with raw weight magnitudes, RIA keeps a layer-wide sparsity budget and replaces each weight's magnitude with the sum of its input-column and output-row L1 shares. Normalizing across both dimensions prevents entire channels from being wiped out under a layer-wide threshold, while raising the input channel norm to a tunable power tempers extreme activation outliers. In practice, RIA processes decoder blocks in forward order, scores each weight by $s_{ij}=\\left(\\frac{|w_{ij}|}{\\sum_p|w_{pj}|}+\\frac{|w_{ij}|}{\\sum_q|w_{iq}|}\\right)\\|\\tilde X_{j,:}\\|_2^a$ using calibration activations from the already-pruned preceding blocks, removes the lowest-scoring weights across each full layer matrix to meet the target sparsity, and leaves kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C10/10.1": {
+  "sha": "efa760433e10",
+  "title": "Blended Cubic Z-Scores and Tempered Activations",
+  "text": "Instead of scoring each row by raw weight magnitude and channel norm, this approach assumes that cubing standardized row- and column-normalized weights captures directional outlier salience across the layer. Blending these row and column cubic Z-scores according to the layer's fraction of near-zero weights while raising the input channel norm to a tunable power tempers extreme activation outliers. In practice, Z-Pruner scores each weight by this blended outlier score times the powered input norm $s_{ij}=I_{ij}\\,\\|X_{j,:}\\|_2^\\delta$ from preceding pruned blocks, removes the lowest-scoring target fraction across each full layer matrix, and leaves the kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C17/17.1": {
+  "sha": "8d9a18bedc74",
+  "title": "Block-Wrapped Semi-Structured Sparse Factorization",
+  "text": "Instead of directly masking weights and leaving survivors unchanged, this approach assumes each column-and-row-normalized layer can be factorized into a 2:4 sparse core wrapped by learnable block-diagonal matrices for low-overhead error compensation. To optimize this factorization without exhaustive search, it alternates continuous gradient steps on the active parameters with discrete least-squares updates on high-gradient groups of four weights. In practice, ARMOR initializes a uniform 2:4 mask by keeping the two weights per four-column group with the highest normalized score $s_{ij}=\\bar w_{ij}^2\\|X_{j,:}\\|_2^2$, then alternates Adam steps and local least-squares updates to refine the mask, surviving weights, and block-diagonal factors.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C42/42.1": {
+  "sha": "db3b93d8eca1",
+  "title": "Column-Wise MLP Pruning via Intermediate Activations",
+  "text": "Instead of pruning every linear layer per output row, this approach assumes the MLP gate and up projections are pruned equally per input column so that compared weights feed distinct intermediate channels. To align these projections with the subsequent down projection, it replaces their input activation norms with the norms of the MLP's intermediate activations, scoring their weights by $s_{ij}=|w_{ij}|\\,\\|Z_{i,:}\\|_2^\\alpha$. In practice, DaSS prunes blocks sequentially without updating kept weights, enforcing uniform sparsity per input column in the gate and up projections using this intermediate-activation score and per output row in all other layers using weight magnitude times input norm.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C70/70.1": {
+  "sha": "19b36ea24301",
+  "title": "Dimension-Balanced Relative Importance With Tempered Activations",
+  "text": "Instead of comparing raw scores within each row or dividing by unscaled row and column sums, this approach assumes each weight's importance is best measured relative to its column's mean magnitude and its row's mean tempered activity. Normalizing by dimension averages rather than total sums keeps row and column contributions balanced in rectangular layers, while tempering input norms to $\\|X_{j,:}\\|_2^{1/2}$ dampens extreme activation outliers. In practice, DB-RIA scores each weight by the product of its dimension-balanced relative importance and tempered input norm, removes the lowest-scoring weights across each full layer to meet the uniform sparsity target, and leaves all surviving weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C4/4.2": {
+  "sha": "509e35e84f10",
+  "title": "Adaptive Penalty and Conjugate Gradient Refinement",
+  "text": "Adapting the ADMM penalty according to the fraction of active weights that flip between checks balances early mask exploration with eventual stabilization. Once the sparse mask stabilizes and is fixed, a conjugate gradient pass polishes the kept weights by solving $(B_k\\bar\\Sigma_k-G_k)\\odot\\mathbf 1_{\\mathcal S_k}=0$ on the active support. Approaches split here on whether to trust the empirical input covariance directly (ALPS) or regularize it against worst-case finite-sample calibration error before solving (RobOP).",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:11"
+ },
+ "C39/39.1": {
+  "sha": "3b84289269a1",
+  "title": "Fixed-Penalty ADMM With Two-Phase Masking",
+  "text": "Instead of adapting the penalty parameter and running a post-ADMM conjugate-gradient solve, this approach keeps a fixed penalty so each layer's regularized input covariance is inverted only once. The solver updates the pruning mask only during an initial phase so the active support can adapt to changing weights, then freezes the mask for the remaining iterations. In practice, ADMM-Grad prunes each layer to uniform sparsity by scoring weights by $|(B_k+U_k)_{ij}|$—the magnitude of the sum of scaled primal and dual variables—during the initial steps, while updating the kept weights across all fixed-penalty ADMM iterations.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C71/71.1": {
+  "sha": "e58bc3a150b5",
+  "title": "Aspect-Ratio Balanced Scoring in Fixed-Penalty ADMM",
+  "text": "Instead of thresholding raw scaled magnitudes, this approach assumes that normalizing each unscaled weight by its row and column mean magnitudes prevents channel and neuron collapse across rectangular matrices. It also keeps the ADMM penalty constant so the damped input covariance is inverted only once per layer. In practice, ARIA-ADMM enforces uniform layer-wise sparsity by iteratively updating kept weights via fixed-penalty ADMM while refreshing the mask during early steps with the balanced score $s_{ij} = (|(\\widetilde W_k)_{ij}| / \\bar c_j + |(\\widetilde W_k)_{ij}| / \\bar r_i) \\|X_{j,:}\\|_2^{1/2}$.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C32/D32": {
+  "sha": "a1901163a6d8",
+  "title": "Exact Row Restoration via Submatrix Inversion",
+  "text": "Once a row is split into pruned columns $E_i$ and kept columns $R_i$, OBR solves for the optimal weight adjustment in closed form as $\\hat w_{i,R_i}=w_{i,R_i}+w_{i,E_i}(\\Sigma_k)_{E_i R_i}(\\Sigma_k)_{R_i R_i}^{-1}$. It stabilizes this submatrix inversion with diagonal damping and refreshes the calibration activations sequentially as each layer group is pruned. In practice, OBR prunes every row to uniform sparsity by scoring weights with magnitude times harmonically weighted input norms, and updates the kept weights of each row in one exact least-squares step.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:51"
+ },
+ "C49/49.1": {
+  "sha": "d36768a8e0c4",
+  "title": "Parallel Row Restoration via Conjugate Gradients",
+  "text": "Instead of inverting a separate covariance submatrix for every row, this approach assumes all rows can be restored in parallel by running masked, diagonally preconditioned conjugate gradients on the shared input covariance. Masking each gradient step to the kept weights replaces thousands of costly per-row inversions with fast batched matrix products, while an acceptance gate falls back to unadjusted weights if the iterative solver fails to reduce reconstruction error. In practice, OPTIMA prunes a uniform fraction of weights in each row using the score $|w_{ij}|\\,\\|X_{j,:}\\|_2$ and updates the remaining weights jointly via conjugate gradients whenever the update lowers the layer's output error.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C59/59.2": {
+  "sha": "7a455f80199d",
+  "title": "Dynamic Suffix Masking with Diagonal Scores",
+  "text": "Instead of querying the inverse covariance to rank candidates, this approach assumes that the uncompensated diagonal error $a_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ suffices to order weights for joint block removal. Re-ranking all remaining columns at each step adapts the pruning mask to preceding weight updates while enforcing the exact layer-wide sparsity budget. In practice, Thanos processes each layer in column blocks, zeroes the current block's weights that fall within the layer's remaining uniform-sparsity quota of lowest input-weighted magnitudes, and jointly updates the unpruned column suffix using its damped inverse input covariance.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C64/64.1": {
+  "sha": "b6e279c001c1",
+  "title": "Dynamic Masking With Exact Inverse Scores",
+  "text": "Instead of scoring weights with a diagonal input proxy, this approach assumes that the single-weight elimination error $a_{ij}=|w_{ij}|/\\sqrt{(S_m)_{jj}}$ from the shared suffix inverse accurately ranks candidates for joint removal. Refreshing these scores across all unpruned columns at each step adapts the remaining layer sparsity budget to earlier weight updates. In practice, OBS-guided Thanos enforces uniform layer sparsity by sweeping through column blocks, pruning current-block weights that fall among the lowest inverse-covariance scores across the remaining suffix, and jointly updating the kept suffix weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C6/6.3": {
+  "sha": "4120867dec13",
+  "title": "Allocating Block Sparsity by Outlier Ratios",
+  "text": "Assuming that extreme weight-activation products drive pruning sensitivity, this approach measures each decoder block by the fraction of its weights whose score $|w_{ij}|\\,\\|X_{j,:}\\|_2$ exceeds a multiple of the block mean. Mapping these outlier ratios linearly into a bounded band around the global target gives outlier-heavy blocks lower sparsity while avoiding extreme compression at any depth. In practice, OWL sets each block's sparsity budget from a dense pass and then prunes blocks sequentially using updated input activations, dropping the lowest-scoring weights in each row without updating the kept weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C18/18.1": {
+  "sha": "736e2d5d2a3a",
+  "title": "Block Sparsity from Spectral Heavy Tails",
+  "text": "Instead of measuring sensitivity from activation outliers, this approach assumes a layer's prunability is captured by the power-law exponent of its weight eigenspectrum's upper tail. Because smaller exponents indicate heavier tails and higher sensitivity, rescaling each block's average exponent into a bounded range protects heavy-tailed blocks with lower sparsity. In practice, AlphaPruning allocates block sparsities from these spectral exponents and prunes each row to its block's budget by zeroing the weights with the lowest $|w_{ij}|\\,\\|X_{j,:}\\|_2$ scores without updating the kept weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C21/21.1": {
+  "sha": "683aaf6e5ca5",
+  "title": "Allocating Block Sparsity From Median Scores",
+  "text": "Instead of counting outliers or analyzing weight spectra, this approach assumes the median of a block's weight-activation scores reflects its redundancy. Mapping the resulting block importance linearly into a bounded range around the global target protects sensitive blocks while preventing extreme sparsities. In practice, DLP allocates non-uniform block sparsities from a dense pre-pass and then prunes blocks sequentially, scoring each weight by $|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$ on activations from the already-pruned prefix and zeroing each row's lowest-scoring fraction without updating kept weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C48/48.1": {
+  "sha": "b96ec6530f53",
+  "title": "Iterative Outlier-Guided Block Sparsity Allocation",
+  "text": "Instead of mapping block sensitivities in one shot from the dense model, this approach assumes sensitivity must be re-evaluated iteratively as pruning alters the surviving weights and their activations. Measuring a block's remaining sensitivity by the fraction of its surviving weights that still exceed a fixed outlier threshold lets the algorithm direct further pruning toward whichever block is currently most redundant. In practice, MRP pre-prunes every row to a base sparsity and then iteratively adds decaying sparsity steps to the block with the lowest outlier ratio until the global budget is met, dropping the surviving weights in each row with the smallest current score $|\\hat w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$ without updating the kept weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C45/45.2": {
+  "sha": "21165f4ba0a2",
+  "title": "Channel-Norm Alignment For Sparsity Allocation",
+  "text": "Assuming deeper decoder blocks are more redundant, this approach increases block sparsity linearly with depth and picks the slope that best preserves each layer's relative input-channel norms. It then adjusts each row's budget according to how much its downstream consumer layer's input channels shift under pruning, granting more capacity to the most disrupted rows. In practice, NeuronAl scores weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, allocates block and row sparsities via two grid searches over channel-norm alignment, and drops the lowest-scoring weights per row without updating the kept weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C58/58.1": {
+  "sha": "f483f143c8ab",
+  "title": "Refining Row Sparsity by Output Similarity",
+  "text": "Instead of searching a linear block schedule by input-channel alignment, this approach assumes that blocks with more outlier scores are more sensitive to pruning and assigns them lower sparsity. Within each layer, it iteratively adjusts row sparsities using the cosine similarity between dense and pruned row outputs, sweeping both positive and negative step sizes to maximize the layer's overall output similarity. In practice, TRIM sets block budgets from score outlier ratios, refines row budgets via this iterative similarity search, and zeroes the weights with the lowest $|w_{ij}|\\,\\|X_{j,:}\\|_2$ in each row without updating the kept weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:52"
+ },
+ "C2/D2": {
+  "sha": "0feb49670d67",
+  "title": "Pruning by Weight and Activation Norms",
+  "text": "Minimizing the decoupled row error directly requires only a single sorting pass per row, avoiding any matrix inversion or iterative refinement. To account for the activation shift caused by pruning, decoder blocks are processed sequentially using calibration inputs passed through the already-pruned preceding blocks. In practice, Wanda scores each weight by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, zeroes the lowest-scoring weights to reach the target sparsity uniformly within each output row, and leaves all kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C7/7.1": {
+  "sha": "dbaa773feeff",
+  "title": "Refining Row Masks via Iterative Swapping",
+  "text": "Instead of keeping the initial per-row mask fixed, this approach refines each row by iteratively swapping pruned and kept weights to cancel the mean output bias. Growing pruned weights with high variance-penalized mean contribution $g_{ij}=w_{ij}\\mu_j/(\\sigma_j^2)^\\gamma$ while dropping low-score kept weights that oppose the bias reduces reconstruction error without gradients or weight updates. In practice, DSnoT prunes each row to uniform sparsity by initially removing weights of lowest magnitude times input norm, iteratively swaps masks in attention layers to shrink the mean row error, and leaves the surviving weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C8/8.1": {
+  "sha": "cde8292003a4",
+  "title": "Augmenting Activation Norms with Channel Entropy",
+  "text": "Instead of relying solely on activation amplitude to gauge input importance, this approach assumes that the Shannon entropy of a channel's binned calibration activations captures how much information that channel carries. Blending this entropy with the activation norm protects informative input channels that vary across tokens even when their overall magnitude is small. In practice, E-Sparse scores each weight by $s_{ij}=|w_{ij}|\\,(H_j+\\alpha\\|X_{j,:}\\|_2)$ using the channel's histogram entropy and activation norm, prunes every output row independently to the target sparsity, and leaves the surviving weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C19/19.1": {
+  "sha": "44c327b83beb",
+  "title": "Row-Normalized Dual Activation Norm Scoring",
+  "text": "Instead of relying solely on the Euclidean input norm, this approach combines each channel's mean absolute and root-mean-square activations to temper extreme activation outliers. It also divides each weight magnitude by the total absolute weight of its output row so that weights are judged by their relative share within the row. In practice, AutoPrune scores each weight by $s_{ij}=\\frac{|w_{ij}|}{\\|w_i\\|_1}\\sqrt{\\mu^{(1)}_j+\\mu^{(2)}_j}$ using statistics from a single dense forward pass, prunes each output row to a uniform sparsity by zeroing the lowest-scoring weights, and leaves the kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C36/36.1": {
+  "sha": "9cf0fee33b0d",
+  "title": "Saliency-Weighted Low-Rank Error Compensation",
+  "text": "Instead of leaving zeroed weights uncompensated, this approach assumes the pruning error can be recovered by a low-rank adapter fitted to the channel-norm-weighted residual $\\|(E_k-L_k)D_k\\|_F^2$. Subtracting the adapter on the kept support of the sparse matrix ensures that summing the sparse and low-rank components leaves unpruned weights untouched while approximating the removed ones. In practice, SLiM prunes each output row uniformly by the product of weight magnitude and input channel norm, preserves the kept weights in the combined layer, and fits a fixed-rank SVD adapter to the scaled pruning error using sequentially updated block activations.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C47/47.1": {
+  "sha": "810189e01fa9",
+  "title": "Rebuilding Row Masks With Submodule Gradients",
+  "text": "Instead of relying solely on single-layer input norms, this approach assumes that differentiating the reconstruction error of an entire Self-Attention or MLP submodule after an initial prune captures cross-layer interactions within the submodule. Pairing each row's highest-scoring pruned weights with its lowest-scoring kept weights and swapping only a fixed fraction of positive-gain pairs corrects outlier mask mistakes without invalidating the single-pass gradient scores. In practice, LLM-Barber maintains uniform sparsity in every output row without updating kept weights, refining an initial activation-weighted mask by swapping weights according to the root-mean-square submodule gradient score $S_{ij}=|w_{ij}|\\sqrt{G_{k,ij}}$.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C56/56.1": {
+  "sha": "ecfd79ca63b1",
+  "title": "Scoring Weights by Input Channel Variance",
+  "text": "Instead of scoring weights with uncentered activation norms, this approach assumes a row bias shift absorbs each weight's mean input contribution, isolating the channel's variation around its mean. Assuming the net mean shift across a row's pruned weights is negligible then avoids any actual bias adjustment. In practice, STADE scores each weight by $s_{ij}=w_{ij}^2\\sigma_j^2$ using input channel variances, prunes a uniform fraction of the lowest-scoring weights per output row, and leaves kept weights and biases unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C3/D3": {
+  "sha": "2116d3398400",
+  "title": "Pruning Directly by Raw Weight Magnitude",
+  "text": "Minimizing this unweighted error directly treats every entry in a layer's weight matrix equally, without normalizing across rows or columns. Because the resulting criterion depends only on the dense weights themselves, pruning runs in place without reading any data or executing a forward pass. In practice, Magnitude scores each weight by its absolute value $s_{ij}=|w_{ij}|$, removes the lowest-scoring fraction across each full layer matrix to meet the uniform sparsity target, and leaves all kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C13/13.1": {
+  "sha": "ff41f72a75d8",
+  "title": "Relative Importance Across Rows and Columns",
+  "text": "Instead of scoring each weight by its raw magnitude, this approach assumes connection importance is captured by the sum of a weight's column and row shares, $\\mathrm{RI}_{ij} = |w_{ij}|/\\sum_p|w_{pj}| + |w_{ij}|/\\sum_q|w_{iq}|$. Normalizing across both dimensions protects small-magnitude input and output channels from having all of their connections pruned away at once. In practice, Relative Importance (RI) runs without calibration data, scoring weights by their combined row and column shares, zeroing the lowest-scoring fraction across each full layer to reach uniform sparsity, and leaving the kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-25 18:53"
+ },
+ "C77/S77": {
+  "sha": "739e3d4e5a98",
+  "title": "Magnitude Pruning with Masked Low-Rank Retraining",
+  "text": "Instead of jointly optimizing masks and weights, this approach assumes that fixing the sparsity masks in one shot by minimum weight distortion retains enough signal to recover accuracy by retraining only the surviving weights. To make this end-to-end retraining affordable without disturbing the pruning pattern, it parameterizes each layer's weight adjustment as a masked low-rank update $\\frac{\\alpha}{r}(B_k A_k)\\odot M_k$ while freezing the token embeddings. In practice, PERP prunes every linear layer to an equal sparsity fraction by weight magnitude, trains masked low-rank adapters, normalization parameters, and an output-head adapter on the calibration loss with Adam, and merges the updates into the kept weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:09"
+ },
+ "C51/51.2": {
+  "sha": "b56567a56511",
+  "title": "Sequential Block Fine-Tuning with Clipped AdamW",
+  "text": "To solve the masked reconstruction problem efficiently, this approach assumes that cycling through shuffled calibration mini-batches with gradient-clipped AdamW and a linearly decaying learning rate converges to a low-error block configuration. It also feeds each block the activations produced by the already-pruned preceding blocks rather than the original dense stream, allowing the parameter updates to compensate for upstream pruning errors. In practice, EBFT processes decoder blocks sequentially, allocating uniform sparsity to every output row by keeping the weights with the largest scores $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and fine-tuning the surviving linear weights and normalization parameters with clipped AdamW to match the block's outputs.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:09"
+ },
+ "C79/79.1": {
+  "sha": "65fbdd01a13c",
+  "title": "Matching Dense Targets with Warmup-Decay Adam",
+  "text": "Instead of applying clipped AdamW to targets from the pruned stream, this approach assumes that unclipped warmup-decay Adam can train each block to match the original dense stream's outputs. Driving each block from pruned-stream inputs toward clean dense targets corrects accumulated upstream activation drift alongside local pruning error. In practice, Free-Lunch allocates uniform sparsity per output row using the input-weighted magnitude score $|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$, freezes the masks, and fine-tunes the surviving weights and normalization parameters block by block.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:09"
+ },
+ "C74/74.1": {
+  "sha": "c03640752938",
+  "title": "Hypernetwork Mask Refinement on Frozen Weights",
+  "text": "Instead of updating surviving weights or relying on a fixed one-shot score, this approach keeps the dense weights frozen under a 2:4 mask and runs inverse-covariance elimination only to extract a reference pattern for each four-weight group. A shared hypernetwork is pretrained on group weight and activation features to imitate these reference patterns, then refined via Gumbel-Softmax on the leading rows of each layer to reduce output reconstruction error. In practice, HyperPrune enforces uniform 2:4 sparsity without updating kept weights, selecting each four-weight group's mask on the refined rows by the prior-biased hypernetwork logits $\\ell_g = h_\\phi(z_g) + \\alpha e_{p_g}$ while keeping the reference pattern on the remaining rows.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:10"
+ },
+ "C73/73.1": {
+  "sha": "405151b6fa38",
+  "title": "Block Sparsity From Greedy Probe Errors",
+  "text": "Instead of dropping cross-channel input correlations before allocating block sparsities, this approach keeps the full input covariance to greedily estimate each layer's uncompensated reconstruction error at a fixed probe sparsity. Averaging these probe errors across each decoder block yields a block sensitivity measure, while subsequently assuming uncorrelated inputs decouples the actual layer pruning into independent row-wise problems. In practice, LSA maps the mean block probe errors affinely into per-block sparsity targets and prunes blocks sequentially on updated activations, zeroing the lowest-scoring weights by $|w_{ij}|\\,\\|X_{j,:}\\|_2$ uniformly in every output row without updating the kept weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:10"
+ },
+ "C72/72.1": {
+  "sha": "69b42d759127",
+  "title": "Sequential Column and Row Weight Normalization",
+  "text": "Instead of comparing raw weights within individual rows or columns, this approach assumes that sequentially dividing a layer's weights by their column Euclidean norms and the resulting row Euclidean norms equalizes channel scales. Fitting the diagonal reconstruction error on these rescaled weights makes every connection in the matrix directly comparable. In practice, NoWag scores each weight by its squared normalized value times its input activation energy, $\\bar w_{ij}^2\\|X_{j,:}\\|_2^2$, prunes the lowest-scoring target fraction across each full layer matrix, and leaves the kept weights unchanged.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:11"
+ },
+ "C76/76.1": {
+  "sha": "f17c50717c55",
+  "title": "Range-Aware Pruning for Joint Quantization",
+  "text": "Instead of scoring weights on raw activations alone, this approach clips extreme activation outliers and assumes that penalizing a weight's post-removal output range keeps the layer easy to quantize. After pruning, it equalizes dynamic ranges by migrating channel scales between the preceding normalization layer and the surviving weights. In practice, JSQ prunes each output row to a uniform sparsity using the range-augmented score $s_{ij}=\\frac{1}{\\sqrt N}|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2+\\rho A_{ij}$ without updating kept weights for pruning error, and then rescales and symmetrically quantizes both the sparse weights and activations.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:12"
+ },
+ "C75/75.1": {
+  "sha": "23734bceca32",
+  "title": "Pruning Haar Wavelet Subbands by Magnitude",
+  "text": "Instead of pruning individual weight entries directly, this approach assumes the sparsity budget applies to the orthonormal 2-D Haar wavelet coefficients of each weight matrix to preserve multi-scale spatial structure. Enforcing equal sparsity across all four frequency subbands decouples the layer reconstruction error and prevents high-energy low-frequency components from crowding out localized high-frequency details. In practice, HWSP transforms each layer without calibration data, scores every wavelet coefficient by its magnitude $|c_{u,pq}|$ to prune each subband uniformly to the target sparsity without updating kept coefficients, and applies the inverse transform to reconstruct the weights.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:11"
+ },
+ "C4/D4": {
+  "sha": "e5f9f0faa539",
+  "title": "Spectral ADMM and Refinement in ALPS",
+  "text": "Trusting the lightly damped empirical input covariance from already-pruned earlier blocks, ALPS diagonalizes the normalized covariance once per layer so the ADMM loop can cheaply invert it as the penalty adapts. Assuming a few masked conjugate gradient steps accurately approximate the exact least-squares solution on a fixed support, the solver polishes the surviving weights without a costly submatrix inversion. In practice, ALPS allocates uniform sparsity to each layer, scores weights by their rescaled ADMM magnitude $|(B_k)_{ij}|$ to fix the mask, and updates the kept weights with conjugate gradients before unscaling them.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:11"
+ },
+ "C78/78.1": {
+  "sha": "3288c36cce4f",
+  "title": "Frobenius-Ball Robust Covariance Regularization",
+  "text": "Instead of trusting the empirical input covariance directly, RobOP assumes that finite-sample calibration noise lies within a Frobenius-norm ball around each layer's covariance. Guarding against the worst-case error in this ball simplifies to adding a trace-scaled isotropic ridge $\\tilde\\Sigma_k(\\gamma):=\\Sigma_k+\\frac{\\gamma\\operatorname{tr}(\\Sigma_k)}{\\sqrt{M}}I$, whose strength is tuned on held-out calibration sequences. In practice, RobOP allocates uniform sparsity across layers, scores weights by their magnitude in the channel-rescaled ADMM iterate, and updates the kept weights via adaptive ADMM and masked conjugate gradients under the tuned covariance.",
+  "model": "gemini-4-argon",
+  "when": "2026-11-30 15:11"
+ }
+}

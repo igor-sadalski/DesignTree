@@ -1,0 +1,20 @@
+{
+ "chain": "C47",
+ "run": "LLM-Barber__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.49999999969116765,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.126681804656982,
+ "ppl_c4": 9.148092269897461,
+ "code_sha": "808af7829a90bba2c701534085b7b2337c22b5cadb90ba0bce6c74cd752b8773",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/LLM-Barber/code.py",
+ "finished": "2026-11-24 14:15:43",
+ "prune_s": 628.0161270980025,
+ "peak_gpu_gb": 17.470875136,
+ "se_wikitext2": 0.13533584737408827,
+ "se_c4": 0.21097036165859012,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/LLM-Barber__llama-7b__unstructured__sp50__seed0/result.json"
+}

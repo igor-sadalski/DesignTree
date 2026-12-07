@@ -1,0 +1,362 @@
+{
+ "dense": 5.6771,
+ "n_designs": 40,
+ "n_plain": 37,
+ "noise_ceiling": 0.9954971857410881,
+ "families": {
+  "C25/S25": {
+   "rung": "S_cal",
+   "spearman": 0.6690431519699812,
+   "ci95": [
+    0.3722943722943723,
+    0.8619652092148566
+   ],
+   "n": 40,
+   "verdict": "fair"
+  },
+  "C30/S30": {
+   "rung": "S_cal",
+   "spearman": 0.6690431519699812,
+   "ci95": [
+    0.3722943722943723,
+    0.8619652092148566
+   ],
+   "n": 40,
+   "verdict": "fair"
+  },
+  "C40/S40": {
+   "rung": "S40",
+   "spearman": 0.6701688555347092,
+   "ci95": [
+    0.3828947368421053,
+    0.8587947729623014
+   ],
+   "n": 40,
+   "verdict": "fair"
+  },
+  "C33/S33": {
+   "rung": "S33",
+   "spearman": 0.651031894934334,
+   "ci95": [
+    0.38017306245297217,
+    0.8412340105342363
+   ],
+   "n": 40,
+   "verdict": "fair"
+  },
+  "C20/S20": {
+   "rung": "S20",
+   "spearman": 0.4821763602251407,
+   "ci95": [
+    0.19171764705882352,
+    0.7150643736490931
+   ],
+   "n": 40,
+   "verdict": "poor"
+  },
+  "C27/S27": {
+   "rung": "S27",
+   "spearman": 0.5180112570356473,
+   "ci95": [
+    0.1885477491052929,
+    0.76505967484259
+   ],
+   "n": 40,
+   "verdict": "poor"
+  },
+  "C11/S11": {
+   "rung": "S11",
+   "spearman": 0.46848030018761727,
+   "ci95": [
+    0.13014858002633065,
+    0.7188498402555911
+   ],
+   "n": 40,
+   "verdict": "poor"
+  },
+  "C1/S1": {
+   "rung": "S1_seq",
+   "spearman": 0.4337711069418386,
+   "ci95": [
+    0.11562705804873459,
+    0.6711144521706446
+   ],
+   "n": 40,
+   "verdict": "poor"
+  },
+  "C61/S61": {
+   "rung": "S61",
+   "spearman": 0.22120075046904314,
+   "ci95": [
+    -0.15422230581154786,
+    0.5336027822163737
+   ],
+   "n": 40,
+   "verdict": "poor"
+  },
+  "C55/S55": {
+   "rung": "S55",
+   "spearman": 0.35703564727954973,
+   "ci95": [
+    0.012496476557361646,
+    0.6213976266716896
+   ],
+   "n": 40,
+   "verdict": "poor"
+  }
+ },
+ "rungs": {
+  "S_cal": {
+   "label": "$S_{\\mathrm{cal}}$ calibration loss",
+   "family": "S25/S30 loss term",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.6690431519699812,
+   "ci95": [
+    0.3722943722943723,
+    0.8619652092148566
+   ],
+   "spearman_plain": 0.5825035561877667,
+   "ci95_plain": [
+    0.27121464226289516,
+    0.8028035162746495
+   ],
+   "verdict_all": "fair",
+   "heldout_mae_logppl": 0.034360866021439986,
+   "heldout_mae_median_baseline": 0.043026397801345484,
+   "verdict": "fair"
+  },
+  "S40": {
+   "label": "S40 logit-distilled loss",
+   "family": "S40",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.6701688555347092,
+   "ci95": [
+    0.3828947368421053,
+    0.8587947729623014
+   ],
+   "spearman_plain": 0.5839260312944523,
+   "ci95_plain": [
+    0.2544266191325015,
+    0.8086522462562395
+   ],
+   "verdict_all": "fair",
+   "heldout_mae_logppl": 0.034222704086434325,
+   "heldout_mae_median_baseline": 0.043475680868012165,
+   "verdict": "fair"
+  },
+  "S33": {
+   "label": "S33 hidden-state cosine",
+   "family": "S33",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.651031894934334,
+   "ci95": [
+    0.38017306245297217,
+    0.8412340105342363
+   ],
+   "spearman_plain": 0.5640113798008535,
+   "ci95_plain": [
+    0.24586653978827167,
+    0.7907004400047568
+   ],
+   "verdict_all": "fair",
+   "heldout_mae_logppl": 0.039044512290386815,
+   "heldout_mae_median_baseline": 0.04767614988237776,
+   "verdict": "fair"
+  },
+  "S_cal_ho": {
+   "label": "$S_{\\mathrm{cal}}$ on held-out windows",
+   "n": 0
+  },
+  "S40_ho": {
+   "label": "S40 on held-out windows",
+   "n": 0
+  },
+  "S33_ho": {
+   "label": "S33 on held-out windows",
+   "n": 0
+  },
+  "S20": {
+   "label": "S20 block reconstruction",
+   "family": "S20",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.4821763602251407,
+   "ci95": [
+    0.19171764705882352,
+    0.7150643736490931
+   ],
+   "spearman_plain": 0.3871503082029398,
+   "ci95_plain": [
+    0.04645360579779018,
+    0.6629400570884871
+   ],
+   "verdict_all": "poor",
+   "heldout_mae_logppl": 0.04639996391777815,
+   "heldout_mae_median_baseline": 0.04837058760324957,
+   "verdict": "poor"
+  },
+  "S27": {
+   "label": "S27 K-FAC quadratic",
+   "family": "S27",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.5180112570356473,
+   "ci95": [
+    0.1885477491052929,
+    0.76505967484259
+   ],
+   "spearman_plain": 0.40208629682313896,
+   "ci95_plain": [
+    0.03676383105294467,
+    0.6992749316533936
+   ],
+   "verdict_all": "fair",
+   "heldout_mae_logppl": 0.0514198298764261,
+   "heldout_mae_median_baseline": 0.04158260508457744,
+   "verdict": "poor"
+  },
+  "S11": {
+   "label": "S11 gradient-augmented",
+   "family": "S11",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.46848030018761727,
+   "ci95": [
+    0.13014858002633065,
+    0.7188498402555911
+   ],
+   "spearman_plain": 0.344950213371266,
+   "ci95_plain": [
+    -0.002021162763048389,
+    0.6505894962486602
+   ],
+   "verdict_all": "poor",
+   "heldout_mae_logppl": 0.05254628672063962,
+   "heldout_mae_median_baseline": 0.04586454034265905,
+   "verdict": "poor"
+  },
+  "S1_dense": {
+   "label": "S1 dense-stream inputs",
+   "family": "S1",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.42401500938086306,
+   "ci95": [
+    0.11706629055007052,
+    0.6512328251458687
+   ],
+   "spearman_plain": 0.29990516832622094,
+   "ci95_plain": [
+    -0.023653869012242958,
+    0.580273321449792
+   ],
+   "verdict_all": "poor",
+   "heldout_mae_logppl": 0.06253545369550538,
+   "heldout_mae_median_baseline": 0.04489287909379847,
+   "verdict": "poor"
+  },
+  "S1_seq": {
+   "label": "S1 pruned-stream inputs",
+   "family": "S1",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.4337711069418386,
+   "ci95": [
+    0.11562705804873459,
+    0.6711144521706446
+   ],
+   "spearman_plain": 0.3316737790422001,
+   "ci95_plain": [
+    0.0064285714285714285,
+    0.5956738768718802
+   ],
+   "verdict_all": "poor",
+   "heldout_mae_logppl": 0.05646414390357954,
+   "heldout_mae_median_baseline": 0.04701910892754954,
+   "verdict": "poor"
+  },
+  "S_diag": {
+   "label": "$S_{\\mathrm{diag}}$ diagonal (Wanda)",
+   "family": "--",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.35703564727954973,
+   "ci95": [
+    0.058414072053428655,
+    0.6311429109395594
+   ],
+   "spearman_plain": 0.2655286865813182,
+   "ci95_plain": [
+    -0.043664485425342056,
+    0.554577883472057
+   ],
+   "verdict_all": "poor",
+   "heldout_mae_logppl": 0.065515001317034,
+   "heldout_mae_median_baseline": 0.03643632202286965,
+   "verdict": "poor"
+  },
+  "S_mag": {
+   "label": "$S_{\\mathrm{mag}}$ magnitude",
+   "family": "--",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.003939962476547843,
+   "ci95": [
+    -0.3803744472669113,
+    0.4099039728864621
+   ],
+   "spearman_plain": -0.06519677572309152,
+   "ci95_plain": [
+    -0.4426971646414105,
+    0.355360114095555
+   ],
+   "verdict_all": "poor",
+   "heldout_mae_logppl": 0.06414756853897272,
+   "heldout_mae_median_baseline": 0.04383442322414786,
+   "verdict": "poor"
+  },
+  "S61": {
+   "label": "S61 dual-channel relative",
+   "family": "S61",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.22120075046904314,
+   "ci95": [
+    -0.15422230581154786,
+    0.5336027822163737
+   ],
+   "spearman_plain": 0.057610241820768134,
+   "ci95_plain": [
+    -0.3100581878636742,
+    0.43478260869565216
+   ],
+   "verdict_all": "poor",
+   "heldout_mae_logppl": 0.06783083502505613,
+   "heldout_mae_median_baseline": 0.04497620487196349,
+   "verdict": "poor"
+  },
+  "S55": {
+   "label": "S55 coupled QK",
+   "family": "S55",
+   "n": 40,
+   "n_plain": 37,
+   "spearman": 0.35703564727954973,
+   "ci95": [
+    0.012496476557361646,
+    0.6213976266716896
+   ],
+   "spearman_plain": 0.2712185870080607,
+   "ci95_plain": [
+    -0.08279800142755175,
+    0.5857974112338202
+   ],
+   "verdict_all": "poor",
+   "heldout_mae_logppl": 0.06347806881925112,
+   "heldout_mae_median_baseline": 0.04408179301207558,
+   "verdict": "poor"
+  }
+ }
+}

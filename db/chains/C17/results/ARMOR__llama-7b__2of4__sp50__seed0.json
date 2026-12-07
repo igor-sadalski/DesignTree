@@ -1,0 +1,20 @@
+{
+ "chain": "C17",
+ "run": "ARMOR__llama-7b__2of4__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 1.6355761592252268e-06,
+ "pattern": "2:4",
+ "ppl_wikitext2": 8.022884368896484,
+ "ppl_c4": 10.354314804077148,
+ "code_sha": "681673ba90fa0f93da6212cf5e9ef0f8fbfe4ae23e8e3549191b98264e2ef8cd",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/ARMOR/code.py",
+ "finished": "2026-11-25 00:06:39",
+ "prune_s": 28157.183254791,
+ "peak_gpu_gb": 16.707292672,
+ "se_wikitext2": 0.1635801361488051,
+ "se_c4": 0.2407280814830882,
+ "kind": "factorized",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/ARMOR__llama-7b__2of4__sp50__seed0/result.json"
+}

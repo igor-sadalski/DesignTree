@@ -1,0 +1,20 @@
+{
+ "chain": "C45",
+ "run": "NeuronAl__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5001038261954649,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.197689533233643,
+ "ppl_c4": 9.287907600402832,
+ "code_sha": "366289cbe750c4b077cef0a316e182b23008b2e7d69d41b5b6816aa0bb48586f",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/NeuronAl/code.py",
+ "finished": "2026-11-24 14:08:15",
+ "prune_s": 177.833134970002,
+ "peak_gpu_gb": 15.942380032,
+ "se_wikitext2": 0.13582540790528888,
+ "se_c4": 0.20832938986925278,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/NeuronAl__llama-7b__unstructured__sp50__seed0/result.json"
+}

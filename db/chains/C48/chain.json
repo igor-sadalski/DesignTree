@@ -1,0 +1,79 @@
+{
+ "title": "MRP: iterative maximum-redundancy block sparsity allocation with Wanda",
+ "short": "MRP",
+ "parent": "C6",
+ "branch_from": "C6/6.2",
+ "change": {
+  "assumption": "Q1085",
+  "action": "replaced",
+  "summary": "Block pruning sensitivity is re-evaluated iteratively on the surviving weights and current activations of the partially pruned model rather than mapped in one shot from the dense model."
+ },
+ "paper": {
+  "title": "Maximum Redundancy Pruning: A Principle-Driven Layerwise Sparsity Allocation for LLMs",
+  "authors": "Gao et al.",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2503.18377"
+ },
+ "pseudocode": "for $b = 1,\\dots,L$ on dense model $\\theta$:  # C6/6.1, 48.1\n  $\\tau_b = \\frac{M}{n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\sum_{i,j}|w_{ij}|\\,\\|X_{j,:}\\|_2$  # 48.1, Q1085\nfor $b = 1,\\dots,L$ in forward order with $r_0 = \\max(s - \\Delta r, 0)$:  # 48.2, I48, R1\n  for $k\\in\\mathcal B_b$, row $i = 1,\\dots,\\dout$: zero the $\\lfloor r_0\\din\\rfloor$ lowest $|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$  # C6/6.2, 48.2, D48\n  $s_b = 1 - \\frac{1}{n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\lVert\\hat W_k\\rVert_0$  # 48.1, 48.2\nfor $t = 1, 2, \\dots$ while $\\bar s := \\frac1L\\sum_{b=1}^L s_b \\lt s$:  # 48.2, D48, I48\n  run current $\\hat\\theta$ on $\\mathcal C$ to collect $\\|\\tilde X_{j,:}\\|_2$ for all layers $k$  # 48.1, I48\n  for $b = 1,\\dots,L$: $o_b = \\frac{1}{(1-s_b)n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\sum_{i,j}\\mathbf 1(|\\hat w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2 \\gt \\tau_b)$  # 48.1, Q1085\n  $b^* = \\operatorname*{arg\\,min}_{b:\\,s_b\\lt s_{\\max}} o_b$  # 48.2, D48, Q1086\n  $\\delta_t = \\min(\\max(s_0\\alpha^t, s_{\\min}), L(s - \\bar s))$; $s'_{b^*} = \\min(s_{b^*} + \\delta_t, 1)$  # 48.2, D48, Q1086\n  for $k\\in\\mathcal B_{b^*}$, row $i = 1,\\dots,\\dout$: zero the $\\lfloor s'_{b^*}\\din\\rfloor$ lowest $|\\hat w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$  # 48.2, D48, Q1087\n  $s_{b^*} = 1 - \\frac{1}{n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_{b^*}}\\lVert\\hat W_k\\rVert_0$  # 48.2, D48, I48",
+ "core_code": [
+  "prune_model",
+  "_prune_row",
+  "_metric"
+ ],
+ "paper_vs_code": "The released Wanda function exits after iteration 0, so the iterative loop follows the repository's Magnitude/SparseGPT functions; there, block outlier thresholds are frozen on the dense model and outlier counts are normalised by surviving weights $(1-s_b)n_{\\text{blk}}$ rather than total weights $n_{\\text{blk}}$ (Eq. 1), the first step is $s_0\\alpha$ instead of $s_0$, blocks are capped at $s_{\\max}=0.75$, and the final step is clipped to hit target sparsity $s$.",
+ "nodes": [
+  {
+   "id": "48.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Surviving-weight block outlier ratio",
+   "text": "On $\\theta$, fix block $b$'s threshold $\\tau_b:=\\frac{M}{n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\sum_{i,j}|w_{ij}|\\,\\|X_{j,:}\\|_2$ ($M\\gt 1$). On a partially pruned $\\hat\\theta$ with block sparsity $s_b:=1-\\frac{1}{n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\lVert\\hat W_k\\rVert_0$, current inputs $\\tilde X_k$ and $\\hat a^{(k)}_{ij}:=|\\hat w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$, define its outlier ratio $o_b:=\\frac{1}{(1-s_b)n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\sum_{i,j}\\mathbf 1(\\hat a^{(k)}_{ij}\\gt\\tau_b)$.",
+   "assumptions": [
+    {
+     "id": "Q1085",
+     "text": "The fraction of surviving weights in block $b$ whose score $|\\hat w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$, on current weights $\\hat w_{ij}$ and inputs $\\tilde X_k$, exceeds $M\\gt 1$ times the dense block mean score heuristically measures pruning sensitivity."
+    }
+   ]
+  },
+  {
+   "id": "48.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Iterative maximum-redundancy sparsity allocation",
+   "text": "Pre-prune every block $b=1,\\dots,L$ to row sparsity $r_0\\in[0,s)$ to initialise $s_b$. For $t=1,2,\\dots$ while $\\bar s:=\\frac1L\\sum_{b=1}^L s_b\\lt s$, pick $b^*=\\arg\\min_{b:s_b\\lt s_{\\max}}o_b$ ($s_{\\max}\\in(s,1)$), set $\\delta_t:=\\min(\\max(s_0\\alpha^t,s_{\\min}),L(s-\\bar s))$ ($s_0\\ge s_{\\min}\\gt 0,\\alpha\\in(0,1)$) and $s'_{b^*}:=\\min(s_{b^*}+\\delta_t,1)$, and zero the $\\lfloor s'_{b^*}\\din\\rfloor$ lowest $\\hat a^{(k)}_{ij}$ per row in $\\mathcal B_{b^*}$ to update $s_{b^*}$.",
+   "assumptions": [
+    {
+     "id": "Q1086",
+     "text": "Pre-pruning all blocks to $r_0\\in[0,s)$ and iteratively adding a decaying sparsity step $\\max(s_0\\alpha^t,s_{\\min})$ ($s_0\\ge s_{\\min}\\gt 0,\\alpha\\in(0,1)$) to the block of least outlier ratio below $s_{\\max}$ heuristically equalises block redundancy."
+    },
+    {
+     "id": "Q1087",
+     "text": "When raising a block's sparsity, keeping prior zeros and ranking each row's surviving weights $\\hat w_{ij}$ by $|\\hat w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$ on current sparse-model inputs $\\tilde X_k$ approximates the row-wise reconstruction objective."
+    }
+   ]
+  },
+  {
+   "id": "D48",
+   "kind": "design",
+   "title": "MRP",
+   "text": "Fix $\\tau_b$ on $\\theta$ and pre-prune each row $i$ of $k\\in\\mathcal B_b$ to $r_0$ by zeroing the $\\lfloor r_0\\din\\rfloor$ lowest $|w_{ij}|\\,\\|X_{j,:}\\|_2$ to set $s_b$. While $\\bar s\\lt s$ ($t\\ge 1$), compute $o_b$, pick $b^*=\\arg\\min_{b:s_b\\lt s_{\\max}}o_b$, set $s'_{b^*}=\\min(s_{b^*}+\\delta_t,1)$, and in each row $i$ of $k\\in\\mathcal B_{b^*}$ zero the $\\lfloor s'_{b^*}\\din\\rfloor$ lowest $s_{ij}=|\\hat w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$ and keep $\\hat w_{ij}=w_{ij}$, solving the row surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I48",
+   "kind": "implementation",
+   "title": "MRP",
+   "text": "A dense pass on $\\mathcal C$ fixes $\\tau_b$ from $\\|X_{j,:}\\|_2$; blocks $b=1,\\dots,L$ are then pre-pruned in order to $r_0=s-\\Delta r$ on inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$ (block $b$ dense). At each step $t\\ge 1$, one pass of $\\mathcal C$ through $\\hat\\theta$ collects $\\|\\tilde X_{j,:}\\|_2$ for all blocks to compute $o_b$ and reuses $\\tilde X_k$ of $b^*$ to prune $\\mathcal B_{b^*}$, stopping when $s-\\bar s\\le\\epsilon_{\\text{tol}}$, no $s_b\\lt s_{\\max}$, or $s_{b^*}$ stalls.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); squared channel norms accumulated in fp32 as the mean over windows of token-summed squares; dense outlier thresholds tau_b accumulated in fp64 with M = 5.0 and o_b scaled by 100; initial uniform sparsity r_0 = max(s - 0.20, 0) = 0.30 (Delta_r = 0.20), block cap s_max = 0.75, step schedule s_0 = 0.20, s_min = 0.05, alpha = 0.95 (first step uses s_0 * alpha^1 = 0.19), stopping tolerance eps_tol = 2e-4 with +1e-6 step guard; row threshold at the int(din * ratio) lowest fp32 scores via stable sort.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C48",
+ "method": "MRP",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:24 from papers/MRP"
+}

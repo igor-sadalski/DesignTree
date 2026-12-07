@@ -1,0 +1,125 @@
+{
+ "title": "LoSA, progressive CKA-allocated Wanda pruning with support-masked low-rank adaptation",
+ "short": "LoSA",
+ "parent": null,
+ "branch_from": "goal",
+ "change": null,
+ "paper": {
+  "title": "Dynamic Low-Rank Sparse Adaptation for Large Language Models",
+  "authors": "Huang, Zhang, Zheng, Liu, Lin, Yao & Ji",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2502.14816"
+ },
+ "pseudocode": "record dense block outputs D_b and column norms ||D_{b,:,c}||_2 on C; init A_k, B_k = 0, r_b = R  # 28.4, I28\nfor round t = 1, ..., T_rnd:\n  for each layer k in B_b: W_k <- W_k + (alpha / R) (B_{k,:,1:r_b} A_{k,1:r_b,:}) * 1(W_k != 0)  # 28.4, Q485\n  s_bar_t <- s - s (1 - t / T_rnd)^3; r_bar_t <- r_bar_1 + t - 1  # 28.4, Q486\n  from N_c windows, center Gram matrices G_tilde_b = H F_b F_b^T H and compute CKA_{bl}  # 28.5, Q487\n  tau_b <- sum_{l != b} CKA_{bl}; p_b <- exp(-beta * tau_b / sum_l tau_l)  # 28.5, Q487\n  s_b^(t) <- argmin_{s_b in [max(0, s_bar_t - delta_t), s_bar_t + delta_t]} sum_b p_b s_b s.t. mean(s_b) = s_bar_t  # 28.5, Q15, Q487\n  for block b = 1, ..., L sequentially on C:\n    for k in B_b, row i: zero floor(s_b^(t) d_in) lowest |w_{ij}| ||X_tilde_{j,:}||_2; M_k <- 1(W_k != 0)  # 28.3, D28, I28, Q6, Q16, R1\n    run pruned block b to get O_b^(t); E_b <- (1 / d) sum_c ||D_{b,:,c} - O_{b,:,c}^(t)||_2^2 / ||D_{b,:,c}||_2^2  # 28.6, I28, Q488\n  for each layer k in B_b: W_k <- W_k - (alpha / R) (B_{k,:,1:r_b} A_{k,1:r_b,:}) * M_k  # 28.6, D28\n  r_b^(t) <- clip(round(E_b / sum_l E_l * L * r_bar_t), r_min, r_max) (+-1 to L * r_bar_t); r_b <- min(r_b^(t), R)  # 28.6, I28, Q488\n  fine-tune {(A_k, B_k)} by AdamW on L_C(W + Delta W(r_b)) over shuffled chunks of C  # 28.6, D28, I28, O362, Q488\nfor each layer k in B_b: W_hat_k <- W_k + (alpha / R) (B_{k,:,1:r_b} A_{k,1:r_b,:}) * M_k  # D28, Q485",
+ "core_code": [
+  "prune_model",
+  "delta",
+  "layer_rates",
+  "allocate_ranks"
+ ],
+ "paper_vs_code": "In the code, the N_c x N_c block-input Gram matrices are double-centered and off-diagonal CKA sums are normalised before exponentiation, and the sparsity LP imposes box bounds [s_bar_t - delta_t, s_bar_t + delta_t]. Also, LoRA factors have fixed width R = 8 so allocated ranks in [1, 16] are capped at 8 rather than dynamically resizing (A_k, B_k), and weights zeroed in early rounds remain zero even if a block's target sparsity later decreases.",
+ "nodes": [
+  {
+   "id": "28.1",
+   "kind": "step",
+   "step_kind": "loss-derived",
+   "title": "Local quadratic loss per layer",
+   "text": "Replace the test loss by the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ and expand it to second order around $\\theta$: $\\mathcal L_{\\mathcal C}(\\hat\\theta)-\\mathcal L_{\\mathcal C}(\\theta)\\approx\\frac12\\sum_{k=1}^K\\delta_k^\\top\\mathbf H_k\\delta_k$, where $\\delta_k:=\\vecop(\\Delta W_k)$ and $\\mathbf H_k:=\\nabla^2_{W_k}\\mathcal L_{\\mathcal C}(\\theta)$.",
+   "assumptions": [
+    {
+     "id": "O362"
+    },
+    {
+     "id": "P1"
+    },
+    {
+     "id": "P2"
+    },
+    {
+     "id": "P3"
+    },
+    {
+     "id": "P4"
+    }
+   ]
+  },
+  {
+   "id": "S28",
+   "same_as": "C1/S1"
+  },
+  {
+   "id": "28.2",
+   "same_as": "C6/6.1"
+  },
+  {
+   "id": "28.3",
+   "same_as": "C6/6.2"
+  },
+  {
+   "id": "28.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Support-masked low-rank and progressive schedule",
+   "text": "Give each layer $k\\in\\mathcal B_b$ factors $B_k\\in\\mathbb R^{\\dout\\times R},A_k\\in\\mathbb R^{R\\times\\din}$, scale $\\alpha/R$, rank $r_b\\le R$ and mask $M_k:=\\mathbf 1(W_k\\ne 0)$, so $\\Delta W_k(r_b):=\\frac{\\alpha}{R}(B_{k,:,1:r_b}A_{k,1:r_b,:})\\odot M_k$ preserves $\\operatorname{Supp}(W_k)$. In rounds $t=1,\\dots,T_{\\text{rnd}}$, merge $W_k\\gets W_k+\\Delta W_k(r_b)$ and set mean sparsity $\\bar s_t:=s-s(1-t/T_{\\text{rnd}})^3$ and mean rank $\\bar r_t:=\\bar r_1+t-1$.",
+   "assumptions": [
+    {
+     "id": "Q485",
+     "text": "Parameterising surviving-weight updates in layer $k$ as $\\frac{\\alpha}{R}(B_{k,:,1:r_b}A_{k,1:r_b,:})\\odot\\mathbf 1(W_k\\ne 0)$ ($B_k\\in\\mathbb R^{\\dout\\times R},A_k\\in\\mathbb R^{R\\times\\din}$) compensates for pruning while merging into $W_k$."
+    },
+    {
+     "id": "Q486",
+     "text": "Heuristically raising the mean block sparsity over $T_{\\text{rnd}}$ rounds via $\\bar s_t=s-s(1-t/T_{\\text{rnd}})^3$ while growing the mean block adapter rank from $\\bar r_1$ as $\\bar r_t=\\bar r_1+t-1$ adapts kept weights gradually as sparsity grows."
+    }
+   ]
+  },
+  {
+   "id": "28.5",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "CKA-based block sparsity linear program",
+   "text": "At round $t$, from block $b$'s flattened inputs $F_b$ on $N_c$ sequences and $H:=I-\\frac{1}{N_c}\\mathbf 1\\mathbf 1^\\top$, set $\\tilde G_b:=H F_b F_b^\\top H$, $\\tau_b:=\\sum_{l\\ne b}\\frac{\\operatorname{tr}(\\tilde G_b\\tilde G_l)}{\\|\\tilde G_b\\|_F\\|\\tilde G_l\\|_F}$ and $p_b:=\\exp(-\\beta\\tau_b/\\sum_l\\tau_l)$ ($\\beta\\gt 0$). Find $s_b^{(t)}\\in[\\max(0,\\bar s_t-\\delta_t),\\bar s_t+\\delta_t]$ ($\\delta_t\\gt 0$) minimising $\\sum_{b=1}^L p_b s_b^{(t)}$ s.t. $\\frac1L\\sum_{b=1}^L s_b^{(t)}=\\bar s_t$.",
+   "assumptions": [
+    {
+     "id": "Q487",
+     "text": "Minimising $\\sum_b\\exp(-\\beta\\tau_b/\\sum_l\\tau_l)s_b^{(t)}$ ($\\beta\\gt 0$) over $s_b^{(t)}\\in[\\bar s_t-\\delta_t,\\bar s_t+\\delta_t]$ of mean $\\bar s_t$, for off-diagonal block-input CKA sum $\\tau_b$, heuristically prunes redundant blocks more."
+    }
+   ]
+  },
+  {
+   "id": "28.6",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Error-based rank allocation and fine-tuning",
+   "text": "After row-pruning $k\\in\\mathcal B_b$ to $s_b^{(t)}$ by $|w_{ij}|\\,\\|X_{j,:}\\|_2$, score dense vs. pruned block outputs $D_b,O_b^{(t)}$ by $\\mathcal E_b:=\\frac1d\\sum_{c=1}^d\\|D_{b,:,c}-O_{b,:,c}^{(t)}\\|_2^2/\\|D_{b,:,c}\\|_2^2$. Unmerge $W_k\\gets W_k-\\Delta W_k(r_b)$ on $M_k$, set $r_b^{(t)}:=\\operatorname{clip}(\\operatorname{round}(\\frac{\\mathcal E_b L\\bar r_t}{\\sum_l\\mathcal E_l}),r_{\\min},r_{\\max})$ and $r_b\\gets\\min(r_b^{(t)},R)$, and fine-tune $(A_k,B_k)$ on $\\mathcal L_{\\mathcal C}(\\hat\\theta)$.",
+   "assumptions": [
+    {
+     "id": "Q488",
+     "text": "Heuristically setting each block's adapter rank proportional to its relative output error between dense and pruned blocks on $\\mathcal C$ and fine-tuning the masked adapters on $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ directs capacity to high-error blocks."
+    }
+   ]
+  },
+  {
+   "id": "D28",
+   "kind": "design",
+   "title": "LoSA",
+   "text": "For $t=1,\\dots,T_{\\text{rnd}}$, merge $W_k\\gets W_k+\\Delta W_k(r_b)$ and solve the CKA LP at $\\bar s_t$ for $s_b^{(t)}$. In each $k\\in\\mathcal B_b$ and row $i$, zero the $\\lfloor s_b^{(t)}\\din\\rfloor$ lowest $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ to set $M_k=\\mathbf 1(W_k\\ne 0)$. Unmerge $W_k\\gets W_k-\\Delta W_k(r_b)$, set $r_b=\\min(r_b^{(t)},R)$ from $\\mathcal E_b$, and fine-tune $(A_k,B_k)$ on $\\mathcal L_{\\mathcal C}(\\hat\\theta)$; finally merge $\\hat W_k=W_k+\\Delta W_k(r_b)$, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I28",
+   "kind": "implementation",
+   "title": "LoSA",
+   "text": "A dense pass on $\\mathcal C$ stores $D_b$ and $\\|D_{b,:,c}\\|_2$ (floored at $\\epsilon_0$). Each round $t$, the LP lowers top-$p_b$ blocks from $\\bar s_t+\\delta_t$, and blocks $b=1,\\dots,L$ are pruned in order: $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$ replaces $X_k$, prior zeroes persist, and pruned block $b$ gives $O_b^{(t)}$. Ranks $r_b^{(t)}$ are $\\pm 1$-adjusted to sum to $L\\bar r_t$, and AdamW (dropout $p_d$, clip $c_{\\max}$) trains $(A_k,B_k)$ on chunks of $\\mathcal C$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); T_rnd = 5 rounds; LoRA width R = 8, alpha = 16 (scale 2), Kaiming-uniform A_k and zero B_k, dropout p_d = 0.1; CKA on N_c = 64 windows in fp32/fp64 with beta = 1.0, LP band delta_t = 0.01 (s_t <= 0.5), 0.02 (<= 0.6), 0.03 (> 0.6); Wanda row threshold at floor(din * s_b^(t)) via stable fp32 sort; eps_0 = 1e-12, initial mean rank r_bar_1 = 6, clip [1, 16]; 1024 chunks of 256 tokens, samples (1000, 1000, 1000, 1000, 6000), AdamW lr = 2e-4, wd = 1e-3, warmup 0.3, clip c_max = 0.3, batch 4 x 2 accum under bf16 autocast.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C28",
+ "method": "LoSA",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:09 from papers/LoSA"
+}

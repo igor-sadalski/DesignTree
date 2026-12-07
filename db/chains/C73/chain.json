@@ -1,0 +1,83 @@
+{
+ "title": "LSA, block-wise sparsity allocation from greedy linear reconstruction error",
+ "short": "LSA",
+ "parent": "C6",
+ "branch_from": "C6/6.1",
+ "change": {
+  "assumption": "Q1543",
+  "action": "added",
+  "summary": "Instead of dropping cross-channel input correlations before allocating block sparsities, each layer's redundancy is estimated by greedily minimising its full-Gram uncompensated linear reconstruction error at a fixed probe sparsity."
+ },
+ "paper": {
+  "title": "LSA: Layer-wise Sparsity Allocation for Large Language Model Pruning Based on Minimal Linear Reconstruction Error",
+  "authors": "Yang, Deng, Chen, Zhou & Cheng",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/"
+ },
+ "pseudocode": "for b = 1..L on dense model \\theta over calibration set C:  # C1/1.1, C6/6.1, I73\n  for each linear layer k in B_b with H_k = (2/N) X_k X_k^T:  # C1/S1, C6/6.1, I73\n    e = (W_k ** 2) * diag(H_k); E_k = 0  # 73.1\n    for each B-column group G_m = {mB+1 .. min((m+1)B, d_in)}:  # 73.1, Q1543\n      Z = 0; repeat floor(p * B) times:  # 73.1, Q1543\n        v_i = argmin_{j in G_m} e[i, j]; E_k += sum_i e[i, v_i]  # 73.1\n        e[i, G_m] += 2 * W_k[i, G_m] * W_k[i, v_i] * H_k[v_i, G_m]; e[i, v_i] = inf; Z[i, v_i] = W_k[i, v_i]  # 73.1\n      e[:, >max(G_m)] += 2 * W_k[:, >max(G_m)] * (Z @ H_k[G_m, >max(G_m)])  # 73.1, I73\n  E_b = mean_{k in B_b}(E_k)  # 73.2, Q1544\nI_b = 1 - E_b / sum_l E_l; d_b = 2 * beta * (I_b - min_l I_l) / (max_l I_l - min_l I_l); s_b = s + mean_l(d_l) - d_b  # 73.2, Q18\nfor b = 1..L sequentially on inputs \\tilde X_k from pruned blocks < b:  # 73.3, D73, I73, R1\n  for each linear layer k in B_b and row i = 1..d_out: zero the floor(s_b * d_in) lowest |w_{ij}| * ||\\tilde X_{j,:}||_2  # 73.3, D73, Q6, Q16",
+ "core_code": [
+  "min_reconstruction_error",
+  "layer_summary",
+  "allocate",
+  "score"
+ ],
+ "paper_vs_code": "Section 4.2 writes $d_b = 2\\beta I_b$, whereas the released code min-max normalises $I_b$ to $[0,2\\beta]$ via $d_b = 2\\beta(I_b - \\min_l I_l)/(\\max_l I_l - \\min_l I_l)$ before setting $s_b = s + \\frac1L\\sum_l d_l - d_b$. Appendix B's listing sets the per-group step count to $\\lfloor p\\din\\rfloor$, while Algorithm 1 and the released code use $\\lfloor pB\\rfloor$.",
+ "nodes": [
+  {
+   "id": "73.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Greedy group-wise probe reconstruction error",
+   "text": "Zeroing $\\mathcal P_i$ in row $i$ ($\\hat w_{ij}=w_{ij}$ for $j\\notin\\mathcal P_i$) gives error $\\sum_{j,q\\in\\mathcal P_i}w_{ij}w_{iq}(\\Sigma_k)_{jq}$. From $\\mathcal P_i=\\emptyset,e_{ij}=w_{ij}^2(\\Sigma_k)_{jj},E_k=0$, in each $B$-column group $G_m$ repeat $\\lfloor pB\\rfloor$ times ($p\\in(0,1)$): pick $v_i=\\arg\\min_{j\\in G_m\\setminus\\mathcal P_i}e_{ij}$ (marginal error), add $v_i$ to $\\mathcal P_i$, $\\sum_i e_{i,v_i}$ to $E_k$, and $2w_{iq}w_{i,v_i}(\\Sigma_k)_{v_i,q}$ to $e_{iq}$.",
+   "assumptions": [
+    {
+     "id": "Q1543",
+     "text": "Greedily zeroing $\\lfloor pB\\rfloor$ weights per row in each contiguous $B$-column group in order of their marginal uncompensated quadratic error increase approximates a layer's minimal reconstruction error at probe sparsity $p\\in(0,1)$."
+    }
+   ]
+  },
+  {
+   "id": "73.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Reconstruction-error block sparsity allocation",
+   "text": "In each decoder block $b=1,\\dots,L$, average the probe reconstruction errors $E_k$ of its linear layers to define block $b$'s error $E_b:=\\frac{1}{|\\mathcal B_b|}\\sum_{k\\in\\mathcal B_b}E_k$ and relative importance $I_b:=1-E_b/\\sum_{l=1}^L E_l$. For half-width $\\beta\\gt 0$, rescale $I_b$ affinely to $[0,2\\beta]$ via $d_b:=2\\beta\\frac{I_b-\\min_l I_l}{\\max_l I_l-\\min_l I_l}$ and allocate block sparsity $s_b:=s+\\frac1L\\sum_{l=1}^L d_l-d_b$, which satisfies $\\frac1L\\sum_{b=1}^L s_b=s$.",
+   "assumptions": [
+    {
+     "id": "Q1544",
+     "text": "The mean probe reconstruction error $E_b:=\\frac{1}{|\\mathcal B_b|}\\sum_{k\\in\\mathcal B_b}E_k$ of decoder block $b$ is a heuristic measure of that block's redundancy, so $I_b:=1-E_b/\\sum_{l=1}^L E_l$ measures its relative sensitivity to pruning."
+    },
+    {
+     "id": "Q18"
+    }
+   ]
+  },
+  {
+   "id": "73.3",
+   "same_as": "C6/6.2"
+  },
+  {
+   "id": "D73",
+   "kind": "design",
+   "title": "LSA",
+   "text": "From the probe errors $E_k$, compute each block's mean $E_b=\\frac{1}{|\\mathcal B_b|}\\sum_{k\\in\\mathcal B_b}E_k$, importance $I_b=1-E_b/\\sum_l E_l$, $d_b$ and sparsity $s_b=s+\\frac1L\\sum_l d_l-d_b$. Prune each layer $k\\in\\mathcal B_b$ to sparsity $s_b$ in every row $i=1,\\dots,\\dout$: score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, zero the $\\lfloor s_b\\din\\rfloor$ lowest scores in row $i$, and keep $\\hat w_{ij}=w_{ij}$, minimising each row's diagonal reconstruction error.",
+   "assumptions": []
+  },
+  {
+   "id": "I73",
+   "kind": "implementation",
+   "title": "LSA",
+   "text": "A dense pre-pass on $\\mathcal C$ forms $H_k=\\frac2N X_k X_k^\\top$ in place of $\\Sigma_k$ across blocks $b=1,\\dots,L$ to compute $E_k$ (updating later groups after each $G_m$), $E_b$ and $s_b$ with $\\beta$ indexed by $s$. A second pass prunes blocks $b=1,\\dots,L$ in forward order: the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$ in $|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); dense pre-pass H_k = (2 / N) X_k X_k^T in fp32, probe sparsity p = 0.5 (P_ERR), column group size B = 128 (BLOCK, with c_s clamped to group width), |mean(E_k)| over the 7 linear layers per block, and block sparsities s_b in fp32 with beta = BETAS[int(s * 10)] = 0.04 at s = 0.5 (table [0.08, 0.06, 0.02, 0.04, 0.02, 0.04, 0.1, 0.15, 0.12] for 0..80%, unclipped); sequential Wanda pass accumulates squared channel norms in fp32 as the mean over windows of token-summed squares and zeroes the floor(din * s_b) lowest fp32 scores per row via stable sort.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C73",
+ "method": "LSA",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-26 14:00 from removed/LSA"
+}

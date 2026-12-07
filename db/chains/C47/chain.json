@@ -1,0 +1,83 @@
+{
+ "title": "LLM-Barber: block-aware row-mask rebuilding via submodule error gradients",
+ "short": "LLM-Barber",
+ "parent": "C2",
+ "branch_from": "C2/2.2",
+ "change": {
+  "assumption": "Q1055",
+  "action": "added",
+  "summary": "After initial row-wise diagonal pruning, each row's mask is rebuilt using the root-mean-square gradient of the Self-Attention or MLP submodule output reconstruction error with respect to the dense weights."
+ },
+ "paper": {
+  "title": "LLM-Barber: Block-Aware Rebuilder for Sparsity Mask in One-Shot for Large Language Models",
+  "authors": "Su, Guan, Liu, Jin, Wu, Chen, Chesi, Wong & Yu",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2408.10631"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I47, R1\n  propagate calibration windows C through pruned blocks 1..b-1 to get inputs X_k  # I47, R1\n  for each linear layer k in block b and row i = 1, ..., d_out:  # C1/1.2, C2/2.2, Q1, Q7\n    score s_{ij}^{(0)} = |w_{ij}| * ||X_{j,:}||_2 and zero the floor(s * d_in) lowest to set P_i, K_i  # C2/2.1, 47.1, Q6\nfor each decoder block b = 1, ..., L in forward order:  # D47, I47, R1\n  for each submodule m in (self_attn, mlp) of block b:  # 47.1, D47, Q1055\n    for each window c_n in C, run sparse m for Y_hat_m^{(n)} and dense m for E_m^{(n)} = MSE(F_m(U_m^{(n)}; W_m), Y_hat_m^{(n)})  # 47.1, I47, Q1055\n    accumulate G_{k,ij} = mean_n (d E_m^{(n)} / d w_{ij})^2 and score S_{ij} = |w_{ij}| * sqrt(G_{k,ij})  # 47.1, Q1056\n    for each layer k in m and row i = 1, ..., d_out:  # 47.2, D47\n      sort S_{i,P_i} descending as g_i and S_{i,K_i} ascending as p_i; set k_i = floor(alpha * #{g_{i,u} > p_{i,u}})  # 47.2, Q1057, Q1058\n      regrow j in P_i with S_{ij} > g_{i,k_i}, prune j in K_i with S_{ij} < p_{i,k_i}, and set kept w_hat_{ij} = w_{ij}  # 47.2, D47\n  propagate calibration windows C through rebuilt block b for block b+1  # I47, R1",
+ "core_code": [
+  "prune_model",
+  "_rebuild",
+  "mask_rebuild"
+ ],
+ "paper_vs_code": "The paper defines the block error as a squared l2 norm and motivates S = |W| |dE/dW| by a first-order Taylor expansion at the sparse weights across a block; the code splits each block into self_attn and mlp sequentially, differentiates the per-window MSE of a dense submodule copy against the detached sparse submodule output with respect to the dense weights, and uses the root mean of the squared gradients across windows.",
+ "nodes": [
+  {
+   "id": "47.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Submodule-error weight-gradient score",
+   "text": "Zeroing the $\\lfloor s\\din\\rfloor$ lowest $s_{ij}^{(0)}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$ in row $i$ gives $\\mathcal P_i,\\mathcal K_i$ and $\\hat W_k^{(0)}$. For submodule $m\\in\\{\\text{attn},\\text{mlp}\\}$ (map $F_m$, weights $\\mathcal W_m$, $d\\times M_n$ input $U_m^{(n)}$ on $c_n\\in\\mathcal C$), set $E_m^{(n)}:=\\frac{1}{dM_n}\\|F_m(U_m^{(n)};\\mathcal W_m)-F_m(U_m^{(n)};\\hat{\\mathcal W}_m^{(0)})\\|_F^2$, $G_{k,ij}:=\\frac1N\\sum_{n=1}^N(\\partial E_m^{(n)}/\\partial w_{ij})^2$ and $S_{ij}:=|w_{ij}|\\sqrt{G_{k,ij}}$.",
+   "assumptions": [
+    {
+     "id": "Q1055",
+     "text": "Measuring the mean-squared output error between a dense Self-Attention or MLP submodule and its initially pruned counterpart on $\\mathcal C$ captures intra-submodule inter-layer interactions missed by independent layer reconstruction."
+    },
+    {
+     "id": "Q1056",
+     "text": "Multiplying $|w_{ij}|$ by the root-mean-square gradient $\\sqrt{\\frac1N\\sum_{n=1}^N(\\partial E_m^{(n)}/\\partial w_{ij})^2}$ of submodule reconstruction error $E_m^{(n)}$ on $c_n\\in\\mathcal C$ at the dense weights is a first-order heuristic for weight saliency."
+    }
+   ]
+  },
+  {
+   "id": "47.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Row-wise paired score mask rebuilding",
+   "text": "In row $i$ of $k\\in m$, sort $\\{S_{ij}:j\\in\\mathcal P_i\\}$ ($n_g:=\\lfloor s\\din\\rfloor$) descending as $g_{i,0}\\ge\\dots\\ge g_{i,n_g-1}$ and $\\{S_{ij}:j\\in\\mathcal K_i\\}$ ($n_p:=\\din-n_g$) ascending as $p_{i,0}\\le\\dots\\le p_{i,n_p-1}$. With $r_i:=\\sum_{u=0}^{\\min(n_g,n_p)-1}\\mathbf 1(g_{i,u}-p_{i,u}\\gt 0)$ and $k_i:=\\lfloor\\alpha r_i\\rfloor$ ($\\alpha\\in(0,1)$), regrow $j\\in\\mathcal P_i$ with $S_{ij}\\gt g_{i,k_i}$ and prune $j\\in\\mathcal K_i$ with $S_{ij}\\lt p_{i,k_i}$, keeping $\\hat w_{ij}=w_{ij}$.",
+   "assumptions": [
+    {
+     "id": "Q1057",
+     "text": "Pairing each row's initially pruned weights in descending score order with its kept weights in ascending score order and retaining pairs where the pruned score exceeds the kept score heuristically identifies beneficial row-sparsity-preserving swaps."
+    },
+    {
+     "id": "Q1058",
+     "text": "Heuristically swapping only a fixed fraction $\\alpha\\in(0,1)$ of the positive-gain pruned-kept weight pairs in each row corrects the largest outlier mask errors without invalidating the single-pass first-order gradient scores."
+    }
+   ]
+  },
+  {
+   "id": "D47",
+   "kind": "design",
+   "title": "LLM-Barber",
+   "text": "Prune layer $k=1,\\dots,K$ to sparsity $s$ in row $i=1,\\dots,\\dout$ by zeroing the $\\lfloor s\\din\\rfloor$ lowest $s_{ij}^{(0)}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ for $\\mathcal P_i,\\mathcal K_i$. For block $b=1,\\dots,L$ and $m\\in\\{\\text{attn},\\text{mlp}\\}$, score $k\\in m$ by $S_{ij}=|w_{ij}|\\sqrt{G_{k,ij}}$; in row $i$ ($k_i=\\lfloor\\alpha r_i\\rfloor$), regrow $j\\in\\mathcal P_i$ with $S_{ij}\\gt g_{i,k_i}$, prune $j\\in\\mathcal K_i$ with $S_{ij}\\lt p_{i,k_i}$, and keep $\\hat w_{ij}=w_{ij}$, solving the row surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I47",
+   "kind": "implementation",
+   "title": "LLM-Barber",
+   "text": "Pass 1 prunes blocks $b=1,\\dots,L$ in order on inputs $\\tilde X_k$ from $\\mathcal C$ through Wanda-pruned blocks $1,\\dots,b-1$ (block $b$ dense), replacing $X_k$ in $\\|\\tilde X_{j,:}\\|_2$. Pass 2 rebuilds blocks $b=1,\\dots,L$ in order on inputs from rebuilt blocks $1,\\dots,b-1$, rebuilding $\\text{attn}$ then $\\text{mlp}$ (using rebuilt $\\text{attn}$): an fp32 dense copy of $m$ runs on each window's sparse-stream input to average $(\\nabla_{W_k}E_m^{(n)})^{\\odot 2}$ into $G_k$, clamping $k_i$ to $\\min(n_g,n_p)-1$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); initial Wanda pass accumulates squared channel norms in fp32 as the mean over windows of token-summed squares and zeroes the floor(din * s) lowest fp32 scores per row via stable sort; rebuild pass runs per-submodule fp32 deepcopy (with fp32 rotary cos/sin embeddings) against detached fp32 sparse submodule outputs under F.mse_loss, accumulating running window-mean squared gradients G_k in fp32; prune_granularity = \"output1\" (per output row), prune_metric = \"WD\" (|W_dense| * sqrt(G_k) in fp32), rebuilding ratio alpha = 0.01 (THRESHOLD = 0.01), strict > and < threshold comparisons, final weights in fp16.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C47",
+ "method": "LLM-Barber",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:22 from papers/LLM-Barber"
+}

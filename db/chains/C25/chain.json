@@ -1,0 +1,132 @@
+{
+ "title": "ELSA: surrogate-free ADMM pruning on the language-modelling loss",
+ "short": "ELSA",
+ "parent": null,
+ "branch_from": "goal",
+ "change": null,
+ "paper": {
+  "title": "The Unseen Frontier: Pushing the Limits of LLM Sparsity with Surrogate-Free ADMM",
+  "authors": "Lee, Jang, Lee, Alistarh & Lee",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2510.01650"
+ },
+ "pseudocode": "cast all model parameters theta = (W_1..W_K, phi) to fp32; set M = 0, V = 0  # 25.1, I25\nfor each decoder linear layer k = 1..K: Z_k = P_1(W_k), U_k = 0  # 25.3, Q398\nfor step t = 1..T_s:  # 25.3, Q396\n    sample mini-batch B_t of B_win windows from shuffled C (one pass)  # 25.3, I25\n    G = grad_theta L_{B_t}(theta); G = min(1, c_max / (||G||_2 + eps_clip)) * G  # 25.1, 25.3, I25, Q397\n    for each linear layer k = 1..K: G_{W_k} = G_{W_k} + (lambda / N_proc) * (W_k - Z_k + U_k)  # S25, 25.3, I25, Q397\n    update M, V and all parameters theta = (W_1..W_K, phi) by one Adam step with lr eta_t = eta_0 * (T_s - t + 1) / T_s  # 25.3, D25, Q396\n    if (t - 1) mod K_u == 0:  # 25.4, D25, Q399\n        for each linear layer k = 1..K: Z_k = P_{V_k}(W_k + U_k); U_k = U_k + W_k - Z_k  # 25.2, 25.4, Q1, Q395, Q400\nfor each linear layer k = 1..K: W_k = P_{V_k}(W_k) (zeroing floor(s * n_k) lowest V_k * W_k^2); cast theta to fp16  # 25.4, D25, I25, Q401",
+ "core_code": [
+  "_project",
+  "step",
+  "finish",
+  "prune_model"
+ ],
+ "paper_vs_code": "In the paper (Eq. 6-8), the ADMM penalty is lambda * (W_k - Z_k + U_k), whereas the official FSDP code divides lambda by the process count (WORLD = 4) and adds this unclipped penalty after global gradient-norm clipping so it enters Adam's moments. The released repository also mis-indents the momentum projection branch (v * x^2, Eq. 10) inside the Adam4bit case (defaulting to identity in main.py), whereas this run uses the intended v * x^2 metric. The 32,768 C4 windows of the official sampler are used once, as in the paper.",
+ "nodes": [
+  {
+   "id": "25.1",
+   "kind": "step",
+   "step_kind": "loss-derived",
+   "title": "End-to-end calibration loss objective",
+   "text": "Replace the test loss by the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta):=\\frac1N\\sum_{n=1}^N\\mathcal L_{c_n}(\\hat\\theta)$ and optimise all non-pruned model parameters $\\hat\\phi$ (embeddings, normalisations, output head) jointly with the linear-layer weights $\\hat W=(\\hat W_1,\\dots,\\hat W_K)$ in $\\hat\\theta=(\\hat W,\\hat\\phi)$: $\\min_{\\hat\\theta=(\\hat W,\\hat\\phi)}\\mathcal L_{\\mathcal C}(\\hat\\theta)$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "O362",
+     "text": "Only the dense model $\\theta$ and the unlabelled calibration set $\\mathcal C$ may be used to construct $\\hat\\theta$, allowing iterative parameter updates on $\\mathcal C$."
+    },
+    {
+     "id": "P1"
+    },
+    {
+     "id": "P370",
+     "text": "Optimising the non-pruned model parameters $\\hat\\phi$ jointly with the linear-layer weights $\\hat W_k$ on the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ adapts the network to weight removal without overfitting $\\mathcal C$."
+    }
+   ]
+  },
+  {
+   "id": "S25",
+   "kind": "surrogate",
+   "title": "Global ADMM augmented Lagrangian splitting",
+   "text": "Introduce auxiliary sparse matrices $Z=(Z_1,\\dots,Z_K)$ ($Z_k\\in\\mathbb R^{\\dout\\times\\din}$) with $\\hat W_k=Z_k$, scaled duals $U=(U_1,\\dots,U_K)$ and penalty $\\lambda\\gt 0$ to decouple the loss from the sparsity constraint via the augmented Lagrangian surrogate $\\min_{\\hat\\theta=(\\hat W,\\hat\\phi),\\,Z}\\mathcal L_{\\mathcal C}(\\hat\\theta)+\\frac{\\lambda}{2}\\sum_{k=1}^K\\|\\hat W_k-Z_k+U_k\\|_F^2$ subject to $s(Z)=s$, with dual update $U_k\\gets U_k+\\hat W_k-Z_k$.",
+   "assumptions": [
+    {
+     "id": "P371",
+     "text": "Splitting the linear-layer weights $\\hat W_k$ from auxiliary sparse matrices $Z_k$ via an augmented Lagrangian penalty $\\lambda\\gt 0$ and scaled duals $U_k$ relaxes the $\\ell_0$-constrained calibration loss into a tractable alternating problem."
+    }
+   ]
+  },
+  {
+   "id": "25.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Layer-wise ADMM and diagonal curvature projection",
+   "text": "With equal sparsity $s$ per layer ($\\|Z_k\\|_0\\le(1-s)n_k$) and a diagonal curvature proxy $V_k\\in\\mathbb R_{\\ge 0}^{\\dout\\times\\din}$ for $\\nabla^2_{W_k}\\mathcal L_{\\mathcal C}$, layer $k$'s $Z$-update is $Z_k=P_{V_k}(\\hat W_k+U_k):=\\operatorname*{arg\\,min}_{\\|Z_k\\|_0\\le(1-s)n_k}\\sum_{i,j}(V_k)_{ij}((Z_k)_{ij}-(\\hat W_k+U_k)_{ij})^2$. By separability, $P_{V_k}(X)$ keeps unpruned entries unchanged and zeroes the $\\lfloor s n_k\\rfloor$ entries of least $(V_k)_{ij}X_{ij}^2$ in layer $k$.",
+   "assumptions": [
+    {
+     "id": "Q1"
+    },
+    {
+     "id": "Q395",
+     "text": "Replacing the Euclidean distance in each layer's ADMM projection onto $\\|Z_k\\|_0\\le(1-s)n_k$ by the quadratic norm of a non-negative diagonal curvature matrix $V_k$ for $\\nabla^2_{W_k}\\mathcal L_{\\mathcal C}$ better preserves loss-sensitive weights."
+    }
+   ]
+  },
+  {
+   "id": "25.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Inexact mini-batch Adam primal updates",
+   "text": "Set $Z_k=P_{\\mathbf 1}(W_k)$ (zeroing the $\\lfloor s n_k\\rfloor$ smallest $|w_{ij}|$) and $U_k=0$. At step $t=1,\\dots,T_s$ on mini-batch $\\mathcal B_t\\subset\\mathcal C$, clip $G:=\\nabla_{\\hat\\theta}\\mathcal L_{\\mathcal B_t}(\\hat\\theta)$ to $\\tilde G:=\\min(1,c_{\\max}/\\|G\\|_2)G$, form $\\hat G_{W_k}:=\\tilde G_{W_k}+\\lambda(\\hat W_k-Z_k+U_k)$ and $\\hat G_{\\hat\\phi}:=\\tilde G_{\\hat\\phi}$, and update $\\hat\\theta=(\\hat W,\\hat\\phi)$ by one Adam step with learning rate $\\eta_t=\\eta_0(T_s-t+1)/T_s$.",
+   "assumptions": [
+    {
+     "id": "Q396",
+     "text": "Performing online mini-batch Adam steps with a linearly decaying learning rate over $T_s$ steps suffices to track the ADMM primal objective without solving each primal subproblem to convergence."
+    },
+    {
+     "id": "Q397",
+     "text": "Clipping the global $\\ell_2$ norm of the mini-batch calibration loss gradient to $c_{\\max}\\gt 0$ before adding the unclipped ADMM penalty $\\lambda(\\hat W_k-Z_k+U_k)$ stabilises primal steps without weakening the splitting pull."
+    },
+    {
+     "id": "Q398",
+     "text": "Initialising each layer's auxiliary sparse matrix by zeroing the $\\lfloor s n_k\\rfloor$ smallest-magnitude dense weights $|w_{ij}|$ provides an effective warm start before gradient statistics are accumulated."
+    }
+   ]
+  },
+  {
+   "id": "25.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Second-moment projection and periodic dual updates",
+   "text": "Use Adam's second moment $V_k\\gets\\beta_2 V_k+(1-\\beta_2)\\hat G_{W_k}^{\\odot 2}$ as the diagonal curvature proxy. Whenever $(t-1)\\bmod K_u=0$, update $Z_k\\gets P_{V_k}(\\hat W_k+U_k)$ and $U_k\\gets U_k+\\hat W_k-Z_k$ (holding $Z_k,U_k$ fixed on other steps), and after step $T_s$ project $\\hat W_k\\gets P_{V_k}(\\hat W_k)$ to enforce exact layer sparsity $s$.",
+   "assumptions": [
+    {
+     "id": "Q399",
+     "text": "Updating the sparse auxiliary matrices $Z_k$ and scaled duals $U_k$ once every $K_u$ primal steps (starting after step $1$) while holding them fixed in between gives the primal weights enough steps to adapt between mask updates."
+    },
+    {
+     "id": "Q400",
+     "text": "Adam's exponential moving average $V_k$ of squared proximal-augmented gradients is a heuristic diagonal empirical Fisher proxy for $\\nabla^2_{W_k}\\mathcal L_{\\mathcal C}$ in the sparse projection."
+    },
+    {
+     "id": "Q401",
+     "text": "Directly projecting the final primal weights $\\hat W_k$ onto the layer sparsity constraint under the diagonal curvature metric $V_k$ after $T_s$ steps yields an accurate sparse model even before $\\hat W_k-Z_k$ vanishes."
+    }
+   ]
+  },
+  {
+   "id": "D25",
+   "kind": "design",
+   "title": "ELSA",
+   "text": "Set $Z_k=P_{\\mathbf 1}(W_k)$ and $U_k=0$. For $t=1,\\dots,T_s$, update $\\hat\\theta=(\\hat W,\\hat\\phi)$ and Adam moments $(M,V)$ at rate $\\eta_t$ with $\\hat G_{W_k}=\\tilde G_{W_k}+\\lambda(\\hat W_k-Z_k+U_k)$ and $\\hat G_{\\hat\\phi}=\\tilde G_{\\hat\\phi}$; when $(t-1)\\bmod K_u=0$, set $Z_k\\gets P_{V_k}(\\hat W_k+U_k)$ and $U_k\\gets U_k+\\hat W_k-Z_k$. After step $T_s$, in each layer $k$ score weights by $s_{ij}=(V_k)_{ij}\\hat w_{ij}^2$, zero the $\\lfloor s n_k\\rfloor$ lowest and keep the rest, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I25",
+   "kind": "implementation",
+   "title": "ELSA",
+   "text": "Cast $\\theta$ to fp32 and run forward passes under bf16 autocast, splitting the $N$ shuffled sequences of $\\mathcal C$ (one pass) into mini-batches $\\mathcal B_t$ of $B_{\\text{win}}$ sequences for $T_s$ steps. At each step, add $\\epsilon_{\\text{clip}}$ to $\\|G\\|_2$ when clipping to $c_{\\max}$ and replace $\\lambda$ by $\\tilde\\lambda=\\lambda/N_{\\text{proc}}$ in the ADMM penalty before the Adam update; after the final projection $P_{V_k}(\\hat W_k)$, cast $\\hat\\theta$ back to fp16.",
+   "specifics": "N = 32,768 random 2048-token crops of C4 train shard 0 (official sampler, seed 0), one pass in shuffled order; T_s = 1024, batch size B_win = 32 windows (micro-batch 1 with gradient checkpointing), bf16 autocast forward with fp32 master weights and states; Adam lr eta_0 = 5e-5 with linear decay to 0, betas = (0.9, 0.999), eps_adam = 1e-8; global grad-norm clip c_max = 1.0 with eps_clip = 1e-6; ADMM penalty lambda = 1e-3 divided by N_proc = 4 (tilde_lambda = 2.5e-4), dual interval K_u = 32 (PROJECTION = \"momentum\"); per-layer threshold by <= at index floor(n_k * s) of sorted fp32 scores, final weights cast to fp16.",
+   "assumptions": [],
+   "code": "code.py"
+  }
+ ],
+ "id": "C25",
+ "method": "ELSA",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:51 from papers/ELSA"
+}

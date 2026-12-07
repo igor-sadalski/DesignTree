@@ -1,0 +1,107 @@
+{
+ "title": "DuoGPT: activation-sparsity-aware OBS weight pruning with dense output residuals",
+ "short": "DuoGPT",
+ "parent": "C1",
+ "branch_from": "C1/1.2",
+ "change": {
+  "assumption": "Q365",
+  "action": "added",
+  "summary": "Each linear layer applies per-token magnitude activation sparsity to its inputs at calibration and test time and matches its dual-sparse output to the dense model's layer output."
+ },
+ "paper": {
+  "title": "DuoGPT: Training-free Dual Sparsity through Activation-aware Pruning in LLMs",
+  "authors": "Yin, Li, Lee & Panda",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2506.20194"
+ },
+ "pseudocode": "for each decoder block b = 1..L in forward order:\n  run dense block b on dense stream to cache dense inputs X_k; attach per-token top-(1 - s_x) |x| pre-hooks\n  for each sequential group g in [(k,v,q), (o), (up,gate), (down)]:\n    run block b on dual-sparse stream to accumulate H = (1/N) \\hat X_k \\hat X_k^T, C = (1/N)(X_k - \\hat X_k)\\hat X_k^T, a = (1/N) diag((X_k - \\hat X_k)(X_k - \\hat X_k)^T) # 24.1, I24\n    for each layer k in g: permute columns by descending H_jj; damp H += 0.01 * mean(diag(H)) * I; U = chol_upper(H^-1) # 24.4, R2, I24\n    D = C U^T; P = alpha * triu_1(D) U; score_add = alpha * (a - row_sum(triu_1(D)^2) + 2 diag(D)/diag(U)) # 24.3, 24.4\n    for each block B_b of B = 128 columns:\n      score s_ij = w_ij^2 / U_jj^2 + w_ij^2 * score_add_j; mask floor(s * d_out * |B_b|) lowest in W_{:,B_b} # 24.4, D24, Q4, Q5\n      for j in B_b: q_ij = 0 if masked else w_ij; w_{i,j+1:} -= ((w_ij - q_ij)/U_jj) U_{j,j+1:} - w_ij P_{j,j+1:} # 24.2, 24.4, D24\n    unpermute columns of Q and write back to layer k; advance dual-sparse and dense streams # D24, I24",
+ "core_code": [
+  "act_prune",
+  "duo_prune",
+  "prune_model"
+ ],
+ "paper_vs_code": "The paper's score (Eq. 7) and Algorithm 1 omit the residual damping factor, whereas the code multiplies both the residual score term and the residual weight-update matrix by scale_alpha = 0.125. The paper's appendix reports a Hessian damping ratio of 0.1, whereas the code and run script use the default percdamp = 0.01.",
+ "nodes": [
+  {
+   "id": "24.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Asymmetric dual-sparse layer reconstruction",
+   "text": "At calibration and test time, each layer zeroes the $\\lfloor s_x\\din\\rfloor$ ($s_x\\in(0,1)$) smallest-magnitude entries per token column of its input to form $\\hat X_k$, with residual $\\Delta X_k:=X_k-\\hat X_k$. Matching $\\hat W_k\\hat X_k$ to the dense output $W_k X_k$ gives $\\min_{\\hat W_k}\\|\\hat W_k\\hat X_k-W_k X_k\\|_F^2=\\sum_{i=1}^{\\dout}\\|\\Delta w_i\\hat X_k-r_i\\|_2^2$ subject to $\\|\\hat W_k\\|_0\\le(1-s)n_k$, where $\\Delta w_i:=\\hat w_i-w_i$ and $r_i:=w_i\\Delta X_k$.",
+   "assumptions": [
+    {
+     "id": "Q365",
+     "text": "Matching a layer's output $\\hat W_k\\hat X_k$ on inputs $\\hat X_k$ with the $\\lfloor s_x\\din\\rfloor$ smallest-magnitude entries per token zeroed ($s_x\\in(0,1)$) to the dense output $W_k X_k$ compensates for runtime activation sparsity."
+    }
+   ]
+  },
+  {
+   "id": "24.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Single-weight OBS elimination with residual",
+   "text": "For $A\\subseteq\\{1,\\dots,\\din\\}$, $H:=(\\hat X_k\\hat X_k^\\top)_{AA}$ and $H_{-j}^{-1}:=H^{-1}-H^{-1}_{:,j}H^{-1}_{j,:}/H^{-1}_{jj}$, zeroing $w_{ij}$ ($j\\in A$) in $\\|\\Delta w_{i,A}\\hat X_{A,:}-r_i\\|_2^2$ sets $\\Delta w_{i,A}=-\\frac{w_{ij}}{H^{-1}_{jj}}H^{-1}_{j,:}+r_i\\hat X_{A,:}^\\top H_{-j}^{-1}$ with error $\\varepsilon_{ij}(A)=\\frac{w_{ij}^2}{H^{-1}_{jj}}+\\|r_i\\|_2^2-r_i\\hat X_{A,:}^\\top H_{-j}^{-1}\\hat X_{A,:}r_i^\\top+\\frac{2w_{ij}}{H^{-1}_{jj}}r_i\\hat X_{A,:}^\\top H^{-1}_{:,j}$.",
+   "assumptions": [
+    {
+     "id": "Q2"
+    }
+   ]
+  },
+  {
+   "id": "24.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Damped channel-wise residual decomposition",
+   "text": "Replacing $r_i=\\sum_q w_{iq}\\Delta X_{q,:}$ at column $j$ by $w_{ij}\\Delta X_{j,:}$ and scaling the residual terms by $\\alpha\\in(0,1)$ gives $\\varepsilon_{ij}(A)=w_{ij}^2\\left(\\frac{1}{H^{-1}_{jj}}+\\alpha\\left(a_j-\\Delta X_{j,:}\\hat X_{A,:}^\\top H_{-j}^{-1}\\hat X_{A,:}\\Delta X_{j,:}^\\top+\\frac{2}{H^{-1}_{jj}}\\Delta X_{j,:}\\hat X_{A,:}^\\top H^{-1}_{:,j}\\right)\\right)$ with $a_j:=\\|\\Delta X_{j,:}\\|_2^2$, and residual step $\\alpha w_{ij}\\Delta X_{j,:}\\hat X_{A,:}^\\top H_{-j}^{-1}$.",
+   "assumptions": [
+    {
+     "id": "Q366",
+     "text": "Approximating row $i$'s residual $r_i=\\sum_{q=1}^{\\din}w_{iq}(\\Delta X_k)_{q,:}$ at column $j$ by its single-channel term $w_{ij}(\\Delta X_k)_{j,:}$ avoids recomputing $r_i$, and scaling the residual terms by $\\alpha\\in(0,1)$ damps this approximation."
+    }
+   ]
+  },
+  {
+   "id": "24.4",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Act-ordered Cholesky suffix factorization",
+   "text": "Sorting columns by descending $(\\hat\\Sigma_k)_{jj}$ and eliminating $j=1,\\dots,\\din$ on $A_j:=\\{j,\\dots,\\din\\}$ with upper-triangular $U$ ($\\hat\\Sigma_k^{-1}=U^\\top U$) gives $H_{-j}^{-1}=U_{j+1:,j+1:}^\\top U_{j+1:,j+1:}$. With $D:=\\Delta X_k\\hat X_k^\\top U^\\top$, strict upper part $\\tilde D:=\\operatorname{triu}_1(D)$, $b_j:=\\|\\tilde D_{j,:}\\|_2^2$, $c_j:=D_{jj}/U_{jj}$ and $P:=\\alpha\\tilde D U$, $\\varepsilon_{ij}(A_j)=w_{ij}^2(U_{jj}^{-2}+\\alpha(a_j-b_j+2c_j))$ and the residual step is $w_{ij}P_{j,j:}$.",
+   "assumptions": [
+    {
+     "id": "Q367",
+     "text": "Ordering input channels by descending $(\\hat\\Sigma_k)_{jj}$ and restricting error compensation at channel $j$ to the remaining suffix $\\{j,\\dots,\\din\\}$ eliminates high-curvature channels first while all rows share one inverse sub-Hessian."
+    }
+   ]
+  },
+  {
+   "id": "D24",
+   "kind": "design",
+   "title": "DuoGPT",
+   "text": "Zero the $\\lfloor s_x\\din\\rfloor$ smallest-$|x|$ per token of each layer input. Sort columns by descending $(\\hat\\Sigma_k)_{jj}$ and prune layer $k$ on blocks $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$: score $W_{:,B_b}$ by $s_{ij}=w_{ij}^2(U_{jj}^{-2}+\\alpha(a_j-b_j+2c_j))$ and mask the $\\lfloor s\\dout|B_b|\\rfloor$ lowest. For $j\\in B_b$, set $q_{ij}=0$ if masked else $w_{ij}$ and $w_{i,j+1:}\\gets w_{i,j+1:}-\\frac{w_{ij}-q_{ij}}{U_{jj}}U_{j,j+1:}+w_{ij}P_{j,j+1:}$, then unpermute to solve the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q4"
+    },
+    {
+     "id": "Q5"
+    }
+   ]
+  },
+  {
+   "id": "I24",
+   "kind": "implementation",
+   "title": "DuoGPT",
+   "text": "Process blocks $b=1,\\dots,L$ in order with two streams on $\\mathcal C$: a dense stream caches $X_k$ before activation hooks are attached (and kept at test time), and a dual-sparse stream prunes block $b$ over groups $(k,v,q)$, $(o)$, $(\\text{up},\\text{gate})$, $(\\text{down})$, accumulating $\\frac1N\\hat\\Sigma_k$, $\\frac1N\\Delta X_k\\hat X_k^\\top$ and $\\frac1N a$ on each group's first layer. Each $\\hat\\Sigma_k$ is damped by $\\lambda_k I$, a small fraction of its mean diagonal, before $U$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); weight sparsity s = 0.5, activation sparsity s_x = 0.5 (fp16 per-token sort keeping |x| >= sorted(|x|)[int(din * 0.5)], active during calibration and evaluation); act_order = True, damping factor percdamp = 0.01, residual scale alpha = 0.125, column block size B = 128, dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0 on first group member; threshold by <= at index int(|B_b| * dout * s) of flattened sorted fp32 scores.",
+   "assumptions": [
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C24",
+ "method": "DuoGPT",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:58 from papers/DuoGPT"
+}

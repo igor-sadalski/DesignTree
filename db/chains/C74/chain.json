@@ -1,0 +1,99 @@
+{
+ "title": "HyperPrune: shared hypernetwork with 2:4 OBS prior and row-slice Gumbel-Softmax reconstruction",
+ "short": "HyperPrune",
+ "parent": "C1",
+ "branch_from": "C1/1.2",
+ "change": {
+  "assumption": "Q1573",
+  "action": "added",
+  "summary": "Restricts each linear layer to a 2:4 binary mask on frozen weights, using column-ordered 2:4 OBS elimination only to extract a reference prior pattern per 4-weight group before refining a shared hypernetwork."
+ },
+ "paper": {
+  "title": "Learning Semi-Structured Sparsity for LLMs via Shared and Context-Aware Hypernetwork",
+  "authors": "Sun & Sakuma",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/"
+ },
+ "pseudocode": "for each block b = 1..L in order on prior-masked stream:\n  for each layer k in B_b: record channel RMS a_k and 2:4 SparseGPT prior patterns p_g; restore W_k   # 74.1, I74, R1, R2\ninit shared MLP hypernetwork h_phi(z_g) on z_g = [w_g, a_g, mean(w_g^2 * a_g^2)]                      # 74.2, Q1574\nfor t = 1..T_sup: sample layer k and B_g groups G_t; step phi by AdamW on CE(h_phi(z_g), p_g)         # 74.2, Q1574\nfor each block b = 1..L in order on HyperPrune-pruned stream:\n  capture inputs X_k^(n) of k in B_b on first N_f windows                                             # 74.3, I74, R1\n  for t = 0..T_in-1 (n = (t mod N_f) + 1):\n    for each k in B_b on rows I_k = {1..R_k}:\n      M_tilde_g = softmax((h_phi(z_g) + alpha * e_{p_g} + Gumbel) / tau) @ S                          # 74.3, Q1575\n      accumulate sliced reconstruction MSE ||(W_{k,I_k} * M_tilde - W_{k,I_k}) X_k^(n)||_F^2 / |B_b|  # 74.3, Q1576\n    step phi by AdamW\n  for each k in B_b: set M_k = s_{argmax(h_phi(z_g) + alpha * e_{p_g})} on I_k, s_{p_g} on i > R_k    # D74\n  set W_k <- W_k * M_k                                                                                # D74, Q545",
+ "core_code": [
+  "forward",
+  "sparsegpt_24",
+  "_run",
+  "stage_b"
+ ],
+ "paper_vs_code": "The paper's objective (Eq. 9-12) includes feature-outlier and continual-pruning regularisers, learnable layer and component embeddings, an annealed Gumbel temperature, and a decaying cosine-similarity prior bias, whereas the released code omits both regularisers and disables the embeddings in every config, instead appending the mean diagonal error feature to each group, pretraining the hypernetwork for 12,000 cross-entropy steps on the 2:4 SparseGPT prior, and running 300 inner steps per block at fixed tau = 0.5 with a one-hot prior residual alpha = 2.0. In Stage B, the default fixed-row regime only refines the first 200 output rows of each linear layer with the hypernetwork and keeps the 2:4 SparseGPT prior mask on all remaining rows.",
+ "nodes": [
+  {
+   "id": "74.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "2:4 OBS prior mask on frozen weights",
+   "text": "Split each row $i$ of $W_k$ into 4-groups $g=(i,m)$ on $G_m:=\\{4m-3,\\dots,4m\\}$ and restrict $\\hat W_k=W_k\\odot M_k$ to patterns $S=[s_1,\\dots,s_6]^\\top\\in\\{0,1\\}^{6\\times 4}$ ($\\|s_u\\|_0=2$, $s=0.5$). With $\\Sigma_k^{-1}=U^\\top U$ ($U$ upper triangular) on blocks $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$, mask the 2 lowest $w_{ij}^2/U_{jj}^2$ per $G_m\\subseteq B_b$, zero masked $w_{ij}$ and add $-\\frac{w_{ij}}{U_{jj}}U_{j,j+1:\\din}$ to $w_{i,j+1:\\din}$ to record prior $p_g\\in\\{1,\\dots,6\\}$, then restore $W_k$.",
+   "assumptions": [
+    {
+     "id": "Q545"
+    },
+    {
+     "id": "Q1573",
+     "text": "Restricting $\\hat W_k=W_k\\odot M_k$ to binary masks $M_k\\in\\{0,1\\}^{\\dout\\times\\din}$ on frozen weights and taking a reference $2\\!:\\!4$ pattern $p_g$ per 4-group from column-ordered OBS elimination before restoring $W_k$ gives an accurate prior."
+    }
+   ]
+  },
+  {
+   "id": "74.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Shared group-feature hypernetwork and prior pretraining",
+   "text": "For group $g=(i,m)$ of $W_k$ with $w_g:=W_{k,i,G_m}$, $a_g:=\\frac{1}{\\sqrt M}(\\|X_{j,:}\\|_2)_{j\\in G_m}$ and $z_g:=(w_g,a_g,\\frac14\\sum_{u=1}^4 w_{g,u}^2 a_{g,u}^2)\\in\\mathbb R^9$, a shared SiLU MLP $h_\\phi:\\mathbb R^9\\to\\mathbb R^6$ emits logits $h_\\phi(z_g)$. For $T_{\\text{sup}}$ steps, draw a layer $k$ and $B_g$ groups $\\mathcal G_t$ of $W_k$ and step $\\phi$ by cosine AdamW on $\\mathcal L_{\\text{sup}}:=-\\frac{1}{|\\mathcal G_t|}\\sum_{g\\in\\mathcal G_t}\\log(\\operatorname{softmax}(h_\\phi(z_g))_{p_g})$.",
+   "assumptions": [
+    {
+     "id": "Q1574",
+     "text": "A shared MLP hypernetwork $h_\\phi$ taking each 4-weight group's weights $w_g$, channel root-mean-square norms $a_g$, and mean error $\\frac14\\sum_{u=1}^4 w_{g,u}^2 a_{g,u}^2$, pretrained by cross-entropy on prior patterns $p_g$, predicts $2\\!:\\!4$ masks."
+    }
+   ]
+  },
+  {
+   "id": "74.3",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Gumbel-Softmax row-slice cascade refinement",
+   "text": "In block $b$, refine rows $I_k:=\\{1,\\dots,R_k\\}$ ($R_k:=\\min(R_0,\\dout)$) of $k\\in\\mathcal B_b$, keeping $s_{p_g}$ on $i\\gt R_k$. With $\\ell_g:=h_\\phi(z_g)+\\alpha e_{p_g}$ ($\\alpha\\gt 0$) and $\\tilde M_{k,i,G_m}:=S^\\top\\operatorname{softmax}((\\ell_g+\\pi_g)/\\tau)$ ($\\pi_{g,u}\\sim\\operatorname{Gumbel}(0,1),\\tau\\gt 0$), for $t=0,\\dots,T_{\\text{in}}-1$ ($n=(t\\bmod N_f)+1$) step $\\phi$ by AdamW on $\\sum_{k\\in\\mathcal B_b}\\frac{\\|(W_{k,I_k,:}\\odot(\\tilde M_{k,I_k}-\\mathbf 1))X_k^{(n)}\\|_F^2}{|\\mathcal B_b|R_k M_n}$.",
+   "assumptions": [
+    {
+     "id": "Q1575",
+     "text": "Adding a one-hot residual $\\alpha e_{p_g}$ ($\\alpha\\gt 0$) for prior pattern $p_g$ to the hypernetwork logits and relaxing categorical $2\\!:\\!4$ mask selection via Gumbel-Softmax at temperature $\\tau\\gt 0$ enables smooth gradient updates around the prior."
+    },
+    {
+     "id": "Q1576",
+     "text": "Refining only the first $R_0$ output rows of each linear layer in decoder block $b$ via $T_{\\text{in}}$ AdamW steps on $N_f$ calibration sequences, while holding the remaining rows at the $2\\!:\\!4$ prior mask, captures the reconstruction gain."
+    }
+   ]
+  },
+  {
+   "id": "D74",
+   "kind": "design",
+   "title": "HyperPrune",
+   "text": "In layer $k=1,\\dots,K$ (sparsity $s$), get the 2:4 OBS prior $p_g$ per 4-group $g=(i,m)$ and pretrain $h_\\phi$ for $T_{\\text{sup}}$ steps on $\\mathcal L_{\\text{sup}}$. For blocks $b=1,\\dots,L$ in order, run $T_{\\text{in}}$ Gumbel-Softmax AdamW steps on rows $I_k=\\{1,\\dots,R_k\\}$ of $k\\in\\mathcal B_b$; score $u\\in\\{1,\\dots,6\\}$ by $\\ell_{g,u}=(h_\\phi(z_g)+\\alpha e_{p_g})_u$, set $M_{k,i,G_m}=s_{\\arg\\max_u\\ell_{g,u}}$ on $I_k$ ($s_{p_g}$ on $i\\gt R_k$) and $\\hat W_k=W_k\\odot M_k$, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I74",
+   "kind": "implementation",
+   "title": "HyperPrune",
+   "text": "In the prior pass, blocks $b=1,\\dots,L$ run in order on inputs $\\tilde X_k$ from $\\mathcal C$ through prior-masked blocks $1,\\dots,b-1$ (block $b$ dense), giving $a_{k,j}=\\frac{1}{\\sqrt M}\\|\\tilde X_{j,:}\\|_2$ and $\\tilde H_k=\\frac2N\\tilde X_k\\tilde X_k^\\top$ (damped by $\\lambda_k I$ before $U$), then restoring $W_k$. Stage B then prunes blocks $b=1,\\dots,L$ in order with a fresh constant-rate AdamW on inputs $\\hat X_k^{(n)}$ ($n\\le N_f$) from pruned blocks $1,\\dots,b-1$, reusing $a_{k,j}$ in $z_g$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); COMPENSATE = False (strict 2:4 frozen weights in all layers); prior 2:4 SparseGPT in fp32 (allow_tf32 = False) with dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0, damping percdamp = 0.01, block size B = 128; 4-layer SiLU MLP hypernetwork (9 -> 256 -> 256 -> 256 -> 6, Xavier-uniform weights, zero biases, seed 42; USE_HESS = True, USE_LAYER_EMB = False, USE_COMP_EMB = False); Stage A T_sup = 12000 steps, B_g = 50000 random groups per step from one random layer, AdamW lr eta_sup = 1e-3 with cosine decay and weight_decay = 0.01; Stage B fresh AdamW lr eta_ft = 3e-4 (constant), weight_decay = 0.01, T_in = 300 inner steps per block cycling over N_f = 4 windows, fixed slice R_0 = 200 first rows (FIXED_ROWS = 200), prior one-hot residual alpha = 2.0, Gumbel-Softmax temperature tau = 0.5.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C74",
+ "method": "HyperPrune",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-26 14:11 from removed/HyperPrune"
+}

@@ -1,0 +1,96 @@
+{
+ "title": "OWL, Wanda row-wise pruning with outlier-weighed per-block sparsity",
+ "short": "OWL",
+ "parent": "C1",
+ "branch_from": "C1/S1",
+ "change": {
+  "assumption": "Q15",
+  "action": "replaced",
+  "summary": "Instead of pruning every linear layer to the same global sparsity s, each decoder block b is assigned its own target sparsity s_b shared by the linear layers in that block."
+ },
+ "paper": {
+  "title": "Outlier Weighed Layerwise Sparsity (OWL): A Missing Secret Sauce for Pruning LLMs to High Sparsity",
+  "authors": "Yin, Wu, Zhang, Hsieh, Wang, Jia, Li, Jaiswal, Pechenizkiy, Liang, Bendersky, Wang & Liu",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2310.05175"
+ },
+ "pseudocode": "for b = 1, ..., L (on dense model $\\theta$):                                  # D6, I6\n    for k in $\\mathcal B_b$: $a^{(k)}_{ij} = |w_{ij}| \\, \\|X_{j,:}\\|_2$       # 6.2, 6.3\n    $\\bar a_b = \\operatorname{mean}_{k \\in \\mathcal B_b, i, j}(a^{(k)}_{ij})$ # 6.3, Q17\n    $D_b = \\operatorname{mean}_{k \\in \\mathcal B_b, i, j}(\\mathbf 1(a^{(k)}_{ij} \\gt M \\bar a_b))$ # 6.3, Q17\n$\\tilde r_b = 2\\lambda (D_b - \\min_l D_l) / (\\max_l D_l - \\min_l D_l)$ for b = 1, ..., L # 6.3, Q18\n$s_b = \\max(s - \\tilde r_b + \\frac1L \\sum_{l=1}^L \\tilde r_l, s_{\\min})$ for b = 1, ..., L # 6.3, D6, I6, Q15, Q18\nfor b = 1, ..., L (sequentially through already-pruned blocks 1..b-1):       # I6, R1\n    capture inputs $\\tilde X_k$ of layers $k \\in \\mathcal B_b$ on $\\mathcal C$  # I6, R1\n    for $k \\in \\mathcal B_b$ and row $i = 1, \\dots, \\dout$:                  # 6.1, 6.2, Q15, Q16\n        $s_{ij} = |w_{ij}| \\, \\|\\tilde X_{j,:}\\|_2$; zero $\\lfloor s_b \\din \\rfloor$ lowest in row $i$ # 6.2, D6, Q6",
+ "core_code": [
+  "wanda_metric",
+  "outlier_ratio",
+  "allocate",
+  "score"
+ ],
+ "paper_vs_code": "Section 3.2 writes the outlier ratio per linear layer and Section 3.3 states only that $S_i \\propto 1 - D_i$ in $[S-\\lambda, S+\\lambda]$, whereas the code pools all 7 linear layers of each decoder block on the dense model to compute one block outlier ratio $D_b$ and sets $s_b = s - \\tilde r_b + \\frac1L\\sum_l \\tilde r_l$ via min-max scaling $\\tilde r_b = 2\\lambda(D_b - \\min_l D_l)/(\\max_l D_l - \\min_l D_l)$ (which can stray outside $[s-\\lambda, s+\\lambda]$ when $\\frac1L\\sum_l \\tilde r_l \\ne \\lambda$, with $s_b \\le 0$ clamped to $0.01$).",
+ "nodes": [
+  {
+   "id": "6.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Block-wise layer reconstruction",
+   "text": "Partition the $K$ linear layers into the $L$ identical decoder blocks $\\mathcal B_1,\\dots,\\mathcal B_L$, each of $n_{\\text{blk}}:=\\Nlin/L$ weights. Assigning a common sparsity $s_b$ to every layer $k\\in\\mathcal B_b$ with $\\frac1L\\sum_{b=1}^L s_b=s$ decouples the global surrogate into $K$ independent layer problems: for each block $b$ and $k\\in\\mathcal B_b$, $\\min_{\\hat W_k}\\sum_{i=1}^{\\dout}(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top$ subject to $\\|\\hat W_k\\|_0\\le(1-s_b)n_k$.",
+   "assumptions": [
+    {
+     "id": "Q15",
+     "text": "Every linear layer within the same decoder block $b\\in\\{1,\\dots,L\\}$ is pruned to a common block-specific target sparsity $s_b$, with the mean of $s_b$ over the $L$ identical blocks equal to $s$."
+    }
+   ]
+  },
+  {
+   "id": "6.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Diagonal row-wise layer reconstruction",
+   "text": "With $\\Sigma_k=\\operatorname{diag}(\\|X_{1,:}\\|_2^2,\\dots,\\|X_{\\din,:}\\|_2^2)$ and equal sparsity $s_b$ in every output row $i=1,\\dots,\\dout$ of layer $k\\in\\mathcal B_b$, each layer problem decouples into $\\dout$ row problems $\\min_{\\hat w_i}\\sum_{j=1}^{\\din}(w_{ij}-\\hat w_{ij})^2\\|X_{j,:}\\|_2^2$ subject to $\\|\\hat w_i\\|_0\\le(1-s_b)\\din$. Kept weights remain $\\hat w_{ij}=w_{ij}$ and zeroing $w_{ij}$ adds error $\\varepsilon_{ij}:=w_{ij}^2\\|X_{j,:}\\|_2^2$.",
+   "assumptions": [
+    {
+     "id": "Q6"
+    },
+    {
+     "id": "Q16",
+     "text": "Every output row $i=1,\\dots,\\dout$ of a linear layer is pruned to the same target sparsity as that layer."
+    }
+   ]
+  },
+  {
+   "id": "6.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Outlier-weighed block sparsity allocation",
+   "text": "With $a^{(k)}_{ij}:=\\sqrt{\\varepsilon_{ij}}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and block mean $\\bar a_b:=\\frac{1}{n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\sum_{i,j}a^{(k)}_{ij}$, define block $b$'s outlier ratio $D_b:=\\frac{1}{n_{\\text{blk}}}\\sum_{k\\in\\mathcal B_b}\\sum_{i,j}\\mathbf 1(a^{(k)}_{ij}\\gt M\\bar a_b)$ for $M\\gt 1$. For half-width $\\lambda\\gt 0$, set $\\tilde r_b:=2\\lambda\\frac{D_b-\\min_l D_l}{\\max_l D_l-\\min_l D_l}$ and allocate block sparsity $s_b:=s-\\tilde r_b+\\frac1L\\sum_{l=1}^L\\tilde r_l$.",
+   "assumptions": [
+    {
+     "id": "Q17",
+     "text": "The fraction $D_b$ of weights in decoder block $b$ whose score $|w_{ij}|\\,\\|X_{j,:}\\|_2$ exceeds $M\\gt 1$ times the block mean score is a heuristic measure of that block's sensitivity to pruning."
+    },
+    {
+     "id": "Q18",
+     "text": "Heuristically mapping the block outlier ratios $D_b$ affinely into a sparsity band of half-width $\\lambda\\gt 0$ centered at $s$, with $s_b$ decreasing linearly in $D_b$, preserves outlier-heavy blocks while avoiding extreme layer sparsities."
+    }
+   ]
+  },
+  {
+   "id": "D6",
+   "kind": "design",
+   "title": "OWL",
+   "text": "From $a^{(k)}_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ ($k\\in\\mathcal B_b$), compute each block's outlier ratio $D_b$ and sparsity $s_b=s-\\tilde r_b+\\frac1L\\sum_{l=1}^L\\tilde r_l$. Prune every layer $k\\in\\mathcal B_b$ to sparsity $s_b$ independently within each row $i=1,\\dots,\\dout$: score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, zero the $\\lfloor s_b\\din\\rfloor$ lowest scores in row $i$, and leave kept weights unchanged ($\\hat w_{ij}=w_{ij}$), which exactly minimises each row's diagonal reconstruction error.",
+   "assumptions": []
+  },
+  {
+   "id": "I6",
+   "kind": "implementation",
+   "title": "OWL",
+   "text": "A pre-pass on the dense model $\\theta$ computes the dense channel norms $\\|X_{j,:}\\|_2$ on $\\mathcal C$ for all blocks $b=1,\\dots,L$ to form $D_b$ and $s_b$, clamping any $s_b\\le 0$ to a small positive floor $s_{\\min}$. A second pass then prunes blocks $b=1,\\dots,L$ in forward order: the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$ in the row pruning scores $|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); squared channel norms accumulated in fp32 as the mean over windows of the sum of squared token activations; block outlier ratio D_b computed as a percentage (x100) on concatenated CPU fp32 scores of the 7 linear layers per block with M = 5 (M = 7 for 40-block 13B); block sparsities s_b computed in fp64 with lambda = 0.08 (0.20 for 80-block 65B) and floor s_min = 0.01; row threshold at the floor(din * s_b) lowest scores via stable fp32 sort.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C6",
+ "method": "OWL",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 14:07 from papers/OWL"
+}

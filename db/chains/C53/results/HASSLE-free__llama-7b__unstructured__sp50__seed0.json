@@ -1,0 +1,20 @@
+{
+ "chain": "C53",
+ "run": "HASSLE-free__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 1.32396431166891e-06,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.990448951721191,
+ "ppl_c4": 9.017097473144531,
+ "code_sha": "5062e171ae981c7d93dba579901ed3d04539cb6d0e936b2176193671295f2b3e",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/HASSLE-free/code.py",
+ "finished": "2026-11-24 22:28:04",
+ "prune_s": 22147.63082761799,
+ "peak_gpu_gb": 18.15282944,
+ "se_wikitext2": 0.13185637895973673,
+ "se_c4": 0.20995321797769836,
+ "kind": "sparse+lowrank",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/HASSLE-free__llama-7b__unstructured__sp50__seed0/result.json"
+}

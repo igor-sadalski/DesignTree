@@ -1,0 +1,123 @@
+{
+ "title": "DSF: double sparse matrix factorisation via alternating ADMM and Hessian finalisation",
+ "short": "DSF",
+ "parent": "C1",
+ "branch_from": "C1/S1",
+ "change": {
+  "assumption": "Q305",
+  "action": "replaced",
+  "summary": "Each layer weight matrix is parameterised as a product of two sparse factors sharing the $(1-s)n_k$ nonzero budget instead of a single sparse matrix."
+ },
+ "paper": {
+  "title": "Two Sparse Matrices are Better than One: Sparsifying Neural Networks with Double Sparse Factorization",
+  "authors": "Boza & Macko",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2409.18850"
+ },
+ "pseudocode": "for each decoder block b = 1..L and linear layer W_k in block b:\n  D_k = sqrt(diag(Sigma_k)) + eps; d_min = min(d_out, d_in)                        # 22.2, I22, R1\n  z_A = int(alpha_sp * d_min^2); z_B = int((1 - s) * n_k) - z_A                    # 22.2, Q307\n  M_k = (W_k D_k)^T if d_out >= d_in else W_k D_k                                  # 22.2, Q306\n  A_z, A_u = I, 0; B_z, B_u = P_{z_B/2}(M_k), 0                                    # 22.3, Q308\n  for t = 0..T_out-1:                                                              # 22.3\n    rho_0 = min(1, t / (T_out - 3))^3                                              # 22.3, Q309\n    A_z^T, A_u^T = admm_step(B_z^T, M_k^T, z_A, A_z^T, A_u^T, rho_0)               # 22.3, 22.4, Q310\n    B_z, B_u     = admm_step(A_z, M_k, z_B, B_z, B_u, rho_0)                       # 22.3, 22.4, Q310\n  (A_b, B_b) = (B_z^T, A_z^T D_k^{-1}) if d_out >= d_in else (A_z, B_z D_k^{-1})   # 22.2\n  A_c = finalize_admm(Sigma_k, W_k, A_b, B_b, mask=(A_b != 0))                     # 22.5, Q311\n  hat_W_k = A_c @ B_b                                                              # D22",
+ "core_code": [
+  "factorize",
+  "alternate",
+  "find_other2",
+  "finalize"
+ ],
+ "paper_vs_code": "In Algorithm 1 of the paper each outer iteration updates B before A, whereas the code updates the square factor A_z before B_z and initialises B_z by magnitude pruning to z_B / 2 nonzeros. When d_out >= d_in (including square layers), the code runs alternating factorisation on (W_k D_k)^T, so the smaller (16% or 25%) square factor becomes the input-side factor B_b held fixed during finalisation and the larger factor becomes the output-side factor A_b that is refitted.",
+ "nodes": [
+  {
+   "id": "22.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Double-sparse layer factorisation",
+   "text": "Let $d_{\\min}:=\\min(\\dout,\\din)$ and $d_{\\max}:=\\max(\\dout,\\din)$. Parameterising each layer as a product of two sparse factors $\\hat W_k=A_b B_b$ with $A_b\\in\\mathbb R^{\\dout\\times d_{\\min}}$, $B_b\\in\\mathbb R^{d_{\\min}\\times\\din}$ and per-layer factor budget $\\|A_b\\|_0+\\|B_b\\|_0\\le(1-s)n_k$ decouples the surrogate into $K$ layer problems: $\\min_{A_b,B_b}\\|(W_k-A_b B_b)X_k\\|_F^2=\\operatorname{tr}((W_k-A_b B_b)\\Sigma_k(W_k-A_b B_b)^\\top)$ subject to $\\|A_b\\|_0+\\|B_b\\|_0\\le(1-s)n_k$.",
+   "assumptions": [
+    {
+     "id": "Q305",
+     "text": "Parameterising each layer $\\hat W_k=A_b B_b$ as a product of two sparse matrices of inner dimension $\\min(\\dout,\\din)$ with $\\|A_b\\|_0+\\|B_b\\|_0\\le(1-s)n_k$ in every layer $k$ matches the single-matrix nonzero budget while increasing expressiveness."
+    }
+   ]
+  },
+  {
+   "id": "22.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Input-scaled factor projection",
+   "text": "Approximating $\\Sigma_k\\approx D_k^2$ with $D_k:=\\operatorname{diag}(\\Sigma_k)^{1/2}$ turns the objective into $\\|(W_k-A_b B_b)D_k\\|_F^2$. Setting $M_k:=W_k D_k$ if $\\dout\\lt\\din$ else $(W_k D_k)^\\top$, and splitting the budget into $z_A:=\\lfloor\\alpha_{\\text{sp}}d_{\\min}^2\\rfloor$ ($\\alpha_{\\text{sp}}\\in(0,1)$) and $z_B:=\\lfloor(1-s)n_k\\rfloor-z_A$, gives $\\min_{\\|A_z\\|_0\\le z_A,\\|B_z\\|_0\\le z_B}\\|A_z B_z-M_k\\|_F^2$, with $(A_b,B_b):=(A_z,B_z D_k^{-1})$ if $\\dout\\lt\\din$ else $(B_z^\\top,A_z^\\top D_k^{-1})$.",
+   "assumptions": [
+    {
+     "id": "Q306",
+     "text": "Replacing $\\Sigma_k$ by its diagonal $D_k^2:=\\operatorname{diag}(\\Sigma_k)$ during the two-factor search so $\\|(W_k-A_b B_b)X_k\\|_F^2\\approx\\|(W_k-A_b B_b)D_k\\|_F^2$ weights columns by input norm without solving coupled Sylvester equations."
+    },
+    {
+     "id": "Q307",
+     "text": "Heuristically fixing the $d_{\\min}\\times d_{\\min}$ factor budget to $z_A=\\lfloor\\alpha_{\\text{sp}}d_{\\min}^2\\rfloor$ ($\\alpha_{\\text{sp}}\\in(0,1)$ set by whether $\\dout=\\din$) and setting $z_B=\\lfloor(1-s)n_k\\rfloor-z_A$ balances factor densities."
+    }
+   ]
+  },
+  {
+   "id": "22.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Warm-started alternating ADMM with annealing",
+   "text": "Set $A_z=I_{d_{\\min}}$, $B_z=P_{\\lfloor z_B/2\\rfloor}(M_k)$ ($P_m$ keeps the $m$ largest-magnitude entries) and duals $A_u=0,B_u=0$. For $t=0,\\dots,T_{\\text{out}}-1$ with $\\rho_0:=\\min(1,t/(T_{\\text{out}}-3))^3$, alternate updating $(A_z^\\top,A_u^\\top)$ on $\\min_{\\|A_z\\|_0\\le z_A}\\|B_z^\\top A_z^\\top-M_k^\\top\\|_F^2$ and $(B_z,B_u)$ on $\\min_{\\|B_z\\|_0\\le z_B}\\|A_z B_z-M_k\\|_F^2$ via $T_{\\text{in}}$ warm-started ADMM steps.",
+   "assumptions": [
+    {
+     "id": "Q308",
+     "text": "Alternating $\\ell_0$-constrained least-squares updates of the two factors from $A_z=I_{d_{\\min}}$ and $B_z=P_{\\lfloor z_B/2\\rfloor}(M_k)$ while carrying over ADMM dual variables finds a low-error double-sparse factorisation."
+    },
+    {
+     "id": "Q309",
+     "text": "Heuristically annealing the initial ADMM penalty as $\\rho_0=\\min(1,t/(T_{\\text{out}}-3))^3$ across outer iterations $t$ weakens the warm-start tether early on to escape poor local minima."
+    }
+   ]
+  },
+  {
+   "id": "22.4",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Column-normalised inner ADMM subproblem",
+   "text": "For $\\min_{\\|G\\|_0\\le z}\\|FG-Y\\|_F^2$, set $C:=\\operatorname{diag}(F^\\top F)^{1/2}$, $\\bar F:=FC^{-1}$, $\\bar Z:=CZ$, $\\bar U:=CU$, $\\Gamma:=\\bar F^\\top\\bar F+\\lambda I$ and $G\\gets(\\Gamma+\\rho_0 I)^{-1}(\\bar F^\\top Y+\\rho_0(\\bar Z-\\bar U))$. For $m=0,\\dots,T_{\\text{in}}-1$, set $\\Omega\\gets\\mathbf 1(P_z(G+\\bar U)\\ne 0)$ if $m\\lt T_{\\text{mask}}$, $\\bar Z\\gets\\Omega\\odot(G+\\bar U)$, $\\bar U\\gets\\bar U+G-\\bar Z$, $G\\gets(\\Gamma+\\rho I)^{-1}(\\bar F^\\top Y+\\rho(\\bar Z-\\bar U))$; return $C^{-1}\\bar Z,C^{-1}\\bar U$.",
+   "assumptions": [
+    {
+     "id": "Q310",
+     "text": "Normalising the fixed factor's columns to unit $\\ell_2$ norm, ridge-damping its Gram matrix, and refreshing the support mask by hard-thresholding $|G+\\bar U|$ only in the first $T_{\\text{mask}}$ of $T_{\\text{in}}$ ADMM steps stabilises each inner solve."
+    }
+   ]
+  },
+  {
+   "id": "22.5",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Output-factor Hessian finalisation",
+   "text": "With $B_b$ and $\\Omega_A:=\\mathbf 1(A_b\\ne 0)$ fixed, refit $A_c$ via $\\min_{A_c=\\Omega_A\\odot A_c}\\|(W_k-A_c B_b)X_k\\|_F^2$. With $E_k:=\\operatorname{diag}(B_b\\Sigma_k B_b^\\top)^{1/2}$ and $\\bar B:=E_k^{-1}B_b$, from $\\bar A=(A_b E_k)^\\top,\\bar U=0$ run $T_{\\text{fin}}$ ADMM steps: $\\bar Z\\gets\\Omega_A^\\top\\odot(\\bar A+\\bar U)$, $\\bar U\\gets\\bar U+\\bar A-\\bar Z$, $\\bar A\\gets(\\bar B\\Sigma_k\\bar B^\\top+\\rho I)^{-1}(\\bar B\\Sigma_k W_k^\\top+\\rho(\\bar Z-\\bar U))$, and set $A_c:=\\bar Z^\\top E_k^{-1}$.",
+   "assumptions": [
+    {
+     "id": "Q311",
+     "text": "Refitting only the output-side factor $A_b$ on its fixed support $\\Omega_A$ under the full calibration Gram matrix $\\Sigma_k$ via $T_{\\text{fin}}$ ADMM steps while holding $B_b$ fixed captures cross-channel correlations without solving a Sylvester equation."
+    }
+   ]
+  },
+  {
+   "id": "D22",
+   "kind": "design",
+   "title": "DSF",
+   "text": "Factorise each layer $k=1,\\dots,K$ to total factor sparsity $s$ with budgets $z_A=\\lfloor\\alpha_{\\text{sp}}d_{\\min}^2\\rfloor$ and $z_B=\\lfloor(1-s)n_k\\rfloor-z_A$. Run $T_{\\text{out}}$ alternating ADMM steps on $M_k$, scoring entries by $|(G+\\bar U)_{ij}|$ globally per factor and zeroing all but the $z_A$ or $z_B$ largest to get $(A_b,B_b)$, refit $A_b$ on $\\Omega_A=\\mathbf 1(A_b\\ne 0)$ under $\\Sigma_k$ via $T_{\\text{fin}}$ ADMM steps to get $A_c$, and set $\\hat W_k=A_c B_b$ to solve the layer surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I22",
+   "kind": "implementation",
+   "title": "DSF",
+   "text": "Process decoder blocks $b=1,\\dots,L$ in order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$ in $\\Sigma_k$. Before division or inversion, the diagonal root norms $D_k,C,E_k$ are guarded by $+\\varepsilon$, the inner factor Gram matrix $\\bar F^\\top\\bar F$ is damped by $\\lambda I$ ($\\lambda$ a small fraction of its mean diagonal), and each factor's sparsity is capped at $s_{\\max}$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); H = (2 / N) * \\tilde X_k \\tilde X_k^T in fp32 (allow_tf32 = False); alpha_sp = 0.16 (square) or 0.25 (rectangular); norm guard epsilon = 1e-8; T_out = 40 outer iterations with rho_0(t) = min(1, t / 37)^3; inner ADMM T_in = 5, T_mask = 2, rho = 1, ridge factor reg = 0.01 of mean diagonal, sparsity cap s_max = 0.99; finalization T_fin = 20 ADMM iterations with rho = 1; thresholds by strict > sorted[int(numel * sp)] in fp32; dense product A_c B_b written back in fp16.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C22",
+ "method": "DSF",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:42 from papers/DSF"
+}

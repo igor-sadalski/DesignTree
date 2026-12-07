@@ -1,0 +1,72 @@
+{
+ "title": "HWSP: Haar wavelet subband magnitude pruning",
+ "short": "HWSP",
+ "parent": "C3",
+ "branch_from": "C3/3.1",
+ "change": {
+  "assumption": "Q1603",
+  "action": "added",
+  "summary": "The layer sparsity budget is imposed on the 1-level 2-D Haar wavelet coefficients of each weight matrix (split uniformly across its four frequency subbands) rather than directly on the weight entries."
+ },
+ "paper": {
+  "title": "Lightweight Haar Wavelet Subband Pruning for LLMs",
+  "authors": "Li, Cao, Zhou, Lan, Su, Liu, Zhao & Gao",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/"
+ },
+ "pseudocode": "for k = 1, ..., K:  # C1/1.2, Q1\n    pad W_k by 1 reflect row/col if d_out or d_in is odd  # I75\n    a, b, c, d = W_k[0::2, 0::2], W_k[0::2, 1::2], W_k[1::2, 0::2], W_k[1::2, 1::2]  # 75.1\n    C_1, C_2, C_3, C_4 = (a+b+c+d)/2, (a-b+c-d)/2, (a+b-c-d)/2, (a-b-c+d)/2  # 75.1, Q1603\n    for u = 1, ..., 4:  # 75.2, Q1604\n        k_u = max(floor((1 - s) * |C_u|), 1)  # D75, I75\n        tau_u = k_u-th largest entry of |C_u|  # D75\n        C_hat_u = C_u * 1(|C_u| >= tau_u)  # 75.2, D75, I75\n    W_hat_k = ihaar2(C_hat_1, C_hat_2, C_hat_3, C_hat_4)[:d_out, :d_in]  # 75.1, D75, I75\nreturn {W_hat_1, ..., W_hat_K}  # D75",
+ "core_code": [
+  "haar2",
+  "ihaar2",
+  "keep_top",
+  "hwsp"
+ ],
+ "paper_vs_code": "At each subband threshold, the code keeps all coefficients tied with the k-th largest magnitude (|s| >= thresh), which can retain slightly more than floor((1 - s) * L_u) coefficients when ties occur. For odd matrix dimensions, the official ptwt wavedec2/waverec2 call reflect-pads by one row or column without cropping the reconstruction back to the original shape.",
+ "nodes": [
+  {
+   "id": "75.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Orthonormal 2-D Haar wavelet reconstruction",
+   "text": "On $2\\times 2$ blocks $(a,b;c,d)$ of $W_k$, the orthonormal 2-D Haar transform $\\mathcal H(W_k)=(C_u)_{u=1}^4$ has $\\frac{\\dout}{2}\\times\\frac{\\din}{2}$ subbands $\\frac12(a+b+c+d)$, $\\frac12(a-b+c-d)$, $\\frac12(a+b-c-d)$, $\\frac12(a-b-c+d)$. With $\\hat W_k=\\mathcal H^{-1}(\\hat C)$, $\\|W_k-\\hat W_k\\|_F^2=\\sum_{u=1}^4\\|C_u-\\hat C_u\\|_F^2$, giving $\\min_{\\hat C}\\sum_{u=1}^4\\|C_u-\\hat C_u\\|_F^2$ s.t. $\\sum_{u=1}^4\\|\\hat C_u\\|_0\\le(1-s)n_k$.",
+   "assumptions": [
+    {
+     "id": "Q1603",
+     "text": "Imposing each layer's sparsity budget $s$ on its orthonormal 2-D Haar wavelet coefficients and reconstructing $\\hat W_k$ by the inverse transform compresses the stored representation while preserving multi-scale spatial weight structure."
+    }
+   ]
+  },
+  {
+   "id": "75.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Independent per-subband reconstruction",
+   "text": "Imposing equal sparsity $s$ in each subband $u=1,\\dots,4$ ($L_u:=n_k/4$ entries $c_{u,pq}$) decouples layer $k$'s wavelet problem into four subband problems: $\\min_{\\hat C_u}\\sum_{p=1}^{\\dout/2}\\sum_{q=1}^{\\din/2}(c_{u,pq}-\\hat c_{u,pq})^2$ subject to $\\|\\hat C_u\\|_0\\le(1-s)L_u$. Because this objective is a sum of independent non-negative terms, kept coefficients stay unchanged ($\\hat c_{u,pq}=c_{u,pq}$) and zeroing $c_{u,pq}$ adds $\\varepsilon_{u,pq}:=c_{u,pq}^2$ to the error.",
+   "assumptions": [
+    {
+     "id": "Q1604",
+     "text": "Pruning each of the four 2-D Haar wavelet subbands of a weight matrix to the same target sparsity $s$ prevents high-energy low-frequency coefficients from dominating the budget and preserves localized high-frequency details."
+    }
+   ]
+  },
+  {
+   "id": "D75",
+   "kind": "design",
+   "title": "HWSP",
+   "text": "Compress every layer $k=1,\\dots,K$ to wavelet sparsity $s$ via $\\mathcal H(W_k)=(C_u)_{u=1}^4$, pruning each subband $u=1,\\dots,4$ ($L_u=n_k/4$) independently. Score each coefficient by $s_{u,pq}=|c_{u,pq}|=\\sqrt{\\varepsilon_{u,pq}}$, keep the $\\lfloor(1-s)L_u\\rfloor$ largest scores in $C_u$ unchanged ($\\hat c_{u,pq}=c_{u,pq}$), zero the remaining $L_u-\\lfloor(1-s)L_u\\rfloor$ entries, and set $\\hat W_k=\\mathcal H^{-1}(\\hat C)$, solving each subband's Frobenius surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I75",
+   "kind": "implementation",
+   "title": "HWSP",
+   "text": "Because $\\mathcal H(W_k)$ depends only on $W_k$, no calibration data are read and no forward pass is run. For each layer $k=1,\\dots,K$ (reflect-padding odd $\\dout$ or $\\din$ by one row or column and cropping $\\hat W_k$ back), each subband $u$ keeps all entries with $|c_{u,pq}|\\ge\\tau_u$ at its $k_u$-th largest magnitude $\\tau_u$ ($k_u:=\\max(\\lfloor(1-s)L_u\\rfloor,1)$, keeping ties), and the dense reconstruction $\\hat W_k=\\mathcal H^{-1}(\\hat C)$ is written back in place.",
+   "specifics": "No calibration data or forward passes (CALIBRATION = False, KIND = \"wavelet-sparse\", METHOD = \"per_subband\"); 1-level 2-D Haar transform, per-subband thresholding, and inverse transform evaluated in fp32 on 2x2 weight blocks (with 1-row/col reflect padding and output cropping if dout or din is odd) and cast back to fp16; each subband keeps k = max(int(L_u * (1 - s)), 1) coefficients via |c_u| >= topk(|c_u|, k).values[-1] (retaining ties at the threshold); stored wavelet-coefficient ratio 0.5 on LLaMA-7B while reconstructed dense weights have ~0% zeros.",
+   "assumptions": [],
+   "code": "code.py"
+  }
+ ],
+ "id": "C75",
+ "method": "HWSP",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-26 13:59 from removed/HWSP"
+}

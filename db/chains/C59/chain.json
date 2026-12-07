@@ -1,0 +1,82 @@
+{
+ "title": "Thanos: block-suffix multi-weight OBS pruning with a dynamic global-residual Wanda mask",
+ "short": "Thanos",
+ "parent": "C1",
+ "branch_from": "C1/1.2",
+ "change": {
+  "assumption": "Q1386",
+  "action": "replaced",
+  "summary": "Instead of greedily eliminating one column at a time, each row jointly eliminates all masked weights in a column block while adjusting the remaining column suffix."
+ },
+ "paper": {
+  "title": "Thanos: A Block-wise Pruning Algorithm for Efficient Large Language Model Compression",
+  "authors": "Ilin & Richtarik",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2504.05346"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I59, R1\n  collect inputs X_k of linear layers k in block b from C through pruned blocks 1..b-1  # C1/1.1, I59, R1\n  for each linear layer k in block b (target sparsity s):  # C1/S1, C1/1.2, Q1\n    s_j <- (1/N) ||X_{j,:}||_2^2;  H <- (2/N) X_k X_k^T + lambda_k I;  z <- 0  # I59, R2\n    for each column block B_m = {j_1, ..., j_2} with suffix A_m = {j_1, ..., d_in}:  # 59.1, Q1386\n      S_m <- ((H)_{A_m, A_m})^{-1}  # 59.1, I59\n      score (i, j) in {1..d_out} x A_m by a_{ij} = |w_{ij}| sqrt(s_j) on updated W_{:, A_m}  # 59.2, Q1387\n      mark the r_m = floor(s n_k) - z lowest a_{ij} in W_{:, A_m}; slice to B_m for Q_i  # 59.2, Q1388\n      for each row i: w_{i, A_m} <- w_{i, A_m} - w_{i, Q_i} ((S_m)_{Q_i, Q_i})^{-1} (S_m)_{Q_i, :}; w_{i, Q_i} <- 0  # 59.1, D59\n      z <- z + sum_i |Q_i|  # 59.2, D59\n  propagate C through pruned block b  # I59, R1",
+ "core_code": [
+  "thanos_snap",
+  "_unstructured",
+  "_solve_rows"
+ ],
+ "paper_vs_code": "The paper states a column block size of B = 128 for unstructured pruning, whereas the official main.py call runs blocksize = 512 (with row batch size v_blocksize = 256). The code also zeroes dead input channels, adds 1% mean-diagonal damping to the Gram matrix before inversion, and explicitly zeroes masked weights after each block's linear-system update.",
+ "nodes": [
+  {
+   "id": "59.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Block-suffix multi-weight OBS elimination",
+   "text": "Split $\\{1,\\dots,\\din\\}$ into blocks $B_m=\\{j_1,\\dots,j_2\\}$ ($j_1=mB+1,j_2=\\min((m+1)B,\\din)$) with adjustable suffix $A_m:=\\{j_1,\\dots,\\din\\}$ and $S_m:=(\\Sigma_k)_{A_m A_m}^{-1}$. In row $i$, zeroing $Q_i\\subseteq B_m$ while adjusting $A_m$ to minimise $(w_{i,A_m}-\\hat w_{i,A_m})(\\Sigma_k)_{A_m A_m}(w_{i,A_m}-\\hat w_{i,A_m})^\\top$ changes $w_{i,A_m}$ by $-w_{i,Q_i}((S_m)_{Q_i Q_i})^{-1}(S_m)_{Q_i,:}$.",
+   "assumptions": [
+    {
+     "id": "Q1386",
+     "text": "Processing input channels in contiguous blocks of $B$ columns and jointly zeroing each row's masked weights in a block while adjusting only the remaining suffix of columns so all rows share one inverse sub-Gram matrix incurs negligible extra error."
+    }
+   ]
+  },
+  {
+   "id": "59.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Dynamic global-residual diagonal mask",
+   "text": "Zeroing $w_{ij}$ alone in $\\|(W_k-\\hat W_k)X_k\\|_F^2$ has root error $a_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$. At block $B_m$ with $z_m$ weights already zeroed ($z_0=0$), let $\\hat M^{(m)}\\in\\{0,1\\}^{\\dout\\times|A_m|}$ mark the $r_m:=\\lfloor sn_k\\rfloor-z_m$ lowest $a_{ij}$ across updated $W_{:,A_m}$; restricting $\\hat M^{(m)}$ to $B_m$ gives $Q_i=\\{j\\in B_m:\\hat M^{(m)}_{i,j-j_1+1}=1\\}$ and $z_{m+1}=z_m+\\sum_{i=1}^{\\dout}|Q_i|$.",
+   "assumptions": [
+    {
+     "id": "Q1387",
+     "text": "Scoring remaining weights by their uncompensated single-weight root error $|w_{ij}|\\,\\|X_{j,:}\\|_2$ under a diagonal Gram approximation ranks candidates for joint multi-weight row elimination without combinatorial subset search."
+    },
+    {
+     "id": "Q1388",
+     "text": "At each $B$-column block, marking the $\\lfloor sn_k\\rfloor-z$ lowest scores across all remaining columns (for $z$ weights already zeroed) and pruning only those in the block adapts the mask to weight updates while reaching layer sparsity $s$."
+    }
+   ]
+  },
+  {
+   "id": "D59",
+   "kind": "design",
+   "title": "Thanos",
+   "text": "Prune each layer $k=1,\\dots,K$ to sparsity $s$ over blocks $B_m=\\{mB+1,\\dots,\\min((m+1)B,\\din)\\}$ with suffix $A_m=\\{mB+1,\\dots,\\din\\}$, $S_m=(\\Sigma_k)_{A_m A_m}^{-1}$ and $z_0=0$. At block $B_m$, score updated $W_{:,A_m}$ by $a_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, mark the $r_m=\\lfloor sn_k\\rfloor-z_m$ lowest in $W_{:,A_m}$ to form $Q_i\\subseteq B_m$, set $z_{m+1}=z_m+\\sum_i|Q_i|$, update $w_{i,A_m}\\gets w_{i,A_m}-w_{i,Q_i}((S_m)_{Q_i Q_i})^{-1}(S_m)_{Q_i,:}$ and zero $w_{i,Q_i}$, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I59",
+   "kind": "implementation",
+   "title": "Thanos",
+   "text": "Process blocks $b=1,\\dots,L$ in order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through pruned blocks $1,\\dots,b-1$ (block $b$ dense) and replace $X_k$. Over the $N$ windows, accumulate $\\frac1N\\|\\tilde X_{j,:}\\|_2^2$ for $a_{ij}$ and $\\tilde H_k:=\\frac2N\\tilde X_k\\tilde X_k^\\top$. Damp $\\tilde H_k$ once by $\\lambda_k I$, a small fraction of its mean diagonal, and invert $(\\tilde H_k)_{A_m A_m}$ directly at each block suffix $A_m$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); running window averages H = (2 / N) \\tilde X_k \\tilde X_k^T and scaler_row = (1 / N) ||\\tilde X_{j,:}||_2^2 in fp32 (allow_tf32 = False); dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0; damping factor percdamp = 0.01 of mean diagonal; column block size B = 512 (main.py default; paper text says 128), row batch size V = 256, perc_outliers = 0.0; global residual mask via torch.topk(..., largest=False) on flattened fp32 scores over A_m; per-row systems padded to max_i |Q_i| with identity and solved via batched fp32 torch.linalg.solve, re-inverting H[i2:, i2:] after each block.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C59",
+ "method": "Thanos",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:44 from papers/Thanos"
+}

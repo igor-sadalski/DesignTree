@@ -1,0 +1,66 @@
+{
+ "title": "Free-Lunch, local decoder-block weight reconstruction toward dense targets after Wanda pruning",
+ "short": "Free-Lunch",
+ "parent": "C51",
+ "branch_from": "C51/51.1",
+ "change": {
+  "assumption": "Q1694",
+  "action": "replaced",
+  "summary": "Replaces clipped linearly-decayed AdamW on sparse-propagated targets with unclipped warmup-decay Adam block reconstruction toward dense-stream block outputs."
+ },
+ "paper": {
+  "title": "A Free Lunch in LLM Compression: Revisiting Retraining after Pruning",
+  "authors": "Wagner, Roux, Zimmer & Pokutta",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2510.14444"
+ },
+ "pseudocode": " X_hat, X_dense = C, C                                                 # C20/S20, I79, R1, R1387\n for decoder block b = 1 .. L:\n   Y_b = F_b(X_dense; W_b, g_b)                                        # C20/S20, I79, R1387\n   for linear layer k in B_b:\n     sq_j = mean_n(||X_hat_{k,j,:}^{(n)}||_2^2); s_ij = |w_ij| * sqrt(sq_j)  # C51/51.1, D79, I79, R1\n     M_k = ones_like(W_k); M_k[row_bottom_k(s_ij, floor(s * d_in))] = 0      # C51/51.1, D79, Q7, Q247\n     W_k <- W_k * M_k                                                  # C51/51.1, D79, Q1146\n   for t = 0 .. E * ceil(N / B_w) - 1 (batch u = t mod ceil(N / B_w)):\n     loss = mse(F_b(X_hat^{(u)}; {W_k * M_k}, g_b), Y_b^{(u)})         # C51/51.1, 79.1, I79\n     step (W_b, g_b) by Adam with linear warmup-decay lr eta_t (GradScaler)  # 79.1, D79, I79, Q1694\n   for linear layer k in B_b: W_k <- W_k * M_k                         # D79, I79\n   X_hat <- F_b(X_hat; {W_k}, g_b); X_dense <- Y_b                     # I79, R1, R1387",
+ "core_code": [
+  "prune_model",
+  "wanda_prune_mask",
+  "reconstruct_block"
+ ],
+ "paper_vs_code": "The paper sweeps learning rate in {1e-6, 5e-6, 1e-5, 5e-5, 1e-4} and epochs in {1, 5, 10} on test perplexity without reporting per-model selections, whereas the code fixes lr = 5e-5 and E = 5 epochs. The paper's default method uses Wanda on 1024 C4 windows and mixed propagation (pruned-prefix inputs, dense-prefix targets), whereas main.py and example_config.txt in the official repository default to magnitude, 128 samples, 3 epochs, or dense propagation.",
+ "nodes": [
+  {
+   "id": "79.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Warmup-decay mini-batch Adam block reconstruction",
+   "text": "From $\\tilde\\theta_b=(\\mathcal W_b,g_b)$, cycle $E$ epochs over $N_b:=\\lceil N/B_w\\rceil$ batches $\\mathcal B_u\\subset\\mathcal C$ ($M_u$ tokens, $u=t\\bmod N_b$, $T_s=EN_b$). For $t=0,\\dots,T_s-1$ ($T_w:=\\lfloor\\rho_w T_s\\rfloor$), step $\\tilde\\theta_b$ by Adam on $f_b^{(t)}:=\\frac{1}{dM_u}\\sum_{n\\in\\mathcal B_u}\\|F_b(X_{\\mathcal B_b}^{(n)};\\{\\tilde W_k\\odot M_k\\},\\hat g_b)-Y_{\\mathcal B_b}^{(n)}\\|_F^2$ at rate $\\eta_t=\\eta_0\\frac{t}{T_w}$ ($t\\lt T_w$) or $\\eta_0\\frac{T_s-t}{T_s-T_w}$ ($t\\ge T_w$).",
+   "assumptions": [
+    {
+     "id": "Q1694",
+     "text": "Running $T_s$ unclipped mini-batch Adam steps with a linear warmup-decay learning-rate schedule from the dense block parameters converges to a low-error solution of the masked block reconstruction objective."
+    }
+   ]
+  },
+  {
+   "id": "D79",
+   "kind": "design",
+   "title": "Free-Lunch",
+   "text": "In block $b=1,\\dots,L$, prune each layer $k\\in\\mathcal B_b$ to sparsity $s$ in each row $i=1,\\dots,\\dout$: score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, zero the $\\lfloor s\\din\\rfloor$ lowest in row $i$ ($M_{k,ij}=0$) and set $M_{k,ij}=1$ on the rest. From $\\tilde\\theta_b=(\\mathcal W_b,g_b)$, run $T_s=EN_b$ Adam steps at warmup-decay rate $\\eta_t$ on $f_b^{(t)}$, then set $\\hat W_k=\\tilde W_k\\odot M_k$ and keep $\\hat g_b$, solving the block surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I79",
+   "kind": "implementation",
+   "title": "Free-Lunch",
+   "text": "For $b=1,\\dots,L$, $\\tilde X_{\\mathcal B_b}$ (from blocks $\\lt b$) replaces $X_{\\mathcal B_b}$ in $f_b^{(t)}$ and $\\frac1N\\|\\tilde X_{j,:}\\|_2^2$, while dense $X_{\\mathcal B_b}$ gives $Y_{\\mathcal B_b}=F_b(X_{\\mathcal B_b};\\mathcal W_b)$. Train fp32 block $b$ under fp16 autocast: scale $f_b^{(t)}$ by $S_a$, divide gradients by $S_a$, and halve $S_a$ (skipping Adam, stepping $\\eta_t$) if non-finite or double $S_a$ every $K_g$ finite steps.",
+   "specifics": "N = 1024 2048-token C4 train windows (128 standard seed-0 windows plus 896 random C4-train crops from llama-7b_elsa_windows.npy); PRUNE_METHOD = \"wanda\", BLOCK_SIZE = 1; squared channel norms accumulated in fp32 on the pruned stream as the mean over windows of token-summed squares, row threshold at the int(din * s) lowest fp32 scores via stable sort; mixed propagation (pruned-stream block inputs, dense-stream block targets); all 7 linear layers and 2 RMSNorm weights per block trained in fp32 with CUDA fp16 autocast forwards and fp32 MSE; E = 5 epochs, batch size B_w = 2 windows (512 batches/epoch, T_s = 2560 steps/block in fixed order); AdamW lr eta_0 = 5e-5, warmup_ratio rho_w = 0.1 (T_w = 256), linear decay to 0, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.0, no gradient clipping; per-block GradScaler init S_a = 65536.0, growth 2.0 every K_g = 2000 finite steps, backoff 0.5 on inf/nan; final block cast back to fp16.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R1387",
+     "text": "Matching each block's output on the pruned-prefix inputs $\\tilde X_{\\mathcal B_b}$ to the dense block's output $Y_{\\mathcal B_b}=F_b(X_{\\mathcal B_b};\\mathcal W_b)$ on the dense-prefix inputs $X_{\\mathcal B_b}$ corrects upstream activation drift."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C79",
+ "method": "Free-Lunch",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-26 14:17 from papers/Free-Lunch"
+}

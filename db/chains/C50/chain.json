@@ -1,0 +1,82 @@
+{
+ "title": "ROSE, SparseGPT with two-level column and block reordering by pre-pruning loss on columnar layers",
+ "short": "ROSE",
+ "parent": "C1",
+ "branch_from": "C1/1.4",
+ "change": {
+  "assumption": "Q1145",
+  "action": "added",
+  "summary": "In layers whose block-wise pre-pruning loss varies strongly across column blocks, columns within each block and blocks are reordered by descending estimated pruning loss before suffix elimination so high-error columns are compensated by more remaining weights."
+ },
+ "paper": {
+  "title": "ROSE: Reordered SparseGPT for More Accurate One-Shot Large Language Models Pruning",
+  "authors": "Su & Wang",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2603.05878"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I50, R1\n  collect layer inputs X_k, Gram H_k = (2/N) X_k X_k^T and channel scalers s_j on C  # C1/S1, I50\n  for each linear layer k in block b:  # C1/1.2, Q1\n    for each B-column block B_b, score a_{ij} = |w_{ij}| sqrt(s_j) and keep lowest floor(s d_out |B_b|) in P_b  # 50.1, 50.2, Q4\n    set column loss l_j = sum_{i:(i,j) in P_b} a_{ij} and block loss L_b = sum_{j in B_b} l_j  # 50.2, Q1145\n    if (max_b L_b - min_b L_b) / max_b L_b > eta, sort columns in each B_b by l_j and blocks by L_b into P_k; else P_k = I  # 50.2, Q1145\n    permute W'_k = W_k P_k and H'_k = P_k^T H_k P_k, damp H'_k by lambda_k I and factor (H'_k)^{-1} = U^T U  # C1/1.4, 50.1, I50, Q3, R2\n    for each B-column block B_b of W'_k:  # D50, Q4\n      mask the floor(s d_out |B_b|) lowest scores (w'_{ij})^2 / U_{jj}^2 in W'_{:, B_b}  # C1/1.3, C1/1.4, D50, Q2, Q5\n      for j in B_b: zero masked w'_{ij} and update w'_{i, j+1:d_in} -= (w'_{ij} / U_{jj}) U_{j, j+1:d_in}  # C1/1.4, D50, Q3\n    unpermute hat W_k = W'_k P_k^T  # 50.1, D50",
+ "core_code": [
+  "column_order",
+  "sparsegpt",
+  "prune",
+  "_update"
+ ],
+ "paper_vs_code": "To test for a columnar layer, the paper divides $\\max_b L_b-\\min_b L_b$ by the mean block loss $\\operatorname{mean}_b L_b$, whereas the code divides by $\\max_b L_b$. For the pre-pruning channel norm, the paper uses $\\|X_{j,:}\\|_2$, whereas the code accumulates $\\frac1n\\|\\hat X_{j,:}^{(n)}\\|_2^2$ on window inputs already rescaled by $\\sqrt{2/n}$, giving $\\sqrt{\\frac2N\\sum_{n=1}^N\\frac1n\\|X_{j,:}^{(n)}\\|_2^2}$.",
+ "nodes": [
+  {
+   "id": "50.1",
+   "kind": "step",
+   "step_kind": "exact",
+   "title": "Permuted column-suffix reconstruction",
+   "text": "For a permutation matrix $P_k\\in\\{0,1\\}^{\\din\\times\\din}$, setting $W'_k:=W_k P_k$, $\\Sigma'_k:=P_k^\\top\\Sigma_k P_k$ and $\\hat W_k=\\hat W'_k P_k^\\top$ preserves $\\|\\hat W_k\\|_0$ and $\\|(W_k-\\hat W_k)X_k\\|_F^2=\\sum_{i=1}^{\\dout}(w'_i-\\hat w'_i)\\Sigma'_k(w'_i-\\hat w'_i)^\\top$. With $(\\Sigma'_k)^{-1}=U^\\top U$, eliminating column $j$ of $W'_k$ updates the $\\din-j$ suffix columns by $-\\frac{w'_{ij}}{U_{jj}}U_{j,j+1:\\din}$, while zeroing $w_{ij}$ alone has root error $a_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$.",
+   "why": "Every permutation matrix satisfies $P_k P_k^\\top=I$, so $(W_k-\\hat W'_k P_k^\\top)X_k=(W_k P_k-\\hat W'_k)P_k^\\top X_k$ with Gram matrix $P_k^\\top\\Sigma_k P_k$, and zeroing $w_{ij}$ alone changes $w_i X_k$ by $w_{ij}X_{j,:}$.",
+   "assumptions": []
+  },
+  {
+   "id": "50.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Pre-pruning loss two-level reordering",
+   "text": "On blocks $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$, let $\\mathcal P_b$ hold the $\\lfloor s\\dout|B_b|\\rfloor$ lowest $a_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ in $W_{:,B_b}$, with column loss $l_j:=\\sum_{i:(i,j)\\in\\mathcal P_b}a_{ij}$ ($j\\in B_b$) and block loss $L_b:=\\sum_{j\\in B_b}l_j$. If $\\tau_k:=\\frac{\\max_b L_b-\\min_b L_b}{\\max_b L_b}\\gt\\eta$ ($\\eta\\in(0,1)$), form $P_k$ by sorting columns in each $B_b$ by descending $l_j$ and blocks by descending $L_b$; else $P_k=I$.",
+   "assumptions": [
+    {
+     "id": "Q4"
+    },
+    {
+     "id": "Q1145",
+     "text": "Each block's $\\lfloor s\\dout|B_b|\\rfloor$ smallest $|w_{ij}|\\,\\|X_{j,:}\\|_2$ heuristically estimate column and block losses, so sorting both by descending loss when relative block-loss range exceeds $\\eta$ prunes high-error columns first."
+    }
+   ]
+  },
+  {
+   "id": "D50",
+   "kind": "design",
+   "title": "ROSE",
+   "text": "In layer $k$, from $a_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, $l_j,L_b,\\tau_k$, set $P_k$, $W'_k=W_k P_k$ and $(P_k^\\top\\Sigma_k P_k)^{-1}=U^\\top U$. Prune $W'_k$ to sparsity $s$ over blocks $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$: score updated $W'_{:,B_b}$ by $s_{ij}=(w'_{ij})^2/U_{jj}^2$, mask the $\\lfloor s\\dout|B_b|\\rfloor$ lowest, and for $j\\in B_b$ in order zero masked $w'_{ij}$ and add $-\\frac{w'_{ij}}{U_{jj}}U_{j,j+1:\\din}$ to $w'_{i,j+1:\\din}$. Set $\\hat W_k=\\hat W'_k P_k^\\top$, solving the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q5"
+    }
+   ]
+  },
+  {
+   "id": "I50",
+   "kind": "implementation",
+   "title": "ROSE",
+   "text": "Process blocks $b=1,\\dots,L$ in order; inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$ (block $b$ dense) replace $X_k$. Across $c_n\\in\\mathcal C$ ($n=1,\\dots,N$), scaling $\\tilde X_k^{(n)}$ by $\\sqrt{2/n}$ in the running mean gives $\\tilde H_k=\\frac2N\\tilde X_k\\tilde X_k^\\top$ and $\\tilde s_j=\\frac2N\\sum_n\\frac1n\\|\\tilde X_{j,:}^{(n)}\\|_2^2$, using $\\sqrt{\\tilde s_j}$ for $\\|X_{j,:}\\|_2$ in $a_{ij}$. Before $U$, $P_k^\\top\\tilde H_k P_k$ is damped by $\\lambda_k I$, a small fraction of its mean diagonal.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); running window averages H = (2 / N) \\tilde X_k \\tilde X_k^T and scaler \\tilde s_j = (2 / N) \\sum_{n=1}^N ||\\tilde X_{j,:}^{(n)}||_2^2 / n in fp32 (TF32 disabled); column block size B = 128, columnar relative-range threshold eta = 0.5 (strict > on (max - min) / max), damping factor percdamp = 0.01 of mean diagonal; dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0 on permuted H and W; pre-pruning and per-block pruning thresholds by <= at index int(dout * |B_b| * s) of flattened sorted fp32 scores.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C50",
+ "method": "ROSE",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:34 from papers/ROSE"
+}

@@ -1,0 +1,20 @@
+{
+ "chain": "C43",
+ "run": "EPTS__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000041692368,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.082723140716553,
+ "ppl_c4": 9.078083038330078,
+ "code_sha": "e62291d14874d833480d6068297fa1787cf5692d568d345f35afa612afd56c72",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/EPTS/code.py",
+ "finished": "2026-11-25 01:04:18",
+ "prune_s": 6343.616991407005,
+ "peak_gpu_gb": 19.095763968,
+ "se_wikitext2": 0.13035920691500538,
+ "se_c4": 0.20326072407960977,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/EPTS__llama-7b__unstructured__sp50__seed0/result.json"
+}

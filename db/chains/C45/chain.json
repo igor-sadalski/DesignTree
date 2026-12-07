@@ -1,0 +1,100 @@
+{
+ "title": "NeuronAl, two-stage block and row sparsity search by neuron alignment on Wanda",
+ "short": "NeuronAl",
+ "parent": "C6",
+ "branch_from": "C6/6.1",
+ "change": {
+  "assumption": "Q995",
+  "action": "added",
+  "summary": "Each output row of a linear layer is assigned its own target sparsity whose mean across the layer's rows equals the block sparsity, rather than pruning every row to the block sparsity."
+ },
+ "paper": {
+  "title": "Zeroth-Order Adaptive Neuron Alignment Based Pruning without Re-Training",
+  "authors": "Cunegatti, Custode & Iacca",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2411.07066"
+ },
+ "pseudocode": "Capture block-1 inputs on search subset C_lambda (first N_search windows of C)  # I45, R964\nFor lambda in Lambda_B:\n  Set s_b(lambda) = clip(s - lambda + 2*lambda*(b - 1)/(L - 1), s_min, s_max) for b = 1..L  # 45.2, Q15, Q996, I45\n  Sequential pass on C_lambda: in block b, get dense norms a_k, zero floor(s_b*d_in) lowest |w_ij|*a_{k,j} per row, get sparse norms a_hat_k, restore W_k  # 45.1, 45.2, R1\n  Accumulate J(lambda) = sum_k ||a_k/||a_k||_1 - a_hat_k/||a_hat_k||_1||_2 / d_in and shifts d_k = a_k - a_hat_k  # 45.2, Q997\nPick lambda* = argmin_lambda J(lambda) and take d_k at lambda*  # 45.2, D45\nFor mu in Lambda_R:\n  For each k in B_b (b < L), map consumer shift u = d_{c(k)} to s_{k,i}(mu) = clip(s_b(lambda*) - g_i + bar_g, s_min, s_max) (s_L(lambda*) in B_L)  # 45.3, Q995, Q998, I45\n  Sequential pass on C_lambda keeping floor((1 - s_{k,i}(mu))*d_in) largest |w_ij|*a_{k,j} per row i to evaluate J(mu)  # 45.1, 45.3, D45, R1\nPick mu* = argmin_mu J(mu)  # 45.3, D45\nSequential pass on full C: in each layer k and row i, keep floor((1 - s_{k,i}(mu*))*d_in) largest |w_ij|*||X_tilde_{j,:}||_2 and zero the rest  # 45.1, D45, I45, R1",
+ "core_code": [
+  "prune_model",
+  "_evaluate",
+  "block_distribution",
+  "row_distribution"
+ ],
+ "paper_vs_code": "Paper Eqs. (2)-(3) and Algorithm 1 define neuron alignment from separate dense and sparse full-model passes summed per sample, whereas the code evaluates candidates block-by-block on the sparse stream using root-mean-square channel norms over all 8 search windows (running each block dense, then Wanda-pruned to get sparse norms and the next block's inputs, then restoring weights). Because input channel norms have length d_in rather than d_out, each layer in blocks 1..L-1 takes its row alignment vector from the input shift of its downstream consumer layer (while block L stays uniform), and all candidate sparsities are clipped to [0.01, 0.99] without re-centring.",
+ "nodes": [
+  {
+   "id": "45.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Diagonal row-budgeted layer reconstruction",
+   "text": "With $\\Sigma_k=\\operatorname{diag}(\\|X_{1,:}\\|_2^2,\\dots,\\|X_{\\din,:}\\|_2^2)$ and row target sparsities $s_{k,i}\\in(0,1)$ satisfying $\\frac{1}{\\dout}\\sum_{i=1}^{\\dout}s_{k,i}=s_b$ for each $k\\in\\mathcal B_b$, each layer problem decouples into $\\dout$ row problems $\\min_{\\hat w_i}\\sum_{j=1}^{\\din}(w_{ij}-\\hat w_{ij})^2\\|X_{j,:}\\|_2^2$ subject to $\\|\\hat w_i\\|_0\\le(1-s_{k,i})\\din$. Kept weights stay $\\hat w_{ij}=w_{ij}$ and zeroing $w_{ij}$ adds error $\\varepsilon_{ij}:=w_{ij}^2\\|X_{j,:}\\|_2^2$.",
+   "assumptions": [
+    {
+     "id": "Q6"
+    },
+    {
+     "id": "Q995",
+     "text": "Each output row $i=1,\\dots,\\dout$ of a linear layer $k\\in\\mathcal B_b$ is pruned to a row-specific target sparsity $s_{k,i}$ whose mean over the $\\dout$ rows of that layer equals the block sparsity $s_b$."
+    }
+   ]
+  },
+  {
+   "id": "45.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Linear block schedule and alignment search",
+   "text": "For $\\lambda\\in\\Lambda_B$, set $s_b(\\lambda):=s-\\lambda+2\\lambda\\frac{b-1}{L-1}$ ($b=1,\\dots,L$). Let $a_k,\\hat a_k\\in\\mathbb R^{\\din}$ be layer $k$'s input channel $\\ell_2$-norms when block $b$ runs dense vs. pruned to $\\mathcal S=\\{s_{k,i}\\}$ after pruned blocks $\\lt b$, and $\\mathcal J(\\mathcal S):=\\sum_{k=1}^K\\frac{1}{\\din}\\|\\frac{a_k}{\\|a_k\\|_1}-\\frac{\\hat a_k}{\\|\\hat a_k\\|_1}\\|_2$. Pick $\\lambda^*:=\\arg\\min_{\\lambda\\in\\Lambda_B}\\mathcal J(\\{s_b(\\lambda)\\})$ and $d_k:=a_k-\\hat a_k$ at $\\lambda^*$.",
+   "assumptions": [
+    {
+     "id": "Q996",
+     "text": "Heuristically increasing block sparsity linearly with depth $b=1,\\dots,L$ across $[s-\\lambda,s+\\lambda]$ ($\\lambda\\gt 0$) prunes deeper, more redundant decoder blocks more aggressively while preserving mean sparsity $s$."
+    },
+    {
+     "id": "Q997",
+     "text": "Minimising the mean $\\ell_2$ distance between dense-block and pruned-block $\\ell_1$-normalised input channel norms across all $K$ linear layers over a finite candidate grid is a heuristic zeroth-order proxy for preserving model representations."
+    }
+   ]
+  },
+  {
+   "id": "45.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Consumer-aligned row sparsity allocation",
+   "text": "For $b\\lt L$, map $k\\in\\mathcal B_b$ to its consumer $c(k)$ ($q,k,v\\mapsto o$; $o\\mapsto\\text{gate}$; $\\text{gate},\\text{up}\\mapsto\\text{down}$; $\\text{down}\\mapsto\\text{next }q$) with $u:=d_{c(k)}\\in\\mathbb R^{\\dout}$. For $\\mu\\in\\Lambda_R$, with $g_i:=2\\mu\\frac{u_i-\\min_p u_p}{\\max_p u_p-\\min_p u_p}$ of mean $\\bar g$, set $s_{k,i}(\\mu):=s_b(\\lambda^*)-g_i+\\bar g$ ($s_b(\\lambda^*)$ if $b=L$, $\\sum_p u_p=0$, or $\\max_p u_p=\\min_p u_p$) and $\\mu^*:=\\arg\\min_{\\mu\\in\\Lambda_R}\\mathcal J(\\{s_{k,i}(\\mu)\\})$.",
+   "assumptions": [
+    {
+     "id": "Q998",
+     "text": "Heuristically mapping the dense-to-pruned input channel norm shift of layer $k$'s downstream consumer layer affinely into $[s_b-\\mu,s_b+\\mu]$ ($\\mu\\ge 0$), with row sparsity decreasing in the shift, assigns more capacity to misaligned output rows."
+    }
+   ]
+  },
+  {
+   "id": "D45",
+   "kind": "design",
+   "title": "NeuronAl",
+   "text": "Score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$. Find $\\lambda^*\\in\\Lambda_B$ minimising $\\mathcal J(\\{s_b(\\lambda)\\})$ (zeroing the $\\lfloor s_b(\\lambda)\\din\\rfloor$ lowest $s_{ij}$ per row) for $d_k$, then $\\mu^*\\in\\Lambda_R$ minimising $\\mathcal J(\\{s_{k,i}(\\mu)\\})$. Prune layer $k\\in\\mathcal B_b$ (sparsity $s_b(\\lambda^*)$) in each row $i$: keep the $\\lfloor(1-s_{k,i}(\\mu^*))\\din\\rfloor$ largest $s_{ij}$ at $\\hat w_{ij}=w_{ij}$ and zero the rest, solving each row's surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I45",
+   "kind": "implementation",
+   "title": "NeuronAl",
+   "text": "Clip all $s_b(\\lambda)$ and $s_{k,i}(\\mu)$ to $[s_{\\min},s_{\\max}]$ without re-centring. Run both searches on the first $N_{\\text{search}}$ sequences $\\mathcal C_\\lambda\\subset\\mathcal C$ and the final pass on all $\\mathcal C$. Each pass processes blocks $b=1,\\dots,L$ in order on inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$: dense block $b$ gives $a_k$ and $\\|\\tilde X_{j,:}\\|_2$, and during search pruning block $b$ gives $\\hat a_k$ and block $b+1$'s inputs before restoring $W_k$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0), search subset N_search = 8 (first 8 windows); Lambda_B = {0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1, 0.12, 0.15, 0.2, 0.25} for s < 0.8 (0.25 omitted for s >= 0.8), Lambda_R = {0.0} union Lambda_B; sparsity clip range [s_min, s_max] = [0.01, 0.99] without re-centring; squared channel norms accumulated in fp32 as the mean over windows of token-summed squares; row_distribution computed in fp64 from CPU fp32 alignment vectors; block search zeroes the first int(din * s_b) ascending stable-sorted fp32 scores per row, while row search and final pass keep the first int((1 - s_{k,i}) * din) descending stable-sorted fp32 scores per row.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R964",
+     "text": "Evaluating the neuron alignment objective on a subset $\\mathcal C_\\lambda\\subset\\mathcal C$ of $N_{\\text{search}}\\lt N$ calibration sequences suffices to select the block and row sparsity schedules before pruning on $\\mathcal C$."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C45",
+ "method": "NeuronAl",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:18 from papers/NeuronAl"
+}

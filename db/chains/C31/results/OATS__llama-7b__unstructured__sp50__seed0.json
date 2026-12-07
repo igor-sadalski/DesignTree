@@ -1,0 +1,19 @@
+{
+ "chain": "C31",
+ "run": "OATS__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 1.2592639330137578e-06,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.7020263671875,
+ "ppl_c4": 8.838329315185547,
+ "code_sha": "53cde64859bffc45b44195bde807bc42bd4a5b93997a771ba032ece63acdf237",
+ "date": "2026-11-24",
+ "finished": "2026-11-24 15:41:28",
+ "prune_s": 3244.7700042549986,
+ "peak_gpu_gb": 16.037945856,
+ "se_wikitext2": 0.12654524535241568,
+ "se_c4": 0.20676075898368346,
+ "kind": "sparse+lowrank",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/OATS__llama-7b__unstructured__sp50__seed0/result.json"
+}

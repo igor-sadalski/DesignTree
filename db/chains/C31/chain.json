@@ -1,0 +1,79 @@
+{
+ "title": "OATS: outlier-aware sparse plus low-rank decomposition via alternating thresholding",
+ "short": "OATS",
+ "parent": "C16",
+ "branch_from": "C16/16.1",
+ "change": {
+  "assumption": "Q6",
+  "action": "added",
+  "summary": "The input channels of each linear layer are assumed uncorrelated so the input Gram matrix reduces to its diagonal of squared channel norms, turning the layer problem into an input-scaled Frobenius sparse plus low-rank approximation."
+ },
+ "paper": {
+  "title": "OATS: Outlier-Aware Pruning Through Sparse and Low Rank Decomposition",
+  "authors": "Zhang & Papyan",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2409.13652"
+ },
+ "pseudocode": "for b = 1, ..., L in forward order:  # I31, R1\n  run block b on calibration inputs from compressed blocks 1..b-1 to collect d_j = ||\\tilde X_{j,:}||_2 / sqrt(N)  # C1/S1, Q6, I31, R1\n  for each linear layer k in block b with weight W_k in R^{dout x din}:  # C16/16.1, Q125\n    r_k = floor(\\gamma * (1 - s) * n_k / (dout + din)),  s_S = s + \\gamma * (1 - s)  # C16/16.1, Q126\n    D_k = diag(d_1, ..., d_{din}) (with d_j = 1 if d_j == 0),  \\tilde W_k = W_k D_k,  \\tilde S_k = 0  # 31.1, D31, I31\n    for t = 1, ..., T_alt:  # 31.2, Q576, D31\n      \\tilde L_k = TruncatedSVD(\\tilde W_k - \\tilde S_k, r_k)  # 31.2, D31, I31\n      \\tilde S_k = \\tilde W_k - \\tilde L_k  # 31.2, D31\n      in each row i = 1, ..., dout of \\tilde S_k, zero the floor(s_S * din) entries of smallest |(\\tilde S_k)_{ij}|  # 31.1, Q575, 31.2, D31\n    \\hat W_k = (\\tilde L_k + \\tilde S_k) D_k^{-1}  # 31.1, D31",
+ "core_code": [
+  "prune_model",
+  "altern_ls",
+  "svt",
+  "row_mask"
+ ],
+ "paper_vs_code": "The benchmarked code writes back the dense sum (\\tilde L_k + \\tilde S_k)D_k^{-1} in fp16 (the repository's evaluation-only compress=False path) while counting ||\\tilde S_k||_0 + r_k(\\dout+\\din) toward the stored parameter ratio, computes the rank-r_k truncated SVD via the top-r_k eigenvectors of the smaller fp64 Gram matrix, and sets d_j = 1 on zero-norm input channels.",
+ "nodes": [
+  {
+   "id": "31.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Input-scaled row-sparse RPCA objective",
+   "text": "With $\\Sigma_k=D_k^2$ for $D_k:=\\operatorname{diag}(\\|X_{1,:}\\|_2,\\dots,\\|X_{\\din,:}\\|_2)$ and row sparsity $s_S=s+\\gamma(1-s)$ in $S_k$, setting $\\tilde W_k:=W_k D_k$, $\\tilde S_k:=S_k D_k$ and $\\tilde L_k:=L_k D_k$ preserves rank and row support. This turns the layer problem into $\\min_{\\tilde S_k,\\tilde L_k}\\|\\tilde W_k-\\tilde S_k-\\tilde L_k\\|_F^2$ s.t. $\\operatorname{rank}(\\tilde L_k)\\le r_k$ and $\\|(\\tilde S_k)_{i,:}\\|_0\\le(1-s_S)\\din$, with $\\hat W_k=(\\tilde L_k+\\tilde S_k)D_k^{-1}$.",
+   "assumptions": [
+    {
+     "id": "Q6"
+    },
+    {
+     "id": "Q575",
+     "text": "In a sparse plus low-rank layer decomposition $\\hat W_k=S_k+L_k$, every output row $i=1,\\dots,\\dout$ of the sparse component $S_k$ is pruned to the same target sparsity as $S_k$."
+    }
+   ]
+  },
+  {
+   "id": "31.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Alternating SVD and row hard thresholding",
+   "text": "From $\\tilde S_k=0$, alternate $\\tilde L_k\\gets\\mathcal T_{r_k}(\\tilde W_k-\\tilde S_k)$ and $\\tilde S_k\\gets\\mathcal H_{s_S}(\\tilde W_k-\\tilde L_k)$ for $T_{\\text{alt}}$ steps: at fixed $\\tilde S_k$, the rank-$r_k$ truncated SVD $\\mathcal T_{r_k}$ minimises $\\|\\tilde W_k-\\tilde S_k-\\tilde L_k\\|_F^2$ over $\\operatorname{rank}(\\tilde L_k)\\le r_k$; at fixed $\\tilde L_k$, $\\mathcal H_{s_S}$ zeroes the $\\lfloor s_S\\din\\rfloor$ smallest-$|\\cdot|$ entries per row $i$, minimising the entrywise sum.",
+   "assumptions": [
+    {
+     "id": "Q576",
+     "text": "Alternating exact rank-$r_k$ truncated SVD updates of the low-rank term with exact row-wise hard-thresholding updates of the sparse term from an initially zero sparse term for a fixed number of iterations finds a near-optimal decomposition."
+    }
+   ]
+  },
+  {
+   "id": "D31",
+   "kind": "design",
+   "title": "OATS",
+   "text": "Compress each layer $k=1,\\dots,K$ to budget $(1-s)n_k$ with rank $r_k$ and row sparsity $s_S=s+\\gamma(1-s)$. From $\\tilde W_k=W_k D_k$ and $\\tilde S_k=0$, for $t=1,\\dots,T_{\\text{alt}}$ set $\\tilde L_k\\gets\\mathcal T_{r_k}(\\tilde W_k-\\tilde S_k)$, score $R:=\\tilde W_k-\\tilde L_k$ by $s_{ij}=|R_{ij}|$, and zero the $\\lfloor s_S\\din\\rfloor$ lowest scores in each row $i$ (keeping other $R_{ij}$) to form $\\tilde S_k$. Set $\\hat W_k=(\\tilde L_k+\\tilde S_k)D_k^{-1}$, solving the layer surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I31",
+   "kind": "implementation",
+   "title": "OATS",
+   "text": "Process blocks $b=1,\\dots,L$ in order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through compressed blocks $1,\\dots,b-1$ (block $b$ dense) and replace $X_k$. In $D_k$, $d_j:=\\frac{1}{\\sqrt{N}}\\|\\tilde X_{j,:}\\|_2$ replaces $\\|X_{j,:}\\|_2$ (with $d_j=1$ if $d_j=0$). Each $\\mathcal T_{r_k}(M)$ is computed as $U_r U_r^\\top M$ (or on $M^\\top$ if $\\dout\\gt\\din$) from the top-$r_k$ eigenvectors $U_r$ of $M M^\\top$, and $\\hat W_k$ is written back.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); rank ratio \\gamma = 0.3 (RANK_RATIO), alternating iterations T_alt = 80 (NUM_ITERS); squared channel norms accumulated in fp32 as the mean over windows of the sum of squared token activations, with d_j = 1 fallback when d_j^2 = 0; alternating loop in fp32 with smaller-side Gram matrix M M^T (or M^T M when dout > din) and torch.linalg.eigh in fp64; row threshold at the floor(din * s_S) lowest fp32 scores via stable sort; dense sum (\\tilde L_k + \\tilde S_k) D_k^{-1} cast to fp16, stored parameter ratio 0.5.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C31",
+ "method": "OATS",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:56 from papers/OATS"
+}

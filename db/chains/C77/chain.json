@@ -1,0 +1,113 @@
+{
+ "title": "PERP, one-shot magnitude pruning followed by MaskLoRA and selective parameter-efficient retraining",
+ "short": "PERP",
+ "parent": "C25",
+ "branch_from": "C25/25.1",
+ "change": {
+  "assumption": "P1243",
+  "action": "added",
+  "summary": "Fixes the sparsity mask in one shot by minimum Frobenius weight distortion and retrains only on the kept support, rather than jointly optimising masks and weights via ADMM."
+ },
+ "paper": {
+  "title": "PERP: Rethinking the Prune-Retrain Paradigm in the Era of LLMs",
+  "authors": "Zimmer, Andoni, Spiegel & Pokutta",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2312.15230"
+ },
+ "pseudocode": "for k = 1 .. K:\n  M_k <- 1(|W_k| > sort(vec(|W_k|))[floor(s * n_k)]);  W_k^(0) <- W_k o M_k          # S77, 77.1, Q1\n  init A_k ~ U(-1/sqrt(d_in), 1/sqrt(d_in)),  B_k <- 0                                # 77.2, 77.3, Q1663, Q1665\ninit A_h ~ U(-1/sqrt(d), 1/sqrt(d)),  B_h <- 0;  freeze phi_e                         # 77.2, 77.3, Q1664, Q1665\npsi <- ({A_k, B_k}_{k=1..K}, A_h, B_h, hat_phi_n)                                     # 77.2, 77.3\nfor t = 0 .. T_s - 1 on mini-batch B_t of C:\n  hat_W_k <- W_k^(0) + (alpha / r) * (B_k A_k) o M_k;  hat_W_h <- W_h + (alpha / r) * B_h A_h  # 77.2\n  g_t <- grad_psi L_{B_t}(hat_theta(psi));  tilde_g_t <- min(1, c_max / ||g_t||_2) * g_t       # 77.3, Q1666\n  eta_t <- eta_0 * (t / T_w if t < T_w else (T_s - t) / (T_s - T_w));  psi <- Adam(psi, tilde_g_t, eta_t)  # 77.3, I77\nfor k = 1 .. K:  hat_W_k <- W_k^(0) + (alpha / r) * (B_k A_k) o M_k                   # D77, I77\nhat_W_h <- W_h + (alpha / r) * B_h A_h;  return hat_theta                             # D77, I77",
+ "core_code": [
+  "magnitude_prune",
+  "forward",
+  "merge",
+  "prune_model"
+ ],
+ "paper_vs_code": "The paper's LLaMA-2-7B table lists 0.590% trainable parameters (counting only the 7 decoder MaskLoRA adapters) and tunes the learning rate over five values on 100 validation sequences using 8,000 padded single-document training samples. The code defaults also train an unmasked LoRA adapter on lm_head and all normalisation parameters at the fixed default learning rate 5e-4 over 8,000 packed 2048-token windows.",
+ "nodes": [
+  {
+   "id": "S77",
+   "kind": "surrogate",
+   "title": "Two-stage Frobenius mask and support-restricted calibration loss",
+   "text": "Select binary masks $M=(M_1,\\dots,M_K)$ ($M_k\\in\\{0,1\\}^{\\dout\\times\\din}$) on the dense weights by $\\min_{M:s(M)=s}\\sum_{k=1}^K\\|W_k-W_k\\odot M_k\\|_F^2$ with $s(M):=1-\\sum_{k=1}^K\\|M_k\\|_0/\\Nlin$. Then fix $M$ and retrain the kept weights and non-pruned parameters $\\hat\\phi$ via $\\min_{\\Delta W,\\hat\\phi}\\mathcal L_{\\mathcal C}(\\{(W_k+\\Delta W_k)\\odot M_k\\}_{k=1}^K,\\hat\\phi)$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "P1243",
+     "text": "Fixing binary masks $M_k$ in one shot before retraining and restricting weight updates to the kept support $\\hat W_k=(W_k+\\Delta W_k)\\odot M_k$ decouples combinatorial mask selection from calibration-loss optimisation."
+    },
+    {
+     "id": "P1244",
+     "text": "Selecting the initial masks $M_k$ by minimising the squared Frobenius weight distortion $\\sum_{k=1}^K\\|W_k-W_k\\odot M_k\\|_F^2$ retains enough task-informative features for subsequent retraining on $\\mathcal L_{\\mathcal C}$ to recover quality."
+    }
+   ]
+  },
+  {
+   "id": "77.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "One-shot layer-wise magnitude mask selection",
+   "text": "With equal sparsity $s$ in every linear layer $k=1,\\dots,K$, the mask problem decouples into $K$ layer problems $\\min_{M_k\\in\\{0,1\\}^{\\dout\\times\\din}}\\sum_{i=1}^{\\dout}\\sum_{j=1}^{\\din}w_{ij}^2(1-M_{k,ij})$ subject to $\\|M_k\\|_0\\le(1-s)n_k$. Each layer is minimised by setting $M_{k,ij}=0$ on the $\\lfloor sn_k\\rfloor$ smallest $|w_{ij}|$ ($1$ elsewhere), giving $W_k^{(0)}:=W_k\\odot M_k$.",
+   "assumptions": [
+    {
+     "id": "Q1"
+    }
+   ]
+  },
+  {
+   "id": "77.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "MaskLoRA and selective parameter-efficient reparameterisation",
+   "text": "Give layer $k$ rank-$r$ factors $B_k\\in\\mathbb R^{\\dout\\times r},A_k\\in\\mathbb R^{r\\times\\din}$ ($\\alpha\\gt 0$) masked in the forward pass as $\\hat W_k=W_k^{(0)}+\\frac{\\alpha}{r}(B_k A_k)\\odot M_k$. In $\\hat\\phi=(\\phi_e,\\hat\\phi_n,\\hat W_h)$, freeze embeddings $\\phi_e$, train normalisation and bias parameters $\\hat\\phi_n$, and parameterise the $V\\times d$ output head as $\\hat W_h=W_h+\\frac{\\alpha}{r}B_h A_h$ ($B_h\\in\\mathbb R^{V\\times r},A_h\\in\\mathbb R^{r\\times d}$).",
+   "assumptions": [
+    {
+     "id": "Q1663",
+     "text": "Parameterising each pruned layer's update as $\\frac{\\alpha}{r}B_k A_k$ ($\\operatorname{rank}\\le r,\\alpha\\gt 0$) masked by $M_k$ in the forward pass adapts kept weights in a low-rank subspace and merges into $W_k\\odot M_k$ without altering $M_k$."
+    },
+    {
+     "id": "Q1664",
+     "text": "Freezing token embeddings while updating only the normalisation and bias parameters and a rank-$r$ low-rank adapter on the dense output head realigns pruned representations on $\\mathcal L_{\\mathcal C}$ at minimal parameter overhead."
+    }
+   ]
+  },
+  {
+   "id": "77.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Clipped mini-batch Adam retraining with warmup-decay schedule",
+   "text": "With $\\psi:=(\\{A_k,B_k\\}_{k=1}^K,A_h,B_h,\\hat\\phi_n)$, draw $A_{k,ij}\\sim\\mathcal U(-\\din^{-1/2},\\din^{-1/2})$ and $A_{h,ij}\\sim\\mathcal U(-d^{-1/2},d^{-1/2})$, and set $B_k=0,B_h=0$. For $t=0,\\dots,T_s-1$ ($T_w:=\\lceil\\rho_w T_s\\rceil$) on $\\mathcal B_t\\subset\\mathcal C$, set $\\eta_t:=\\eta_0\\frac{t}{T_w}$ ($t\\lt T_w$) or $\\eta_0\\frac{T_s-t}{T_s-T_w}$ ($t\\ge T_w$), clip $g_t:=\\nabla_\\psi\\mathcal L_{\\mathcal B_t}(\\hat\\theta(\\psi))$ to $\\min(1,c_{\\max}/\\|g_t\\|_2)g_t$, and step $\\psi$ by Adam at rate $\\eta_t$.",
+   "assumptions": [
+    {
+     "id": "Q1665",
+     "text": "Initialising each low-rank input factor $A$ uniformly on $[-1/\\sqrt{d_{\\text{in}}},1/\\sqrt{d_{\\text{in}}}]$ and each output factor $B=0$ starts retraining exactly at the one-shot pruned model while breaking symmetry for gradient updates."
+    },
+    {
+     "id": "Q1666",
+     "text": "Running $T_s$ mini-batch Adam steps with global $\\ell_2$ gradient clipping at $c_{\\max}\\gt 0$ and a linear warmup-decay learning-rate schedule on $\\mathcal L_{\\mathcal C}(\\hat\\theta(\\psi))$ converges to low-loss adapter and normalisation weights."
+    }
+   ]
+  },
+  {
+   "id": "D77",
+   "kind": "design",
+   "title": "PERP",
+   "text": "In each layer $k=1,\\dots,K$ (sparsity $s$), score weights across $W_k$ by $s_{ij}=|w_{ij}|$ and zero the $\\lfloor sn_k\\rfloor$ lowest to form $M_k=\\mathbf 1(W_k^{(0)}\\ne 0)$ and $W_k^{(0)}=W_k\\odot M_k$. Set $\\hat W_k=W_k^{(0)}+\\frac{\\alpha}{r}(B_k A_k)\\odot M_k$ and $\\hat W_h=W_h+\\frac{\\alpha}{r}B_h A_h$, freeze $\\phi_e$, and train $\\psi=(\\{A_k,B_k\\},A_h,B_h,\\hat\\phi_n)$ for $T_s$ clipped Adam steps at rate $\\eta_t$ on $\\mathcal L_{\\mathcal B_t}$. Merge $\\hat W_k$ and $\\hat W_h$, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I77",
+   "kind": "implementation",
+   "title": "PERP",
+   "text": "Each layer $k$ is pruned in place in fp16 with no forward pass, and $M_k=\\mathbf 1(W_k^{(0)}\\ne 0)$ is recomputed each forward. Trainable parameters $\\psi$ are cast to fp32 and trained over $T_s$ batches of $K_{\\text{acc}}\\times B_{\\text{micro}}$ packed windows of $\\mathcal C$ with BOS/EOS token labels masked out. Forwards use fp16 autocast with loss scale $S_{\\text{amp}}$ (halved and step skipped if the unscaled clipped norm is non-finite, doubled every $K_{\\text{grow}}$ finite steps) before fp32 merge into fp16.",
+   "specifics": "One-shot magnitude pruning in fp16 by <= at index int(n_k * s) of flattened sorted |W_k|; LoRA rank r = 16, alpha = 32 (scaling = 2.0, dropout 0, generator seed 0), applied as MaskLoRA on the 7 decoder linears per block and standard LoRA on lm_head, plus all RMSNorm/LayerNorm parameters (and biases if present) in fp32; T_s = 1000 steps of K_acc = 4 x B_micro = 2 = 8 packed 2048-token C4-train windows (8,000 windows total, BOS/EOS labels set to -100) with gradient checkpointing; AdamW lr eta_0 = 5e-4, warmup_ratio rho_w = 0.1 (T_w = 100), linear decay to 0, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.0, max_grad_norm c_max = 1.0 (eps_clip = 1e-6); fp16 autocast with GradScaler init 65536.0, growth 2.0 every K_grow = 2000 finite steps, backoff 0.5; fp32 adapter products merged into fp16 weights and norm weights cast back to fp16.",
+   "assumptions": [
+    {
+     "id": "R1386",
+     "text": "Streaming packed calibration sequences from $\\mathcal C$ while masking beginning- and end-of-sequence token positions from the cross-entropy loss focuses retraining on in-document token predictions without repeating windows."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C77",
+ "method": "PERP",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-26 13:59 from papers/PERP"
+}

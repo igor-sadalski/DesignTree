@@ -1,0 +1,138 @@
+{
+ "title": "SparseGPT, column-blocked OBS pruning with Cholesky suffix updates",
+ "short": "SparseGPT",
+ "parent": null,
+ "branch_from": "goal",
+ "change": null,
+ "paper": {
+  "title": "SparseGPT: Massive Language Models Can Be Accurately Pruned in One-Shot",
+  "authors": "Frantar & Alistarh",
+  "year": 2023,
+  "url": "https://arxiv.org/abs/2301.00774"
+ },
+ "pseudocode": "for each decoder block b = 1..L on calibration inputs from pruned blocks 1..b-1:  # I1, R1\n  for each linear layer W in block b:\n    H = (2 / N) * sum_{windows} X_win @ X_win^T  # S1, I1\n    dead = (diag(H) == 0); W[:, dead] = 0; H[dead, dead] = 1  # I1\n    H = H + (alpha / d_in) * tr(H) * I  # I1, R2\n    U = cholesky(cholesky_inverse(cholesky(H)), upper=True)  # 1.4, I1\n    for each block B_b = [i1, i2) of B columns:  # D1, Q4, Q5\n      scores = W[:, i1:i2]^2 / diag(U[i1:i2, i1:i2])^2  # 1.3, 1.4, D1\n      mask = (scores <= sort(scores.flatten())[floor(numel(scores) * s)])  # Q1, Q4, D1\n      for j = i1..i2-1:  # 1.4, Q3, D1\n        q = W[:, j] with mask[:, j - i1] zeroed; err = (W[:, j] - q) / U[j, j]  # 1.3, 1.4, D1\n        W[:, j] = q; W[:, j+1:i2] -= err * U[j, j+1:i2]  # 1.4, D1\n      W[:, i2:] -= Err_block @ U[i1:i2, i2:]  # 1.4, D1",
+ "core_code": [
+  "fasterprune",
+  "hessian_update"
+ ],
+ "paper_vs_code": "Algorithm 1 in the paper separates the lazy-update block size B from the mask-selection block size B_s, whereas the code uses a single blocksize=128 for both. Before damping, the code also zeroes weight columns whose input channel has zero diagonal in H and sets those diagonal entries of H to 1.",
+ "nodes": [
+  {
+   "id": "1.1",
+   "kind": "step",
+   "step_kind": "loss-derived",
+   "title": "Local quadratic loss per layer",
+   "text": "Replace the test loss by the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ and expand it to second order around $\\theta$: $\\mathcal L_{\\mathcal C}(\\hat\\theta)-\\mathcal L_{\\mathcal C}(\\theta)\\approx\\frac12\\sum_{k=1}^K\\delta_k^\\top\\mathbf H_k\\delta_k$, where $\\delta_k:=\\vecop(\\Delta W_k)$ and $\\mathbf H_k:=\\nabla^2_{W_k}\\mathcal L_{\\mathcal C}(\\theta)$.",
+   "assumptions": [
+    {
+     "id": "O1",
+     "text": "Only the dense model $\\theta$ and the unlabelled calibration set $\\mathcal C$ may be used to construct $\\hat\\theta$, with no retraining."
+    },
+    {
+     "id": "P1",
+     "text": "Minimising the mean calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ is an accurate proxy for minimising the mean negative log-likelihood $\\frac1T\\sum_{t=1}^T\\ell_t(\\hat\\theta)$ on the held-out text $D$."
+    },
+    {
+     "id": "P2",
+     "text": "The remainder of the second-order Taylor expansion of the calibration loss $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ around $\\theta$ is negligible for the pruning step."
+    },
+    {
+     "id": "P3",
+     "text": "The dense model $\\theta$ is a stationary point of the calibration loss, i.e. $\\nabla_\\theta\\mathcal L_{\\mathcal C}(\\theta)=0$."
+    },
+    {
+     "id": "P4",
+     "text": "Weights of different linear layers do not interact in the calibration loss, i.e. the off-diagonal layer blocks of $\\nabla^2_\\theta\\mathcal L_{\\mathcal C}(\\theta)$ are zero."
+    }
+   ]
+  },
+  {
+   "id": "S1",
+   "kind": "surrogate",
+   "title": "Layer-wise output reconstruction",
+   "text": "By the chain rule through $Y_k=W_kX_k$ with $\\nabla^2_{Y_k}\\mathcal L_{\\mathcal C}(\\theta)=cI$, $\\delta_k^\\top\\mathbf H_k\\delta_k=c\\|(W_k-\\hat W_k)X_k\\|_F^2$, yielding the surrogate problem $\\min_{\\hat\\theta}\\sum_{k=1}^K\\|(W_k-\\hat W_k)X_k\\|_F^2=\\sum_{k=1}^K\\sum_{i=1}^{\\dout}(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "P5",
+     "text": "The Hessian of the calibration loss in the outputs $Y_k$ of every linear layer is the same positive multiple of the identity, i.e. $\\nabla^2_{Y_k}\\mathcal L_{\\mathcal C}(\\theta)=cI$ with $c\\gt 0$."
+    }
+   ]
+  },
+  {
+   "id": "1.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Independent layer-wise reconstruction",
+   "text": "With equal sparsity $s$ in every linear layer, the global surrogate decouples into $K$ independent layer problems: for each layer $k=1,\\dots,K$, $\\min_{\\hat W_k}\\sum_{i=1}^{\\dout}(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top$ subject to $\\|\\hat W_k\\|_0\\le(1-s)n_k$.",
+   "assumptions": [
+    {
+     "id": "Q1",
+     "text": "Every linear layer is pruned to the same target sparsity $s$, i.e. $\\|\\hat W_k\\|_0=(1-s)n_k$ for all $k=1,\\dots,K$."
+    }
+   ]
+  },
+  {
+   "id": "1.3",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Greedy single-weight OBS elimination",
+   "text": "For row $i$ and a set $A\\subseteq\\{1,\\dots,\\din\\}$ of adjustable columns with $(\\Sigma_k)_{AA}$ invertible, zeroing $w_{ij}$ ($j\\in A$) while optimally adjusting the other weights of the row in $A$ to minimise $(w_i-\\hat w_i)\\Sigma_k(w_i-\\hat w_i)^\\top$ changes the row by $-\\frac{w_{ij}}{[(\\Sigma_k)_{AA}^{-1}]_{jj}}[(\\Sigma_k)_{AA}^{-1}]_{j,:}$ and raises the error by $\\varepsilon_{ij}(A)=\\frac{w_{ij}^2}{[(\\Sigma_k)_{AA}^{-1}]_{jj}}$.",
+   "assumptions": [
+    {
+     "id": "Q2",
+     "text": "A layer's sparse reconstruction problem can be approximated by greedily zeroing weights one at a time in the order of their single-weight quadratic elimination error."
+    }
+   ]
+  },
+  {
+   "id": "1.4",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Column-ordered suffix reconstruction",
+   "text": "Eliminating the columns in order $j=1,\\dots,\\din$ with adjustable suffix $A_j:=\\{j,\\dots,\\din\\}$ lets all $\\dout$ rows share one inverse per $j$: with $\\Sigma_k^{-1}=U^\\top U$, $U$ upper triangular, $(\\Sigma_k)_{A_jA_j}^{-1}=U_{j:,j:}^\\top U_{j:,j:}$, so $\\varepsilon_{ij}(A_j)=w_{ij}^2/U_{jj}^2$ and the row changes by $-\\frac{w_{ij}}{U_{jj}}U_{j,j:}$.",
+   "assumptions": [
+    {
+     "id": "Q3",
+     "text": "Ordering input channels $j=1,\\dots,\\din$ and restricting error compensation at channel $j$ to the remaining channels $\\{j,\\dots,\\din\\}$ so all rows share one inverse sub-Hessian incurs negligible extra error."
+    }
+   ]
+  },
+  {
+   "id": "D1",
+   "kind": "design",
+   "title": "SparseGPT",
+   "text": "Prune each layer $k$ to sparsity $s$ over column blocks $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$. At the start of block $B_b$, score $(i,j)\\in\\{1,\\dots,\\dout\\}\\times B_b$ by $s_{ij}=w_{ij}^2/U_{jj}^2$ using the already-updated weights and mask the $\\lfloor s\\dout|B_b|\\rfloor$ lowest scores in $W_{:,B_b}$. Then for $j\\in B_b$ in order, if $(i,j)$ is masked, zero $w_{ij}$ and update $w_{i,j+1:\\din}\\gets w_{i,j+1:\\din}-\\frac{w_{ij}}{U_{jj}}U_{j,j+1:\\din}$; kept weights are updated by earlier masked columns.",
+   "assumptions": [
+    {
+     "id": "Q4",
+     "text": "Every contiguous block of $B$ input channels in a layer has the same fraction $s$ of zero weights."
+    },
+    {
+     "id": "Q5",
+     "text": "Selecting the pruning mask once per block of $B$ columns from the already-updated weights, while keeping that block's mask fixed during within-block updates, adequately tracks how weight updates shift saliency."
+    }
+   ]
+  },
+  {
+   "id": "I1",
+   "kind": "implementation",
+   "title": "SparseGPT",
+   "text": "Process the decoder blocks $b=1,\\dots,L$ in order; the inputs $\\tilde X_k$ of the layers of block $b$ come from the calibration set pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ itself still dense) and replace $X_k$. The Gram matrix $\\tilde X_k\\tilde X_k^\\top$ is damped by $\\lambda_kI$, $\\lambda_k$ a small fraction of its mean diagonal entry, before $U$ is computed.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0), damping factor \\alpha = 0.01, column block size B = 128, threshold by <= at index floor(dout * |B_b| * s) of sorted fp32 scores.",
+   "assumptions": [
+    {
+     "id": "R1",
+     "text": "Computing each decoder block's input activations on the calibration set after pruning the preceding decoder blocks better reflects the pruned model than using the dense-model activations $X_k$."
+    },
+    {
+     "id": "R2",
+     "text": "Adding a small positive multiple of the mean diagonal of a layer's input Gram matrix to its diagonal makes it invertible without materially distorting the layer reconstruction objective."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C1",
+ "method": "SparseGPT",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 13:22 from papers/SparseGPT"
+}

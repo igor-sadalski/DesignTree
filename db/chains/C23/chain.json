@@ -1,0 +1,82 @@
+{
+ "title": "DenoiseRotator, orthogonal weight rotation via importance-entropy minimisation before SparseGPT pruning",
+ "short": "DenoiseRotator",
+ "parent": "C1",
+ "branch_from": "C1/1.4",
+ "change": {
+  "assumption": "Q335",
+  "action": "added",
+  "summary": "Before pruning each decoder block, it applies block-shared orthogonal rotations chosen to minimise the row and column Shannon entropies of the rotated single-weight elimination errors."
+ },
+ "paper": {
+  "title": "DenoiseRotator: Enhance Pruning Robustness for LLMs via Importance Concentration",
+  "authors": "Gu et al.",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2505.23049"
+ },
+ "pseudocode": "for each decoder block b = 1 .. L in forward order:\n  fuse input and post-attention RMSNorm weights into columns of (q, k, v) and (up, gate), set norm weights to 1  # 23.1\n  collect dense-block Gram matrices Sigma_k = (2 / N) * X_k X_k^T and compute damped H_k^inv = (Sigma_k + lambda_k I)^-1 + lambda_k I  # C1/S1, I23, R1, R2\n  initialise A = I_d and B_h = I_{d_h}; for 2000 Adam steps on (A, B):  # 23.2, I23\n    R_1, R_2 = qf(A), blkdiag_h(qf(B_h)); form rotated W'_k = L_k^T W_k R_k and S'_{k,ij} = (W'_k)_{ij}^2 / |(R_k^T H_k^inv R_k)_{jj}|  # C1/1.3, 23.1\n    sum row entropies (for R_k != I) and column entropies (for L_k != I) of S'_k across block b; keep best (R_1, R_2)  # 23.2, Q335\n  for each sequential group G in [(k, v, q), (o), (up, gate), (down)]:  # I23\n    recompute group Gram matrix Sigma_G on current block state, rotate Sigma'_G = R_G^T Sigma_G R_G, damp, and factor (Sigma'_G)^-1 = U^T U  # C1/1.4, I23, Q3, R2\n    for each layer k in G, rotate W'_k = L_k^T W_k R_k, prune to sparsity s by blockwise Cholesky OBS updates, and write back L_k hat_W'_k R_k^T  # C1/1.2, D23, Q1, Q2, Q4, Q5\n  propagate calibration sequences through the pruned block b  # I23, R1",
+ "core_code": [
+  "prune_model",
+  "learn_rotation",
+  "row_entropy_sum",
+  "sparsegpt"
+ ],
+ "paper_vs_code": "In the rotation-learning inverse Hessian, the code adds the damping term a second time after matrix inversion so the salience denominator is |(R_k^T (Sigma_k + lambda_k I)^-1 R_k)_{jj} + lambda_k| rather than (R_k^T (Sigma_k + lambda_k I)^-1 R_k)_{jj}, and during SparseGPT pruning it recomputes the input Gram matrices sequentially across the four sublayer groups (k,v,q), (o), (up,gate), (down) within each block.",
+ "nodes": [
+  {
+   "id": "23.1",
+   "kind": "step",
+   "step_kind": "exact",
+   "title": "Orthogonal block rotation invariance",
+   "text": "Fuse each block's RMSNorm scales into their consumer layers. With $R_1\\in O(d)$ and $R_2=\\operatorname{blkdiag}_h(R_{2,h})\\in O(d_v)$ (repeated to $R_{2,o}$ on query heads), set $(L_k,R_k)$ to $(I,R_1)$ on $q,k,\\text{up},\\text{gate}$, $(R_2,R_1)$ on $v$, $(R_1,R_{2,o})$ on $o$, $(R_1,I)$ on $\\text{down}$. For $W'_k:=L_k^\\top W_k R_k$ and $\\hat W_k=L_k\\hat W'_k R_k^\\top$, $\\|(W_k-\\hat W_k)X_k\\|_F^2=\\|(W'_k-\\hat W'_k)R_k^\\top X_k\\|_F^2$ with error $S'_{k,ij}:=(W'_k)_{ij}^2/(R_k^\\top\\Sigma_k^{-1}R_k)_{jj}$.",
+   "why": "Fusing diagonal RMSNorm scales into the following linear layers is an exact reparameterisation, and since $L_k^\\top L_k=I$, $R_k R_k^\\top=I$ and unit-weight RMSNorm commutes with $R_1^\\top$, both the block function and Frobenius error are invariant with rotated Gram inverse $(R_k^\\top\\Sigma_k R_k)^{-1}=R_k^\\top\\Sigma_k^{-1}R_k$.",
+   "assumptions": []
+  },
+  {
+   "id": "23.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Entropy-minimising orthogonal rotation",
+   "text": "Set $R_1=\\operatorname{qf}(A)$ and $R_{2,h}=\\operatorname{qf}(B_h)$ via the orthogonal QR factor $\\operatorname{qf}(\\cdot)$ of unconstrained $A,B_h$. With row shares $p^{(r)}_{k,ij}:=S'_{k,ij}/\\sum_{q=1}^{\\din}S'_{k,iq}$, column shares $p^{(c)}_{k,ij}:=S'_{k,ij}/\\sum_{p=1}^{\\dout}S'_{k,pj}$ and $H(p):=-\\sum_{i,j}p_{ij}\\log p_{ij}$, choose $(A,B)$ in block $\\mathcal B_b$ to minimise $\\mathcal H_b(A,B):=\\sum_{k\\in\\mathcal B_b}(\\mathbf 1_{R_k\\ne I}H(p^{(r)}_k)+\\mathbf 1_{L_k\\ne I}H(p^{(c)}_k))$.",
+   "assumptions": [
+    {
+     "id": "Q335",
+     "text": "Minimising the row and column Shannon entropies of the rotated single-weight errors $(L_k^\\top W_k R_k)_{ij}^2/(R_k^\\top\\Sigma_k^{-1}R_k)_{jj}$ over block-shared orthogonal matrices $L_k,R_k$ heuristically concentrates saliency onto fewer weights."
+    }
+   ]
+  },
+  {
+   "id": "D23",
+   "kind": "design",
+   "title": "DenoiseRotator",
+   "text": "In block $b$, fuse RMSNorms, find $(R_1,R_2)$ minimising $\\mathcal H_b$, and set $W'=L_k^\\top W_k R_k$ and $(R_k^\\top\\Sigma_k R_k)^{-1}=U^\\top U$. Prune layer $k$ to sparsity $s$ over blocks $B_m=\\{mB+1,\\dots,\\min((m+1)B,\\din)\\}$: score $W'_{:,B_m}$ by $s_{ij}={w'_{ij}}^2/U_{jj}^2$, mask the $\\lfloor s\\dout|B_m|\\rfloor$ lowest, and for $j\\in B_m$ zero masked $w'_{ij}$ and set $w'_{i,j+1:\\din}\\gets w'_{i,j+1:\\din}-\\frac{w'_{ij}}{U_{jj}}U_{j,j+1:\\din}$. Set $\\hat W_k=L_k\\hat W'R_k^\\top$ to solve the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q4"
+    },
+    {
+     "id": "Q5"
+    }
+   ]
+  },
+  {
+   "id": "I23",
+   "kind": "implementation",
+   "title": "DenoiseRotator",
+   "text": "For blocks $b=1,\\dots,L$, inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$ give $\\tilde\\Sigma_k:=\\frac{2}{N}\\tilde X_k\\tilde X_k^\\top$. With damping $\\lambda_k$ and $\\tilde H_k^{-1}:=(\\tilde\\Sigma_k+\\lambda_k I)^{-1}+\\lambda_k I$, set $S'_{k,ij}=(W'_k)_{ij}^2/|(R_k^\\top\\tilde H_k^{-1}R_k)_{jj}|$ and run Adam from $A=I,B_h=I$ for the best $(R_1,R_2)$. Then recompute $\\tilde\\Sigma_k$ sequentially per group $(k,v,q),(o),(\\text{up},\\text{gate}),(\\text{down})$ and damp $R_k^\\top\\tilde\\Sigma_k R_k$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); damping factor alpha = 0.01 (added before and after torch.inverse in learn_rotation, with head-diagonal blocks of H_o^-1 used for o_proj); rotation training in bf16 with fp64 Cholesky-QR (fallback qr), 2000 Adam steps, lr = 0.01, grad clip 1.0, nan/inf clamped in row_entropy_sum; true-sequential group Hessians rotated in fp32, column block size B = 128, threshold by <= at index floor(dout * |B_m| * s) of sorted fp32 scores; stored parameter ratio includes L * d^2 merged rotations.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C23",
+ "method": "DenoiseRotator",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:42 from papers/DenoiseRotator"
+}

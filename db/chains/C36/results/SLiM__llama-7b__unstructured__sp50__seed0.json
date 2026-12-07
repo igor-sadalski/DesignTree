@@ -1,0 +1,20 @@
+{
+ "chain": "C36",
+ "run": "SLiM__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 3.907346972529753e-06,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.5792059898376465,
+ "ppl_c4": 8.509315490722656,
+ "code_sha": "1d4c3cb8d2a7269965753aac90463085811071f4b034513d531fe601c3265068",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/SLiM/code.py",
+ "finished": "2026-11-24 14:22:20",
+ "prune_s": 93.1594903160003,
+ "peak_gpu_gb": 15.902723584,
+ "se_wikitext2": 0.12400683065299137,
+ "se_c4": 0.20440430780739424,
+ "kind": "sparse+lowrank",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/SLiM__llama-7b__unstructured__sp50__seed0/result.json"
+}

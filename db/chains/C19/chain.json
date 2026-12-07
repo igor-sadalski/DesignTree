@@ -1,0 +1,60 @@
+{
+ "title": "AutoPrune, one-shot row-wise pruning with an LLM-discovered L1-L2 activation and row-normalised weight score",
+ "short": "AutoPrune",
+ "parent": "C2",
+ "branch_from": "C2/2.2",
+ "change": {
+  "assumption": "Q215",
+  "action": "added",
+  "summary": "Replaces the Euclidean input channel norm in the row-wise score with the square root of the sum of the channel's mean absolute and root-mean-square activations, paired with row L1 weight normalisation."
+ },
+ "paper": {
+  "title": "Automatic Pruning Discovery for Large Language Models",
+  "authors": "Kang, Lin, Yang, Dai & Wang",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2511.15390"
+ },
+ "pseudocode": "for k = 1, ..., K: init a1[k] = 0, a2[k] = 0 in R^{d_in}  # I19\nfor each calibration window c_n in C (n = 1, ..., N):  # O1, P1, I19\n    run dense model theta on c_n; for each layer k with input x in R^{(M/N) x d_in}:  # I19\n        a1[k] += mean_t(|x_{t,:}|); a2[k] += mean_t(x_{t,:}^2)  # 19.1, Q215, I19\nfor each linear layer k = 1, ..., K with weight matrix W_k in R^{d_out x d_in}:  # C1/S1, C1/1.2, Q1\n    mu1 = a1[k] / N; mu2 = sqrt(a2[k] / N)  # 19.1, Q215, I19\n    for each row i = 1, ..., d_out and column j = 1, ..., d_in:  # C2/2.1, C2/2.2, Q6, Q7\n        s_{ij} = (|w_{ij}| / sum_q |w_{iq}|) * sqrt(mu1_j + mu2_j)  # 19.1, D19, Q215, Q216\n    for each row i = 1, ..., d_out: zero the floor(s * d_in) weights with lowest s_{ij}; keep others as w_{ij}  # C2/2.2, Q7, D19",
+ "core_code": [
+  "prune_model"
+ ],
+ "paper_vs_code": "Table 2 of the paper writes the activation factor as sqrt(||X_{:,j}||_1 + ||X_{:,j}||_2^2) with unnormalised L1 and squared L2 norms, whereas the code averages |X_{j,t}| and X_{j,t}^2 over tokens and takes sqrt(mean(|X_{j,:}|) + sqrt(mean(X_{j,:}^2))). Appendix B also states sequential activation updates across layers, whereas the code collects all layers' activation statistics in one dense forward pass before pruning.",
+ "nodes": [
+  {
+   "id": "19.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Row-normalised dual-norm activation score",
+   "text": "For each input channel $j=1,\\dots,\\din$, define its mean absolute and root-mean-square activations $\\mu^{(1)}_j:=\\frac1M\\sum_{t=1}^M|X_{j,t}|$ and $\\mu^{(2)}_j:=\\frac{1}{\\sqrt{M}}\\|X_{j,:}\\|_2$, and for each row $i$ let $\\|w_i\\|_1:=\\sum_{q=1}^{\\din}|w_{iq}|$. Replacing $|w_{ij}|$ by $|w_{ij}|/\\|w_i\\|_1$ and $\\|X_{j,:}\\|_2$ by $\\sqrt{\\mu^{(1)}_j+\\mu^{(2)}_j}$ in $\\sqrt{\\varepsilon_{ij}}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ yields the weight score $s_{ij}:=\\frac{|w_{ij}|}{\\|w_i\\|_1}\\sqrt{\\mu^{(1)}_j+\\mu^{(2)}_j}$.",
+   "assumptions": [
+    {
+     "id": "Q215",
+     "text": "The square root $\\sqrt{\\frac1M\\sum_{t=1}^M|X_{j,t}|+\\frac{1}{\\sqrt{M}}\\|X_{j,:}\\|_2}$ of channel $j$'s mean absolute and root-mean-square activations on $\\mathcal C$ is a heuristic measure of channel activity that tempers activation outliers."
+    },
+    {
+     "id": "Q216",
+     "text": "Heuristically replacing $|w_{ij}|\\,\\|X_{j,:}\\|_2$ by $\\frac{|w_{ij}|}{\\|w_i\\|_1}\\sqrt{\\frac1M\\sum_{t=1}^M|X_{j,t}|+\\frac{\\|X_{j,:}\\|_2}{\\sqrt{M}}}$ with $\\|w_i\\|_1:=\\sum_{q=1}^{\\din}|w_{iq}|$ ranks weights by row $\\ell_1$ share and channel activity."
+    }
+   ]
+  },
+  {
+   "id": "D19",
+   "kind": "design",
+   "title": "AutoPrune",
+   "text": "Prune every layer $k=1,\\dots,K$ to sparsity $s$ independently in each row $i=1,\\dots,\\dout$. From $\\mu^{(1)}_j=\\frac1M\\sum_{t=1}^M|X_{j,t}|$, $\\mu^{(2)}_j=\\frac{1}{\\sqrt{M}}\\|X_{j,:}\\|_2$ and $\\|w_i\\|_1=\\sum_{q=1}^{\\din}|w_{iq}|$, score each weight by $s_{ij}=\\frac{|w_{ij}|}{\\|w_i\\|_1}\\sqrt{\\mu^{(1)}_j+\\mu^{(2)}_j}$, zero the $\\lfloor s\\din\\rfloor$ lowest scores in row $i$, and leave kept weights unchanged ($\\hat w_{ij}=w_{ij}$), solving each row's diagonal surrogate with dual-norm channel weighting.",
+   "assumptions": []
+  },
+  {
+   "id": "I19",
+   "kind": "implementation",
+   "title": "AutoPrune",
+   "text": "One forward pass of the dense model $\\theta$ over the $N$ sequences in $\\mathcal C$ collects the dense inputs $X_k$ of all layers $k=1,\\dots,K$. For each layer, $\\mu^{(1)}_j$ and $(\\mu^{(2)}_j)^2$ are accumulated as the mean over the $N$ windows of the per-window half-precision token means of $|X_{j,t}|$ and $X_{j,t}^2$ (so channels whose squared activations overflow to $+\\infty$ are kept whenever $w_{ij}\\ne 0$), and each layer is pruned in one shot from $W_k$ and these dense statistics.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); one dense forward pass collects all layers' hooks before any pruning; per-window token means of |x| and |x|^2 computed in native fp16 (overflowing to +inf when |x| >= 256) and summed on CPU in fp32; am = clamp_min(a1 / N, 1e-8) and ar = clamp_min(sqrt(a2 / N), 1e-8); score |W| * sqrt(am + ar) / (||W_i||_1 + 1e-8) computed in fp32; row threshold at the floor(din * s) lowest fp32 scores via stable sort.",
+   "assumptions": [],
+   "code": "code.py"
+  }
+ ],
+ "id": "C19",
+ "method": "AutoPrune",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 15:32 from papers/AutoPrune"
+}

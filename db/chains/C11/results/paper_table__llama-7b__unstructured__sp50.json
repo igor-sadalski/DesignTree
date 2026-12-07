@@ -1,0 +1,14 @@
+{
+ "chain": "C11",
+ "run": "paper_table__llama-7b__unstructured__sp50",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.1476,
+ "ppl_c4": 9.143,
+ "code_sha": "00c13026d598e4e2eaa948dc273f8231852f2b7b0e9530547e20da056a17cb34",
+ "date": "2026-10-29",
+ "prune_s": 40.89,
+ "se_wikitext2": 0.1352,
+ "source": "our H100 run: Axiomatic-MLs-results-for-paper/llm weight prunning/runs/gblm__llama-7b__unstructured__sp50__seed0/result.json"
+}

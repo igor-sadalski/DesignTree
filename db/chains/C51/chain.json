@@ -1,0 +1,88 @@
+{
+ "title": "EBFT: Wanda row masking followed by block-wise reconstruction fine-tuning",
+ "short": "EBFT",
+ "parent": "C20",
+ "branch_from": "C20/S20",
+ "change": {
+  "assumption": "Q1146",
+  "action": "added",
+  "summary": "Fixes each row's binary mask from initial diagonal reconstruction scores and fine-tunes the surviving linear weights and block normalisation parameters on the block output error instead of learning row sparsities on frozen weights."
+ },
+ "paper": {
+  "title": "EBFT: Effective and Block-Wise Fine-Tuning for Sparse LLMs",
+  "authors": "Guo, Xu & Ouyang",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2402.12419"
+ },
+ "pseudocode": "S_amp = S_0; good = 0\nfor each decoder block b = 1..L in forward order:  # 20.1, S20, R1\n  run dense block b on sparse-stream inputs X_tilde to get target Y_b and channel norms ||X_tilde_{j,:}||_2  # S20, I51, R1\n  for each linear layer k in B_b and row i = 1..dout:  # 51.1, Q7\n    M_k[i, :] = 1 on the floor((1 - s) * din) largest |w_{ij}| * ||X_tilde_{j,:}||_2 else 0  # 51.1, D51, Q247\n  for epoch = 1..E over shuffled B_win-window mini-batches B_t of C (t = 0..T_s - 1):  # 51.2, I51, R364\n    f_b^(t) = mean_squared_error(F_b(X_tilde^(B_t); {W_tilde_k * M_k}, g_hat_b), Y_b^(B_t))  # 51.1, 51.2, Q1146\n    G_hat = clip_l2(nabla_{(W_tilde, g_hat_b)}(S_amp * f_b^(t)), c_max) / S_amp  # 51.2, I51, R965\n    if ||G_hat||_2 is finite: step (W_tilde, g_hat_b) by AdamW(G_hat, lr = eta_0 * (1 - t / T_s), wd = gamma_wd)  # 51.2, D51, Q1147\n    update S_amp and good; step linear learning-rate schedule  # I51, R965\n  for each linear layer k in B_b: W_hat_k = W_tilde_k * M_k; propagate X_tilde through block b  # D51, I51, R1",
+ "core_code": [
+  "wanda_keep_mask",
+  "finetune_block",
+  "prune_model"
+ ],
+ "paper_vs_code": "The paper's Algorithm 1 describes plain gradient descent on the linear weights with early stopping upon loss convergence, whereas the code runs a fixed 10 epochs of AdamW (with weight decay 0.1 and linear learning-rate decay) and also trains each block's two RMSNorm weight vectors. In addition, the code clips the GradScaler-scaled gradients to unit norm before unscaling (initial scale 65536), which bounds the unscaled gradient norm by 1/S_amp.",
+ "nodes": [
+  {
+   "id": "51.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Row-masked block weight reconstruction",
+   "text": "In block $b$ and $k\\in\\mathcal B_b$, impose sparsity $s$ per row $i$ and fix $M_k\\in\\{0,1\\}^{\\dout\\times\\din}$ keeping the $\\lfloor(1-s)\\din\\rfloor$ largest $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$ in row $i$. With $\\hat W_k=\\tilde W_k\\odot M_k$ and block norm weights $\\hat g_b$ in $\\tilde\\theta_b:=(\\tilde{\\mathcal W}_b,\\hat g_b)$, solve $\\min_{\\tilde\\theta_b}f_b(\\tilde\\theta_b):=\\frac{1}{dM}\\|F_b(X_{\\mathcal B_b};\\{\\tilde W_k\\odot M_k\\}_{k\\in\\mathcal B_b},\\hat g_b)-Y_{\\mathcal B_b}\\|_F^2$.",
+   "assumptions": [
+    {
+     "id": "Q7"
+    },
+    {
+     "id": "Q247"
+    },
+    {
+     "id": "Q1146",
+     "text": "Fixing each layer's binary mask $M_k$ at its initial row-wise mask and optimising the surviving linear weights $\\tilde W_k\\odot M_k$ and block normalisation weights $\\hat g_b$ on the block output error compensates for intra-block pruning error."
+    }
+   ]
+  },
+  {
+   "id": "51.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Clipped mini-batch AdamW block fine-tuning",
+   "text": "From $\\tilde\\theta_b=(\\mathcal W_b,g_b)$, for $t=0,\\dots,T_s-1$ on batch $\\mathcal B_t\\subset\\mathcal C$ ($M_t$ tokens) with $f_b^{(t)}(\\tilde\\theta_b):=\\frac{1}{dM_t}\\sum_{n\\in\\mathcal B_t}\\|F_b(X_{\\mathcal B_b}^{(n)};\\{\\tilde W_k\\odot M_k\\},\\hat g_b)-Y_{\\mathcal B_b}^{(n)}\\|_F^2$, clip $G_t:=\\nabla_{\\tilde\\theta_b}f_b^{(t)}(\\tilde\\theta_b)$ to $\\tilde G_t:=\\min(1,c_{\\max}/\\|G_t\\|_2)G_t$ and step $\\tilde\\theta_b$ by AdamW (decay $\\gamma_{\\text{wd}}$, rate $\\eta_t:=\\eta_0(1-t/T_s)$).",
+   "assumptions": [
+    {
+     "id": "Q1147",
+     "text": "Running $T_s$ mini-batch AdamW steps with $\\ell_2$ gradient clipping and a linearly decaying learning rate from the dense block parameters converges to a low-error solution of the masked block reconstruction objective."
+    }
+   ]
+  },
+  {
+   "id": "D51",
+   "kind": "design",
+   "title": "EBFT",
+   "text": "In block $b=1,\\dots,L$, prune each layer $k\\in\\mathcal B_b$ to sparsity $s$ in each row $i=1,\\dots,\\dout$: score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and set $M_{k,ij}=1$ on the $\\lfloor(1-s)\\din\\rfloor$ largest scores in row $i$ ($0$ elsewhere). From $\\tilde\\theta_b=(\\mathcal W_b,g_b)$, run $T_s$ clipped AdamW steps (decay $\\gamma_{\\text{wd}}$, rate $\\eta_t$) on $f_b^{(t)}(\\tilde\\theta_b)$, then set $\\hat W_k=\\tilde W_k\\odot M_k$ and keep $\\hat g_b$, solving the block surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I51",
+   "kind": "implementation",
+   "title": "EBFT",
+   "text": "For $b=1,\\dots,L$, run dense block $b$ on $\\tilde X_{\\mathcal B_b}$ (from blocks $\\lt b$) for $Y_{\\mathcal B_b}$ and $\\frac1N\\|\\tilde X_{j,:}\\|_2^2$ (replacing $\\|X_{j,:}\\|_2^2$). Train fp32 block $b$ under fp16 autocast over $E$ shuffled epochs of $B_{\\text{win}}$-window batches: scale $f_b^{(t)}$ by $S_{\\text{amp}}$, clip $\\|S_{\\text{amp}}G_t\\|_2$ to $c_{\\max}$ before $/S_{\\text{amp}}$, and halve $S_{\\text{amp}}$ (skipping AdamW) if non-finite or double it every $K_{\\text{grow}}$ finite steps.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); squared channel norms accumulated in fp32 as the mean over windows of token-summed squares, Wanda row mask keeping the int(din * (1 - s)) largest fp32 scores via stable descending sort; block cast to fp32 with CUDA fp16 autocast forwards and fp32 MSE; E = 10 epochs, batch size B_win = 4 windows (T_s = 320 steps/block, shuffle seed 0); AdamW on all 7 linear weights and 2 RMSNorm weights with lr eta_0 = 2e-4 linearly decayed to 0 (warmup 0), betas = (0.9, 0.95), eps = 1e-8, weight_decay gamma_wd = 0.1; shared GradScaler across blocks with S_amp init 65536.0, growth 2.0 every K_grow = 2000 finite steps, backoff 0.5 on inf/nan, clipping scaled gradients to c_max = 1.0 before unscaling; final block cast back to fp16.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R364"
+    },
+    {
+     "id": "R965",
+     "text": "Scaling the block loss by a dynamic loss scale $S_{\\text{amp}}$ before $\\ell_2$ gradient clipping at $c_{\\max}$ and unscaling afterward bounds the unscaled gradient norm by $c_{\\max}/S_{\\text{amp}}$, damping parameter steps while preventing fp16 overflow."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C51",
+ "method": "EBFT",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:40 from papers/EBFT"
+}

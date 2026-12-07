@@ -1,0 +1,20 @@
+{
+ "chain": "C2",
+ "run": "Wanda__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.258977890014648,
+ "ppl_c4": 9.34101676940918,
+ "code_sha": "d6d08ac3f9d7a9d4ae05824a53726788ef01e63fd59466e6ca4931d582ddcabf",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/Wanda/code.py",
+ "finished": "2026-11-24 13:19:24",
+ "prune_s": 85.32072401299956,
+ "peak_gpu_gb": 15.226304,
+ "se_wikitext2": 0.13641217520649998,
+ "se_c4": 0.21311672275749352,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/Wanda__llama-7b__unstructured__sp50__seed0/result.json"
+}

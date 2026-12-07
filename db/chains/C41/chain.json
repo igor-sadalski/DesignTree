@@ -1,0 +1,83 @@
+{
+ "title": "D2Prune: dual Taylor activation-shift scoring and selective Q/K/V weight updates",
+ "short": "D2Prune",
+ "parent": "C1",
+ "branch_from": "C1/1.4",
+ "change": {
+  "assumption": "Q875",
+  "action": "added",
+  "summary": "Augments the single-weight reconstruction error with first- and second-order input-activation shift terms while leaving one attention projection type (q, k, or v) per block un-updated under a diagonal row-wise mask."
+ },
+ "paper": {
+  "title": "$D^2Prune$: Sparsifying Large Language Models via Dual Taylor Expansion and Attention Distribution Awareness",
+  "authors": "Li et al.",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2601.09176"
+ },
+ "pseudocode": "for candidate target tau in {q, k, v}:  # 41.2, Q876, D41\n  restore dense weights W_k in all layers k = 1..K  # 41.2, I41\n  for decoder block b = 1..L in forward order:  # I41, R1\n    run dense block b on inputs X_k from pruned blocks 1..b-1 to accumulate y_i, d_{x,j}, and (1/N)||X_{j,:}||_2^2 or H_k = (2/N)X_k X_k^T  # C1/S1, 41.1, 41.2, I41, R1\n    for layer k in block b with k in K_tau:  # 41.2, Q876, D41\n      score s_{ij} = w_{ij}^2 ||X_{j,:}||_2^2 + r_1 y_i |w_{ij}| d_{x,j} - r_2 w_{ij}^2 d_{x,j}^2; zero floor(s * d_in) lowest per row i  # 41.1, 41.2, Q875, D41\n    for layer k in block b with k not in K_tau:  # C1/1.2, Q1, D41\n      damp H_k by lambda_k I and factor H_k^{-1} = U^T U with U upper triangular  # C1/1.4, Q3, I41, R2\n      for column block B_b of size B: mask floor(s * d_out * |B_b|) lowest s_{ij} = w_{ij}^2 / U_{jj}^2 + r_1 y_i |w_{ij}| d_{x,j} - r_2 w_{ij}^2 d_{x,j}^2  # 41.1, Q875, D41, Q5\n      for j in B_b: if (i, j) is masked, update w_{i,j+1:d_in} -= (w_{ij} / U_{jj}) U_{j,j+1:d_in} and zero w_{ij}  # C1/1.3, C1/1.4, Q2, Q3, D41\n    propagate calibration inputs through pruned block b  # I41, R1\n  evaluate mean calibration loss L_C(theta_hat(tau)) on the N windows and keep tau^* of minimum loss  # C1/1.1, P1, 41.2, Q876, D41, I41",
+ "core_code": [
+  "prune_model",
+  "run_config",
+  "prune_wanda",
+  "prune_sparsegpt"
+ ],
+ "paper_vs_code": "In the weight-update branch, the paper's Eq. 10 and Algorithm 1 write the weight error term as (1/2) w_q^2 / (H_{11}^{-1})_{qq} and add lambda_2, whereas the code omits the 1/2 factor, divides by the squared Cholesky diagonal U_{jj}^2 of H^{-1} = U^T U, and subtracts the r_2 term (with r_2 = 0 by default); in addition, the per-window accumulation updates y_i and d_{x,j} via a <- a(n-1)/n + z^{(n)} without dividing z^{(n)} by n (and on sqrt(2/n)-scaled inputs in D2SparseGPT), and the non-updated attention projection is chosen by mean C4 calibration loss rather than WikiText-2 test perplexity.",
+ "nodes": [
+  {
+   "id": "41.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Dual Taylor activation-shift score",
+   "text": "Expanding $\\|\\hat w_i(X_k+\\Delta X_k)-(Y_k)_{i,:}\\|_2^2$ to second order in $(\\hat w_i-w_i,\\Delta X_k)$ with $\\Delta X_k=\\lambda X_k$ and zero mixed Hessian, and replacing its activation terms entrywise via $y_i:=\\|(Y_k)_{i,:}\\|_2/\\sigma_s$ and $d_{x,j}:=\\|X_{j,:}\\|_2/\\sigma_s$ ($\\sigma_s\\gt 0$), adds $S_{X,ij}:=r_1 y_i|w_{ij}|d_{x,j}-r_2 w_{ij}^2 d_{x,j}^2$ ($r_1,r_2\\ge 0$) to $\\varepsilon_{ij}(A_j)$: $s_{ij}^{\\text{upd}}:=w_{ij}^2/U_{jj}^2+S_{X,ij}$, with step $-\\frac{w_{ij}}{U_{jj}}U_{j,j:}$.",
+   "assumptions": [
+    {
+     "id": "Q875",
+     "text": "Input shifts obey $\\Delta X_k=\\lambda X_k$ with negligible mixed Hessian, and replacing the activation terms by $r_1 y_i|w_{ij}|d_{x,j}-r_2 w_{ij}^2 d_{x,j}^2$ ($r_1,r_2\\ge 0$, $y_i:=\\|w_i X_k\\|_2/\\sigma_s$, $d_{x,j}:=\\|X_{j,:}\\|_2/\\sigma_s$) models shifts."
+    }
+   ]
+  },
+  {
+   "id": "41.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Selective Q/K/V diagonal non-update",
+   "text": "For $\\tau\\in\\{q,k,v\\}$ (layers $\\mathcal K_\\tau$), setting $\\Sigma_k\\approx\\operatorname{diag}(\\|X_{1,:}\\|_2^2,\\dots,\\|X_{\\din,:}\\|_2^2)$ under row sparsity $s$ keeps $\\hat w_{ij}=w_{ij}$ and gives $s_{ij}^{\\text{row}}:=w_{ij}^2\\|X_{j,:}\\|_2^2+S_{X,ij}$. Pruning $k\\in\\mathcal K_\\tau$ per row without updates and $k\\notin\\mathcal K_\\tau$ with suffix updates gives $\\hat\\theta(\\tau)$, and $\\tau^*:=\\arg\\min_{\\tau\\in\\{q,k,v\\}}\\mathcal L_{\\mathcal C}(\\hat\\theta(\\tau))$.",
+   "assumptions": [
+    {
+     "id": "Q876",
+     "text": "Pruning one attention projection $\\tau\\in\\{q,k,v\\}$ per row under a diagonal Gram matrix without weight updates while updating the remaining projections, and picking $\\tau$ of least $\\mathcal L_{\\mathcal C}(\\hat\\theta(\\tau))$, preserves attention patterns."
+    }
+   ]
+  },
+  {
+   "id": "D41",
+   "kind": "design",
+   "title": "D2Prune",
+   "text": "For $\\tau\\in\\{q,k,v\\}$ and layer $k$ (sparsity $s$): if $k\\in\\mathcal K_\\tau$, zero the $\\lfloor s\\din\\rfloor$ lowest $s_{ij}^{\\text{row}}=w_{ij}^2\\|X_{j,:}\\|_2^2+S_{X,ij}$ in row $i$ ($\\hat w_{ij}=w_{ij}$); else, on $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$ mask the $\\lfloor s\\dout|B_b|\\rfloor$ lowest $s_{ij}^{\\text{upd}}=w_{ij}^2/U_{jj}^2+S_{X,ij}$ on updated $W_{:,B_b}$, and at masked $(i,j)$ add $-\\frac{w_{ij}}{U_{jj}}U_{j,j+1:}$ to $w_{i,j+1:}$ and zero $w_{ij}$. Keep $\\hat\\theta(\\tau^*)$, solving the surrogate.",
+   "assumptions": [
+    {
+     "id": "Q5"
+    }
+   ]
+  },
+  {
+   "id": "I41",
+   "kind": "implementation",
+   "title": "D2Prune",
+   "text": "For $\\tau\\in\\{q,k,v\\}$, prune blocks $b=1,\\dots,L$ in order on inputs $\\tilde X_k$ from pruned blocks $1,\\dots,b-1$. Across $c_n\\in\\mathcal C$ ($n=1,\\dots,N$), $a\\gets\\frac{n-1}{n}a+z^{(n)}$ gives $y_i=\\sum_n\\frac{n\\|\\tilde Y_{k,i,:}^{(n)}\\|_2}{N\\sigma_s}$ and $d_{x,j}=\\sum_n\\frac{n\\gamma_n\\|\\tilde X_{j,:}^{(n)}\\|_2}{N\\sigma_s}$, with $\\gamma_n=1$ and $\\frac1N\\|\\tilde X_{j,:}\\|_2^2$ if $k\\in\\mathcal K_\\tau$, else $\\gamma_n=\\sqrt{2/n}$ and $\\tilde H_k=\\frac2N\\tilde X_k\\tilde X_k^\\top$ (damped by $\\lambda_k I$).",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); TARGET_SEARCH = True over CANDIDATES = (self_attn.q_proj, self_attn.k_proj, self_attn.v_proj) by mean fp32 cross-entropy on the 128 C4 windows (DEFAULT_TARGET = self_attn.v_proj when False); sigma_s = 1500.0 (S), r_1 = 1.0, r_2 = 0.0; fp16 output norms ||Y_{k,i,:}^{(n)}||_2 and fp32 input norms accumulated in fp32; D2Wanda combines fp16 |W| and |W|^2 with fp32 scaler, y, dx, zeroing the int(din * s) lowest per row via stable sort; D2SparseGPT in fp32 (allow_tf32 = False) with dead-channel guard H[dead, dead] = 1 and W[:, dead] = 0, damping percdamp = 0.01, block size B = 128, threshold by <= at index int(dout * |B_b| * s) of flattened sorted scores.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C41",
+ "method": "D2Prune",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:28 from papers/D2Prune"
+}

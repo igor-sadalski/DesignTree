@@ -1,0 +1,19 @@
+{
+ "chain": "C19",
+ "run": "AutoPrune__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000001544161,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.254826545715332,
+ "ppl_c4": 9.331320762634277,
+ "code_sha": "442c8e46030c01f866ced0bfec53c8e260340df1a6453a66ab866b15850f4dd8",
+ "date": "2026-11-24",
+ "finished": "2026-11-24 15:04:13",
+ "prune_s": 46.86366556100256,
+ "peak_gpu_gb": 15.719824896,
+ "se_wikitext2": 0.13566064360170974,
+ "se_c4": 0.21147131566654104,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/AutoPrune__llama-7b__unstructured__sp50__seed0/result.json"
+}

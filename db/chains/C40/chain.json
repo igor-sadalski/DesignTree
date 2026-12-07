@@ -1,0 +1,121 @@
+{
+ "title": "AST: 2:4 sparse retraining with annealed SR-STE decay and logit distillation",
+ "short": "AST",
+ "parent": "C25",
+ "branch_from": "C25/25.1",
+ "change": {
+  "assumption": "P820",
+  "action": "added",
+  "summary": "Augments the calibration cross-entropy loss with temperature-scaled logit knowledge distillation from the dense model instead of splitting the calibration loss directly via ADMM."
+ },
+ "paper": {
+  "title": "Pruning Large Language Models with Semi-Structural Adaptive Sparse Training",
+  "authors": "Huang, Hu, Jian, Zhu & Chen",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2407.20584"
+ },
+ "pseudocode": "split C into training windows C_1 and N_val holdout windows C_2\ncache dense teacher logits z_m(theta) on C_1; init tilde_theta = (tilde_W, hat_phi) = theta\nfor k = 1..K: M_k = top2_per_4group(|tilde_W_k|)                              # 40.1, Q545, Q846\nfor step t = 1..T_s:\n  if t mod Delta_t == 0: for k = 1..K: M_k = top2_per_4group(|tilde_W_k|)     # 40.1, Q846\n  sample mini-batch B_t from C_1; forward with hat_W_k = tilde_W_k * M_k      # 40.1, Q845, R364\n  L_batch = CE(hat_theta; B_t) + alpha_kd * tau^2 * KL(q_m(theta) || q_m(hat_theta)) # S40, P820\n  g_t = grad_{tilde_theta}(L_batch) via STE (grad_{tilde_W_k} = grad_{hat_W_k}) # 40.1, Q845\n  tilde_g_t = min(1, c_max / (||g_t||_2 + eps_clip)) * g_t                    # 40.3, Q849, I40\n  lambda_t = lambda_max * min(1, (t - 1) / T_0)                               # 40.2, Q848\n  for k = 1..K: hat_g_{tilde_W_k} = tilde_g_{tilde_W_k} + lambda_t * tilde_W_k * (1 - M_k) # 40.2, Q847\n  update tilde_theta = (tilde_W, hat_phi) by Adam with warmup-cosine lr eta_t # 40.3, Q850\n  if t mod K_ev == 0 or t == T_s: keep best (tilde_W * M, hat_phi) on C_2     # D40, I40, R814\nreturn best snapshot hat_theta = (tilde_W * M, hat_phi)                       # D40, I40",
+ "core_code": [
+  "prune_model",
+  "step",
+  "_mask",
+  "_lr"
+ ],
+ "paper_vs_code": "Appendix Section 6.6 states that the masked-weight decay term is decoupled from Adam's first moment and added before the second-moment update with ramp length T_0 = T_1 / 4, whereas the released LLaMA training code adds lambda_t * (1 - M_k) * tilde_W_k directly to the clipped gradient before both Adam moment updates and ramps lambda_t over 1/5 of total steps. The benchmark runs the strict 2:4 AST-Naive variant (without the optional +12.5% SLoRB low-rank adapters) on C4 calibration windows and selects the best periodic checkpoint on a held-out subset of those windows.",
+ "nodes": [
+  {
+   "id": "S40",
+   "kind": "surrogate",
+   "title": "Logit-distilled calibration loss",
+   "text": "With logits $z_m(\\theta)$ at token $m=1,\\dots,M$ and $q_m(\\theta):=\\operatorname{softmax}(z_m(\\theta)/\\tau)$ ($\\tau\\gt 0$), adding dense-teacher KL distillation with weight $\\alpha_{\\text{kd}}\\gt 0$ yields the surrogate $\\min_{\\hat\\theta=(\\hat W,\\hat\\phi)}\\mathcal L_{\\mathcal C}^{\\text{KD}}(\\hat\\theta):=\\mathcal L_{\\mathcal C}(\\hat\\theta)+\\frac{\\alpha_{\\text{kd}}\\tau^2}{M}\\sum_{m=1}^M D_{KL}(q_m(\\theta)\\parallel q_m(\\hat\\theta))$ subject to $s(\\hat\\theta)=s$.",
+   "assumptions": [
+    {
+     "id": "P820",
+     "text": "Heuristically adding the temperature-scaled KL divergence from the dense model's softened token distributions ($\\tau\\gt 0$, weight $\\alpha_{\\text{kd}}\\gt 0$) to $\\mathcal L_{\\mathcal C}(\\hat\\theta)$ prevents $\\hat\\theta$ from overfitting $\\mathcal C$."
+    }
+   ]
+  },
+  {
+   "id": "40.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Dynamic 2:4 magnitude masking with STE",
+   "text": "Keep latent weights $\\tilde W_k\\in\\mathbb R^{\\dout\\times\\din}$ masked in the forward pass as $\\hat W_k=\\tilde W_k\\odot M_k(\\tilde W_k)$. In each row $i$ and 4-group $G_{i,m}:=\\{4m-3,\\dots,4m\\}$, $M_k(\\tilde W_k)\\in\\{0,1\\}^{\\dout\\times\\din}$ sets the 2 largest $|\\tilde w_{ij}|$ to $1$ and the rest to $0$ ($s=0.5$), refreshed every $\\Delta t$ steps, while the straight-through estimator sets $\\nabla_{\\tilde W_k}\\mathcal L_{\\mathcal C}^{\\text{KD}}:=\\nabla_{\\hat W_k}\\mathcal L_{\\mathcal C}^{\\text{KD}}$.",
+   "assumptions": [
+    {
+     "id": "Q545"
+    },
+    {
+     "id": "Q845",
+     "text": "Maintaining latent weights $\\tilde W_k$ masked in the forward pass as $\\hat W_k=\\tilde W_k\\odot M_k$ ($M_k\\in\\{0,1\\}^{\\dout\\times\\din}$) and passing gradients straight through $M_k$ ($\\nabla_{\\tilde W_k}:=\\nabla_{\\hat W_k}$) lets masked weights revive."
+    },
+    {
+     "id": "Q846",
+     "text": "Heuristically refreshing each layer's $2\\!:\\!4$ mask $M_k$ every $\\Delta t$ steps by keeping the two weights of largest magnitude $|\\tilde w_{ij}|$ in each four-weight row group adapts the sparse support without per-step sorting overhead."
+    }
+   ]
+  },
+  {
+   "id": "40.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Annealed SR-STE masked-weight decay",
+   "text": "To shrink masked weights smoothly toward zero while permitting early support exploration, augment the objective at step $t=1,\\dots,T_s$ with the masked-complement $\\ell_2$ penalty $\\frac{\\lambda_t}{2}\\sum_{k=1}^K\\|\\tilde W_k\\odot(1-M_k)\\|_F^2$ under the linear ramp schedule $\\lambda_t:=\\lambda_{\\max}\\min\\!\\left(1,\\frac{t-1}{T_0}\\right)$ ($T_0\\le T_s$, $\\lambda_{\\max}\\gt 0$), which adds $\\lambda_t\\,\\tilde W_k\\odot(1-M_k)$ to each linear layer's gradient.",
+   "assumptions": [
+    {
+     "id": "Q847",
+     "text": "Adding an $\\ell_2$ penalty $\\frac{\\lambda_t}{2}\\sum_{k=1}^K\\|\\tilde W_k\\odot(1-M_k)\\|_F^2$ ($\\lambda_t\\ge 0$) on the masked latent weights $\\tilde W_k\\odot(1-M_k)$ shrinks noisy masked weights toward zero while strong gradients can still revive them."
+    },
+    {
+     "id": "Q848",
+     "text": "Heuristically ramping the masked-weight decay coefficient linearly as $\\lambda_t=\\lambda_{\\max}\\min(1,(t-1)/T_0)$ over the first $T_0$ steps before holding it at $\\lambda_{\\max}\\gt 0$ encourages early mask exploration and late mask stabilisation."
+    }
+   ]
+  },
+  {
+   "id": "40.3",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Clipped Adam with warmup-cosine schedule",
+   "text": "From $\\tilde\\theta=(\\tilde W,\\hat\\phi)=\\theta$, at step $t=1,\\dots,T_s$ ($u:=t-1$) on $\\mathcal B_t\\subset\\mathcal C$, clip $g_t:=\\nabla_{\\tilde\\theta}\\mathcal L_{\\mathcal B_t}^{\\text{KD}}(\\hat\\theta)$ to $\\tilde g_t:=\\min(1,c_{\\max}/\\|g_t\\|_2)g_t$ and add $\\lambda_t\\tilde W_k\\odot(1-M_k)$ to $\\tilde g_{\\tilde W_k}$. Update $\\tilde\\theta$ by one Adam step at rate $\\eta_t=\\eta_0 u/T_w$ ($u\\lt T_w$) or $\\eta_0(\\alpha_f+\\frac{1-\\alpha_f}{2}(1+\\cos(\\pi\\frac{u-T_w}{T_s-T_w})))$ ($u\\ge T_w$).",
+   "assumptions": [
+    {
+     "id": "Q849",
+     "text": "Clipping the global $\\ell_2$ norm of the mini-batch loss gradient to $c_{\\max}\\gt 0$ before adding the unclipped masked-weight decay $\\lambda_t\\tilde W_k\\odot(1-M_k)$ stabilises parameter updates without weakening the decay on masked weights."
+    },
+    {
+     "id": "Q850",
+     "text": "Heuristically updating all model parameters by mini-batch Adam with a linear warmup and cosine decay learning-rate schedule over $T_s$ steps converges to low-loss sparse weights and masks without full-batch optimisation."
+    }
+   ]
+  },
+  {
+   "id": "D40",
+   "kind": "design",
+   "title": "AST",
+   "text": "Set $\\tilde\\theta=(\\tilde W,\\hat\\phi)=\\theta$. In each layer $k=1,\\dots,K$ (sparsity $s$), form $M_k$ by scoring weights by $|\\tilde w_{ij}|$, setting the 2 lowest per 4-group $G_{i,m}$ to $0$ and the 2 highest to $1$. For $t=1,\\dots,T_s$, refresh $M_k$ when $t\\bmod\\Delta t=0$, clip $\\nabla_{\\tilde\\theta}\\mathcal L_{\\mathcal B_t}^{\\text{KD}}$, add $\\lambda_t\\tilde W_k\\odot(1-M_k)$, and step $\\tilde\\theta$ by Adam at rate $\\eta_t$. Set $\\hat W_k=\\tilde W_k\\odot M_k$ and keep $\\hat\\phi$, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I40",
+   "kind": "implementation",
+   "title": "AST",
+   "text": "Split $\\mathcal C$ into $\\mathcal C_1$ and $N_{\\text{val}}$ holdout windows $\\mathcal C_2$, caching $z_m(\\theta)$ on $\\mathcal C_1$. Cast $\\tilde\\theta$ to fp32 with bf16 autocast forwards, cycle over shuffled $B_{\\text{win}}$-window batches of $\\mathcal C_1$, add $\\epsilon_{\\text{clip}}$ to $\\|g_t\\|_2$ when clipping, and every $K_{\\text{ev}}$ steps (and at $T_s$) evaluate $\\mathcal L_{\\mathcal C_2}(\\tilde W\\odot M,\\hat\\phi)$ to return the lowest-loss fp16 snapshot.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0) split into N_tr = 120 training windows and N_val = 8 holdout windows (HOLDOUT_FRAC = 1/16); dense fp16 teacher logits cached on CPU; 2:4 pattern via topk(2) on |W|, refreshed every Delta_t = 10 steps (MASK_EVERY = 10); T_s = 1000 steps, batch size B_win = 8 windows (~67 epochs, shuffle seed 0), micro-batch 1 with gradient checkpointing, fp32 master weights and CPU-pinned Adam moments with bf16 autocast forwards; CE over positions 1..2047 plus alpha_kd = 0.5 (KL_WEIGHT) times tau^2-scaled KL (tau = KL_TEMP = 2.0) over all 2048 positions; global grad clip c_max = 1.0 with eps_clip = 1e-6; SR-STE decay lambda_max = 6e-5 ramped linearly over T_0 = 200 steps (DECAY_FRAC = 3000/15000); Adam lr eta_0 = 2e-5 with 33-step linear warmup (WARMUP_FRAC = 500/15000) and cosine decay to alpha_f = 0.1 * eta_0, betas = (0.9, 0.95), eps = 1e-8; holdout loss evaluated every K_ev = 50 steps, best masked checkpoint restored in fp16.",
+   "assumptions": [
+    {
+     "id": "R364",
+     "text": "Cycling over the $N$ calibration sequences of $\\mathcal C$ in shuffled mini-batches across multiple epochs approximates drawing fresh calibration sequences at each primal optimisation step."
+    },
+    {
+     "id": "R814",
+     "text": "Holding out a subset $\\mathcal C_2\\subset\\mathcal C$ of calibration sequences from training and selecting the periodic sparse checkpoint with the lowest mean cross-entropy loss on $\\mathcal C_2$ guards against late-step overfitting."
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C40",
+ "method": "AST",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:15 from papers/AST"
+}

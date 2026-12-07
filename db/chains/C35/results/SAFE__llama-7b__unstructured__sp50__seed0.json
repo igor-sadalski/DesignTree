@@ -1,0 +1,20 @@
+{
+ "chain": "C35",
+ "run": "SAFE__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000378319637,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.939545631408691,
+ "ppl_c4": 9.031473159790039,
+ "code_sha": "097fc66a7ebd12318ea785dbb81489a5b7c24ecd8f79312d3ba5d7564f6f8ae6",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/SAFE/code.py",
+ "finished": "2026-11-24 15:56:34",
+ "prune_s": 5746.899269190995,
+ "peak_gpu_gb": 24.10855936,
+ "se_wikitext2": 0.1302099482884017,
+ "se_c4": 0.2101212361748207,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/SAFE__llama-7b__unstructured__sp50__seed0/result.json"
+}

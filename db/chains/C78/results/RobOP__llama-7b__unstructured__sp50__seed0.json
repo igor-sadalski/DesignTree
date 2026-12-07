@@ -1,0 +1,20 @@
+{
+ "chain": "C78",
+ "run": "RobOP__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.072059631347656,
+ "ppl_c4": 9.126317977905273,
+ "code_sha": "ecf3d40a1a7d7ff29dc1604051a00c428af00b395e506d770ff858aca1abf067",
+ "date": "2026-11-26",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/RobOP/code.py",
+ "finished": "2026-11-26 17:43:16",
+ "prune_s": 13655.625257386011,
+ "peak_gpu_gb": 22.80719104,
+ "se_wikitext2": 0.13222882699653252,
+ "se_c4": 0.20867204261110467,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/RobOP__llama-7b__unstructured__sp50__seed0/result.json"
+}

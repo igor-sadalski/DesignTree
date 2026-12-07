@@ -1,0 +1,20 @@
+{
+ "chain": "C44",
+ "run": "ISC__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000007620438393,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.1837568283081055,
+ "ppl_c4": 9.157418251037598,
+ "code_sha": "98a7e9b89a401cd79313fd8ffe5d2570a3053d0c528c12c1d61ad5e45a154c20",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/ISC/code.py",
+ "finished": "2026-11-24 14:10:29",
+ "prune_s": 307.0644557940104,
+ "peak_gpu_gb": 27.872446464,
+ "se_wikitext2": 0.13534240299364073,
+ "se_c4": 0.21351057723723335,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/ISC__llama-7b__unstructured__sp50__seed0/result.json"
+}

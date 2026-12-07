@@ -1,0 +1,20 @@
+{
+ "chain": "C49",
+ "run": "OPTIMA__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.5000000038604044,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.28559684753418,
+ "ppl_c4": 9.237730026245117,
+ "code_sha": "e786fb9589a13824128ff8a6c36ef2faefdccd460e66c7971d4cbdb2a81318ec",
+ "date": "2026-11-24",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/OPTIMA/code.py",
+ "finished": "2026-11-24 14:00:51",
+ "prune_s": 606.9480065929965,
+ "peak_gpu_gb": 17.083392,
+ "se_wikitext2": 0.1349201913159176,
+ "se_c4": 0.21199164159990863,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/OPTIMA__llama-7b__unstructured__sp50__seed0/result.json"
+}

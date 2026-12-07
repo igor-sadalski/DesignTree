@@ -1,0 +1,84 @@
+{
+ "title": "JSQ: joint sparsification and quantization via activation-range salience and channel smoothing",
+ "short": "JSQ",
+ "parent": "C2",
+ "branch_from": "C2/2.2",
+ "change": {
+  "assumption": "Q1634",
+  "action": "added",
+  "summary": "Weights are scored by adding the output token range under single-weight removal on clipped activations to the diagonal reconstruction error before channel smoothing and symmetric quantization."
+ },
+ "paper": {
+  "title": "Compressing Large Language Models by Joint Sparsification and Quantization",
+  "authors": "Guo, Wu, Wang, Liu, Yang, Ding, Gong, Qin & Liu",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/"
+ },
+ "pseudocode": "for each decoder block b = 1 .. L in forward order:\n  for each calibration window n = 1 .. N and linear layer k in block b:\n    X_tilde^(n) <- clamp(X_k^(n), -tau_n, tau_n) at top r_h fraction of |X_k^(n)|  # 76.1, Q1633\n    accumulate s_j <- mean_n ||X_tilde_j^(n)||_2^2, X_bar <- mean_n X_tilde^(n), a_j <- max_t |X_tilde_j,t|  # 76.1, I76\n  for each linear layer k in block b:\n    A_ij <- max_t (w_i X_bar - w_ij X_bar_j)_t - min_t (w_i X_bar - w_ij X_bar_j)_t  # 76.1, Q1634\n    s_ij <- |w_ij| * sqrt(s_j) + rho * A_ij; zero the floor(s * d_in) lowest s_ij per row i  # 76.1, D76\n  propagate calibration windows through pruned (unquantized) block b  # I76, R1\n  for each group g in {(q, k, v), (gate, up)} with norm gamma_g:\n    d_j <- a_j^alpha / (max_{k in g, i} |w_tilde_k,ij|)^(1 - alpha); gamma_g /= d; W_tilde_k *= d  # 76.2, Q1635\n  for each linear layer k in block b:\n    quantize each weight row w_hat_i <- Q(w_tilde_i) and hook token Q on inputs (and q, k, v outputs)  # 76.2, Q1636, D76",
+ "core_code": [
+  "clip",
+  "generate_ss",
+  "smooth_ln_fcs",
+  "prune_model"
+ ],
+ "paper_vs_code": "The paper searches per-layer activation clipping ratios via simulated annealing (Eq. 5, Algorithm 1) and sets lambda = 2 in Eq. (4), whereas the released code clips the top 1% of activation magnitudes per window only inside the statistics hook, sets rho = 2.1, and overwrites SmoothQuant activation scales with the last calibration window.",
+ "nodes": [
+  {
+   "id": "76.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Clipped activation-range weight score",
+   "text": "On each sequence $c_n\\in\\mathcal C$ ($M_n:=M/N$ tokens), clamp $X_k^{(n)}$ to $[-\\tau_n,\\tau_n]$ at the $\\lfloor r_h\\din M_n\\rfloor$-th largest $|x|$ ($r_h\\in(0,1)$) to form $\\tilde X_k^{(n)}$ and $\\bar X_k:=\\frac1N\\sum_{n=1}^N\\tilde X_k^{(n)}$. Zeroing $w_{ij}$ alone gives row $i$'s output $\\hat y^{(i,j)}:=w_i\\bar X_k-w_{ij}\\bar X_{k,j,:}$ of token range $A_{ij}:=\\max_t\\hat y^{(i,j)}_t-\\min_t\\hat y^{(i,j)}_t$, and weight score $s_{ij}:=\\frac{1}{\\sqrt N}|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2+\\rho A_{ij}$ ($\\rho\\gt 0$).",
+   "assumptions": [
+    {
+     "id": "Q1633",
+     "text": "Clamping the largest $r_h\\in(0,1)$ fraction of activation magnitudes in each calibration sequence before computing layer statistics is a heuristic that suppresses extreme outliers without altering the calibration forward pass."
+    },
+    {
+     "id": "Q1634",
+     "text": "Adding $\\rho\\gt 0$ times the token range of row $i$'s output on the sequence-mean clipped input when $w_{ij}$ alone is zeroed to the clipped root diagonal error $\\frac{1}{\\sqrt N}|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2$ heuristically preserves small output ranges."
+    }
+   ]
+  },
+  {
+   "id": "76.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Channel-smoothed symmetric quantization",
+   "text": "Zeroing row $i$'s $\\lfloor s\\din\\rfloor$ lowest $s_{ij}$ gives $\\tilde W_k$. For $g\\in\\{(q,k,v),(\\text{gate},\\text{up})\\}$ with norm $\\gamma_g$, $a_j:=\\max_t|\\tilde X_{k,j,t}|$ and $d_j:=a_j^\\alpha/(\\max_{k\\in g,i}|\\tilde w_{k,ij}|)^{1-\\alpha}$ ($\\alpha\\in(0,1)$), set $\\gamma_g\\gets\\gamma_g/d$ and $\\tilde w_{k,ij}\\gets\\tilde w_{k,ij}d_j$. With $Q(v):=\\operatorname{round}(v/\\Delta)\\Delta$ ($\\Delta:=\\max_p|v_p|/(2^{b_q-1}-1)$), set $\\hat w_i:=Q(\\tilde w_i)$ and apply $Q$ per token to inputs and $q,k,v$ outputs.",
+   "assumptions": [
+    {
+     "id": "Q1635",
+     "text": "Scaling shared-input columns by $d_j=a_j^\\alpha/(\\max_{k,i}|\\tilde w_{k,ij}|)^{1-\\alpha}$ ($\\alpha\\in(0,1)$), for channel maxima $a_j$ and sparse weights $\\tilde w_{k,ij}$, and dividing the preceding norm by $d_j$ heuristically equalises ranges."
+    },
+    {
+     "id": "Q1636",
+     "text": "Applying symmetric $b_q$-bit absmax quantization per output row to the smoothed sparse weights and per token to linear inputs and attention query, key, and value outputs preserves zero weights while approximating full-precision inference."
+    }
+   ]
+  },
+  {
+   "id": "D76",
+   "kind": "design",
+   "title": "JSQ",
+   "text": "Prune each layer $k=1,\\dots,K$ to sparsity $s$ in row $i=1,\\dots,\\dout$: from $\\tilde X_k$ and $\\bar X_k$, score weights by $s_{ij}=\\frac{1}{\\sqrt N}|w_{ij}|\\,\\|\\tilde X_{j,:}\\|_2+\\rho A_{ij}$ and zero the $\\lfloor s\\din\\rfloor$ lowest in row $i$ for $\\tilde W_k$. In each block, rescale $g\\in\\{(q,k,v),(\\text{gate},\\text{up})\\}$ and $\\gamma_g$ by $d_j$, set $\\hat w_i=Q(\\tilde w_i)$, and apply $Q$ per token to inputs and $q,k,v$ outputs, solving each row's diagonal surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I76",
+   "kind": "implementation",
+   "title": "JSQ",
+   "text": "Process blocks $b=1,\\dots,L$ in order: block $b$ receives $\\mathcal C$ pushed through pruned blocks $1,\\dots,b-1$ (before block $b-1$ is smoothed and quantized) and clips a copy of its dense inputs to form $\\frac1N\\|\\tilde X_{j,:}\\|_2^2$, $\\bar X_k$ and $a_j$ (from $c_N$). In $A_{ij}$, $\\bar X_k$ and $\\hat y^{(i,j)}$ are rounded to model dtype before $\\max_t-\\min_t$ (mapping $\\infty$ to $c_{\\inf}$), and $\\max_{k,i}|\\tilde w_{k,ij}|$, $d_j$ and $(2^{b_q-1}-1)\\Delta$ are floored at $\\epsilon_{\\min}$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); clip_h r_h = 0.01 per window on a copy of the hook input; SAR weight rho = 2.1, with Xbar and per-column outputs Z rounded to fp16 before amax - amin (SAR_FP32 = False) and inf replaced by c_inf = 100.0; row threshold at the int(din * s) lowest fp32 scores via stable sort; SmoothQuant alpha = 0.5 using last-window act_scale (ACT_SCALES_ALL_WINDOWS = False) and clamp floor eps_min = 1e-5; symmetric NBITS = 8 (Q_max = 127) fake quantization in fp16 on weight rows, linear token inputs, and q/k/v token outputs (stored bits_vs_fp16 ~0.25).",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C76",
+ "method": "JSQ",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-26 13:58 from removed/JSQ"
+}

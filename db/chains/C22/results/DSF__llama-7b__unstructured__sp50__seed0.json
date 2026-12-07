@@ -1,0 +1,19 @@
+{
+ "chain": "C22",
+ "run": "DSF__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.00025951831451969445,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 6.16129732131958,
+ "ppl_c4": 7.9223952293396,
+ "code_sha": "9de07ea7c1fa80886e178c6592eeafc5eb3094e3ed5cd15ab80f65de9afba9d3",
+ "date": "2026-11-24",
+ "finished": "2026-11-24 15:01:26",
+ "prune_s": 2434.5408020329924,
+ "peak_gpu_gb": 18.902925824,
+ "se_wikitext2": 0.11749701709231897,
+ "se_c4": 0.19829881730869195,
+ "kind": "factorized",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/DSF__llama-7b__unstructured__sp50__seed0/result.json"
+}

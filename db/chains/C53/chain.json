@@ -1,0 +1,87 @@
+{
+ "title": "HASSLE-free, alternating full-Hessian sparse-plus-low-rank decomposition",
+ "short": "HASSLE-free",
+ "parent": "C16",
+ "branch_from": "C16/16.1",
+ "change": {
+  "assumption": "Q1206",
+  "action": "replaced",
+  "summary": "Replaces 3-block ADMM and block-level fine-tuning with alternating minimisation between full-Gram suffix-OBS pruning of the sparse residual and column-scaled Adam updates of the low-rank residual."
+ },
+ "paper": {
+  "title": "HASSLE-free: A unified Framework for Sparse plus Low-Rank Matrix Decomposition for LLMs",
+  "authors": "Makni, Behdin, Xu, Ponomareva & Mazumder",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2502.00899"
+ },
+ "pseudocode": "for each decoder block b = 1..L in forward order:  # I53, R1\n  collect layer inputs X_k and Gram H_k = (2/N) X_k X_k^T on calibration set C  # C1/S1, I53\n  for each linear layer W_k (d_out x d_in) in block b:  # C16/16.1\n    set s_S = s + gamma(1 - s) and r_k = floor(gamma(1 - s) n_k / (d_out + d_in))  # C16/16.1, Q125, Q126\n    init A_k ~ U(-sqrt(alpha/(r_k d_in)), sqrt(alpha/(r_k d_in))), B_k = 0  # 53.1, Q1206\n    damp H_k in place, factor H_k^-1 = U^T U, set D = diag(H_k)^1/2, Sigma_bar = D^-1 H_k D^-1  # 53.1, 53.2, I53, R2\n    for t = 0..T_AM - 1:  # 53.1, Q1206\n      W'_k = W_k - B_k A_k; for each B-column block B_b of W'_k:  # 53.1, Q1207\n        mask floor(s_S d_out |B_b|) lowest (w'_{ij})^2 / U_{jj}^2; zero masked and update suffix via U  # 53.1, D53\n      set S_k = W'_k, R_bar = (W_k - S_k) D, A_tilde = A_k D  # 53.1, 53.2, Q1208\n      run T_LR Adam steps on (A_tilde, B_k) for 1/2 tr((R_bar - B_k A_tilde) Sigma_bar (... )^T) at lr eta_0/(t + t_0)  # 53.2, Q1209\n      unscale A_k = A_tilde D^-1 and update best (S_k*, A_k*, B_k*) by 1/2 tr((W_k - S_k - B_k A_k) H_k (... )^T)  # 53.2, D53\n    set W_hat_k = S_k* + B_k* A_k* and propagate C through compressed block b  # D53, I53",
+ "core_code": [
+  "prune_model",
+  "scale_sparsegpt_gd",
+  "sparsegpt_prune",
+  "low_rank_adam"
+ ],
+ "paper_vs_code": "Algorithm 2 initializes the output-side low-rank factor with Gaussian entries and returns the final alternating iterate (with a typo U <- D U instead of D^-1 U when unscaling), whereas the code initializes input factor A_k from a scaled uniform distribution and B_k = 0, rescales A_k by D before Adam and by D^-1 afterward, and returns the iterate (S_k*, B_k*, A_k*) achieving the lowest full-Gram objective across all T_AM steps. The code also damps H_k by 0.005 diag(H_k) + 0.005 mean(diag(H_k)) I rather than 0.01 tr(H_k) I.",
+ "nodes": [
+  {
+   "id": "53.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Alternating block-suffix OBS sparse step",
+   "text": "With $\\Sigma_k^{-1}=U^\\top U$ ($U$ upper triangular), $B_k=0$ and $A_{k,ij}\\sim\\mathcal U(-\\sigma_A,\\sigma_A)$ ($\\sigma_A:=\\sqrt{\\alpha/(r_k\\din)}$, $\\alpha\\gt 0$), for $t=0,\\dots,T_{\\text{AM}}-1$ fix $B_k,A_k$ and prune $W'_k:=W_k-B_k A_k$ to $s_S$ on $B_b=\\{bB+1,\\dots,\\min((b+1)B,\\din)\\}$: mask the $\\lfloor s_S\\dout|B_b|\\rfloor$ lowest $s_{ij}=(w'_{ij})^2/U_{jj}^2$ on updated $W'_{:,B_b}$, and for $j\\in B_b$ zero masked $w'_{ij}$ and add $-\\frac{w'_{ij}}{U_{jj}}U_{j,j+1:}$ to $w'_{i,j+1:}$ for $S_k$.",
+   "assumptions": [
+    {
+     "id": "Q1206",
+     "text": "Alternating between full-Gram sparse residual pruning of $W_k-B_k A_k$ and full-Gram low-rank residual fitting of $W_k-S_k$ over $T_{\\text{AM}}$ steps from $B_k=0$ and uniform random $A_k$ ($\\alpha\\gt 0$) finds a near-optimal decomposition."
+    },
+    {
+     "id": "Q1207",
+     "text": "Greedily eliminating weights of $W_k-B_k A_k$ in column order over $B$-column blocks of sparsity $s_S$, masking once per block on updated weights and adjusting each row's suffix via $\\Sigma_k^{-1}=U^\\top U$, approximates each sparse step."
+    }
+   ]
+  },
+  {
+   "id": "53.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Column-scaled Adam low-rank update",
+   "text": "With $D:=\\operatorname{diag}(\\Sigma_k)^{1/2}$, $\\bar\\Sigma:=D^{-1}\\Sigma_k D^{-1}$, $\\bar R:=(W_k-S_k)D$ and $\\tilde A:=A_k D$, $\\mathcal J_k:=\\frac12\\|(W_k-S_k-B_k A_k)X_k\\|_F^2=\\frac12\\operatorname{tr}((\\bar R-B_k\\tilde A)\\bar\\Sigma(\\bar R-B_k\\tilde A)^\\top)$. At step $t$, run $T_{\\text{LR}}$ Adam steps on $(\\tilde A,B_k)$ for $\\mathcal J_k$ at rate $\\eta_t:=\\eta_0/(t+t_0)$ ($\\eta_0,t_0\\gt 0$), set $A_k=\\tilde A D^{-1}$, and keep $(S_k^*,A_k^*,B_k^*)$ of least $\\mathcal J_k$.",
+   "assumptions": [
+    {
+     "id": "Q1208",
+     "text": "Rescaling each column $j$ of the residual $W_k-S_k$ and factor $A_k$ by $\\sqrt{(\\Sigma_k)_{jj}}$ so the rescaled Gram matrix $\\bar\\Sigma$ has unit diagonal equalises channel curvatures for first-order optimisation of the low-rank factors."
+    },
+    {
+     "id": "Q1209",
+     "text": "Heuristically warm-starting $(B_k,A_k)$ across alternating steps, running $T_{\\text{LR}}$ Adam steps at decaying rate $\\eta_0/(t+t_0)$ ($\\eta_0,t_0\\gt 0$), and keeping the iterate of lowest full-Gram error $\\mathcal J_k$ tracks the low-rank fit."
+    }
+   ]
+  },
+  {
+   "id": "D53",
+   "kind": "design",
+   "title": "HASSLE-free",
+   "text": "In layer $k$ ($s_S=s+\\gamma(1-s)$, rank $r_k$), from $B_k=0,A_{k,ij}\\sim\\mathcal U(-\\sigma_A,\\sigma_A)$, for $t=0,\\dots,T_{\\text{AM}}-1$: on $B_b$ of $W'_k=W_k-B_k A_k$, mask the $\\lfloor s_S\\dout|B_b|\\rfloor$ lowest $s_{ij}=(w'_{ij})^2/U_{jj}^2$, zero masked $w'_{ij}$ and add $-\\frac{w'_{ij}}{U_{jj}}U_{j,j+1:}$ to $w'_{i,j+1:}$ for $S_k$; step $(\\tilde A,B_k)$ $T_{\\text{LR}}$ times by Adam at $\\eta_t$ and set $A_k=\\tilde A D^{-1}$. Set $\\hat W_k=S_k^*+B_k^* A_k^*$ of least $\\mathcal J_k$, solving the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I53",
+   "kind": "implementation",
+   "title": "HASSLE-free",
+   "text": "Process blocks $b=1,\\dots,L$ in order; inputs $\\tilde X_k$ from $\\mathcal C$ through compressed blocks $1,\\dots,b-1$ (block $b$ dense) give $\\tilde H_k:=\\frac2N\\tilde X_k\\tilde X_k^\\top$ in place of $\\Sigma_k$. Before computing $U,D,\\bar\\Sigma$, $\\tilde H_k$ is damped by $\\lambda_d\\operatorname{diag}(\\tilde H_k)+\\lambda_k I$ ($\\lambda_k$ a small fraction of its mean diagonal). If the Adam loss is non-finite, $\\eta_t$ is scaled down and $(\\tilde A,B_k)$ is reset to that step's input.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); compression ratio s = 0.5, rank ratio gamma = 0.3 (s_S = 0.65, r_k = 307 for 4096x4096); H = (2 / N) \\tilde X_k \\tilde X_k^T in fp32 (TF32 enabled) with dead-diagonal guard H[dead, dead] = 1 and W[:, dead] = 0, relative diagonal damping lambda_d = 0.005 (HESS_PERCDAMP) and mean-diagonal damping percdamp = 0.005; LoRA scale alpha = 16, A_k ~ U(-1/sqrt(din), 1/sqrt(din)) * sqrt(16 / r_k) (seed 42 + block_idx), B_k = 0; T_AM = 80 alternating steps, SparseGPT column block size B = 128 with threshold by <= at index int(dout * |B_b| * s_S) of sorted fp32 scores; low-rank Adam T_LR = 50 steps with lr eta_t = 1e-2 / (t + 10) (t_0 = 10, divided by 10 and restarted on NaN/Inf); dense sum S_k^* + B_k^* A_k^* cast to fp16, stored parameter ratio ~0.500.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R2"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C53",
+ "method": "HASSLE-free",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:51 from papers/HASSLE-free"
+}

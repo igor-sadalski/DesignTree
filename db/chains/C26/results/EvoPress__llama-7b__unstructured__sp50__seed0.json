@@ -1,0 +1,20 @@
+{
+ "chain": "C26",
+ "run": "EvoPress__llama-7b__unstructured__sp50__seed0",
+ "model": "llama-7b",
+ "sparsity": 0.4999999905806131,
+ "pattern": "unstructured",
+ "ppl_wikitext2": 7.049504280090332,
+ "ppl_c4": 8.823219299316406,
+ "code_sha": "b34328288b2b13e5c4b8a09bc37a643c6dd78d212e8585cdf8f6adcb5c34f67b",
+ "date": "2026-11-25",
+ "code_path": "experiments/Well Curated Tree of Discovery/algorithms/EvoPress/code.py",
+ "finished": "2026-11-25 03:48:19",
+ "prune_s": 18204.40444068199,
+ "peak_gpu_gb": 19.549274624,
+ "se_wikitext2": 0.13196182953841573,
+ "se_c4": 0.20494564342227656,
+ "kind": "sparse",
+ "host": "mit-cfg-h100.csail.mit.edu",
+ "source": "our H100 run: bench.py, runs/EvoPress__llama-7b__unstructured__sp50__seed0/result.json"
+}

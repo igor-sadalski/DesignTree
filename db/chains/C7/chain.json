@@ -1,0 +1,84 @@
+{
+ "title": "DSnoT, iterative training-free mask swap refinement on top of Wanda",
+ "short": "DSnoT",
+ "parent": "C2",
+ "branch_from": "C2/2.2",
+ "change": {
+  "assumption": "Q19",
+  "action": "added",
+  "summary": "Refines each row's initial diagonal-reconstruction mask by iteratively swapping pruned and kept weights using signed mean activations and channel variances to reduce the mean row output error."
+ },
+ "paper": {
+  "title": "Dynamic Sparse No Training: Training-Free Fine-tuning for Sparse LLMs",
+  "authors": "Zhang, Zhai, Liu, Chen & Wang",
+  "year": 2024,
+  "url": "https://arxiv.org/abs/2310.08915"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I7, R1\n  run C through pruned blocks 1..b-1 to record dense-block inputs X_k, sqnorm_j, mu_j, sigma_j^2  # I7, R1\n  for each linear layer k in block b (row sparsity s):  # 1.2, Q1, 2.2, Q7\n    s_ij = |w_ij| * ||X_{j,:}||_2; P_i = {floor(s * d_in) lowest s_ij in row i}; K_i = complement  # 2.1, Q6, 7.1\n    if layer k is an attention projection (not feed-forward):  # 7.2, Q22\n      d_ij = w_ij * mu_j; e_i = sum_{j in P_i} d_ij; g_ij = (d_ij / (sigma_j^2)^gamma) * 1_{j in P_i}  # 7.1, Q19\n      G_i = sort_asc(g_i); K_i = concat(asc_s(K_i with d_ij < 0), desc_s(K_i with d_ij > 0))  # 7.2, Q20, Q21\n      init front/back pointers on G_i and K_i; active_i = True  # 7.2, Q21\n      for t = 1, ..., T_max while any active_i:  # 7.2, Q21\n        pop g from back(G_i) if e_i > 0 else front(G_i); pop p from front(K_i) if e_i >= 0 else back(K_i)  # 7.1, 7.2\n        active_i = active_i and (|e_i| > epsilon); if active_i: P_i <- (P_i \\ {g}) U {p}; e_i += d_ip - d_ig  # 7.1, 7.2, D7\n    set W_hat_k[i, P_i] = 0 and keep W_hat_k[i, K_i] = W_k[i, K_i]  # 2.1, D7",
+ "core_code": [
+  "score",
+  "dsnot_refine",
+  "reorder_index",
+  "refine"
+ ],
+ "paper_vs_code": "The paper applies DSnoT refinement to all linear layers using global token expectations and variances, whereas the code skips feed-forward (MLP) layers by default, accumulates the mean of per-window token sums and the token-weighted mean of per-window population variances, and scans pre-sorted initial pruned and kept sets without replacement via two-ended pointers.",
+ "nodes": [
+  {
+   "id": "7.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Mean-error grow and prune criteria",
+   "text": "Zeroing the $\\lfloor s\\din\\rfloor$ lowest $s_{ij}:=|w_{ij}|\\,\\|X_{j,:}\\|_2$ in row $i$ gives $\\mathcal P_i,\\mathcal K_i$ and error $e_i:=\\sum_{j\\in\\mathcal P_i}d_{ij}$ ($d_{ij}:=w_{ij}\\mu_j$, $\\mu_j:=\\frac1M\\sum_t X_{j,t}$). With variance $\\sigma_j^2$, $\\gamma\\gt 0$ and $g_{ij}:=d_{ij}/(\\sigma_j^2)^\\gamma$, a swap grows $g\\in\\mathcal P_i$ ($\\max g_{ij}$ if $e_i\\gt 0$, else $\\min$), prunes $p\\in\\mathcal K_i$ of least $s_{ip}$ ($d_{ip}\\lt 0$ if $e_i\\ge 0$, else $d_{ip}\\gt 0$), and sets $e_i\\gets e_i+d_{ip}-d_{ig}$.",
+   "assumptions": [
+    {
+     "id": "Q19",
+     "text": "Heuristically scoring each pruned weight for regrowth by $w_{ij}\\mu_j/(\\sigma_j^2)^\\gamma$ ($\\gamma\\gt 0$), with channel mean $\\mu_j:=\\frac1M\\sum_{t=1}^M X_{j,t}$ and variance $\\sigma_j^2$, favors weights that counter the mean row error with low variance."
+    },
+    {
+     "id": "Q20",
+     "text": "Heuristically pruning the kept weight of least $|w_{ij}|\\,\\|X_{j,:}\\|_2$ whose signed mean contribution $w_{ij}\\mu_j$ ($\\mu_j:=\\frac1M\\sum_{t=1}^M X_{j,t}$) opposes the mean row error reduces that mean error at minimal diagonal reconstruction cost."
+    }
+   ]
+  },
+  {
+   "id": "7.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Two-pointer scan and layer selection",
+   "text": "Feed-forward layers keep $\\mathcal P_i$; only attention layers are refined. There, row $i$ sorts all columns ascending by $g_{ij}\\mathbf 1_{j\\in\\mathcal P_i}$ and orders $\\mathcal K_i$ with $\\{d_{ij}\\lt 0\\}$ in ascending $s_{ij}$ at the front and $\\{d_{ij}\\gt 0\\}$ in descending $s_{ij}$ at the back. For $t=1,\\dots,T_{\\max}$, front/back pointers pop $g$ ($e_i\\le 0$ vs $e_i\\gt 0$) and $p$ ($e_i\\ge 0$ vs $e_i\\lt 0$) without replacement, swapping while $|e_i|\\gt\\epsilon$.",
+   "assumptions": [
+    {
+     "id": "Q21",
+     "text": "Scanning the initial pruned and kept sets of each row without replacement via two-ended pointers and halting once the mean row error falls below a threshold $\\epsilon\\gt 0$ or after $T_{\\max}$ swaps prevents cycling and calibration overfitting."
+    },
+    {
+     "id": "Q22",
+     "text": "Restricting iterative mask swaps to the attention projection layers while leaving the feed-forward layers at their initial diagonal-reconstruction mask captures most of the output reconstruction gain."
+    }
+   ]
+  },
+  {
+   "id": "D7",
+   "kind": "design",
+   "title": "DSnoT",
+   "text": "Prune each layer $k=1,\\dots,K$ to sparsity $s$ in each row $i=1,\\dots,\\dout$: score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and zero the $\\lfloor s\\din\\rfloor$ lowest to form $\\mathcal P_i,\\mathcal K_i$. Keep $\\mathcal P_i$ in feed-forward layers; in attention layers, run up to $T_{\\max}$ two-pointer swaps per row using $g_{ij}=w_{ij}\\mu_j/(\\sigma_j^2)^\\gamma$ and $s_{ij}$ while $|e_i|\\gt\\epsilon$. Leave kept weights unchanged ($\\hat w_{ij}=w_{ij}$), solving the row surrogate with lower mean error.",
+   "assumptions": []
+  },
+  {
+   "id": "I7",
+   "kind": "implementation",
+   "title": "DSnoT",
+   "text": "Process decoder blocks $b=1,\\dots,L$ in order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ still dense) and replace $X_k$. Over the $N$ calibration windows, accumulate $\\|\\tilde X_{j,:}\\|_2^2$ and $\\mu_j$ as the means of the per-window sums of $\\tilde X_{j,t}^2$ and $\\tilde X_{j,t}$ (scaling $d_{ij},e_i$ by $M/N$), and $\\sigma_j^2$ as the token-weighted mean of the per-window population variances.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); squared norms, window-sum means and within-window population variances (unbiased=False) accumulated in fp32; initial row mask at the floor(din * s) lowest Wanda scores via stable fp32 sort; skip_layer = \"mlp\" (only self_attn projections refined), T_max = 50, threshold epsilon = 0.1, variance exponent gamma = 1, without_same_sign = True; kept weights reordered in fp64 with zero-contribution fallback to index 0.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C7",
+ "method": "DSnoT",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 14:22 from papers/DSnoT"
+}

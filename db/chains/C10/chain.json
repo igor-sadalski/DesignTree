@@ -1,0 +1,80 @@
+{
+ "title": "Z-Pruner: layer-wise pruning by row/column cubic Z-scores and tempered activation norms",
+ "short": "Z-Pruner",
+ "parent": "C2",
+ "branch_from": "C2/2.1",
+ "change": {
+  "assumption": "Q27",
+  "action": "added",
+  "summary": "Instead of pruning each row by raw weight magnitude times channel norm, it prunes each layer matrix by a sparsity-adapted mixture of row- and column-normalised cubic Z-scores times a power of the channel norm."
+ },
+ "paper": {
+  "title": "Z-Pruner: Post-Training Pruning of Large Language Models for Efficiency without Retraining",
+  "authors": "Bhuiyan, Adib, Bhuiyan, Kabir, Farazi, Rahman & Mohammed",
+  "year": 2025,
+  "url": "https://arxiv.org/abs/2508.15828"
+ },
+ "pseudocode": "for each decoder block b = 1, ..., L in forward order:  # I10, R1\n    collect input activations X_k of block b on calibration set C  # C1/1.1, O1, I10, R1\n    for each linear layer k in block b with weights W_k:  # C1/1.2, Q1\n        for each input channel j = 1, ..., d_in:  # C2/2.1, Q6\n            a_j = (mean over N windows of sum_t X_{j,t}^2)^(1/2)  # C2/2.1, I10\n        W^(r)_{ij} = w_{ij} / ||w_i||_2;  W^(c)_{ij} = w_{ij} / ||W_{:,j}||_2  # 10.1, Q27\n        I^(r)_{ij} = |(W^(r)_{ij} - mu_r) / sigma_r|^3;  I^(c)_{ij} = |(W^(c)_{ij} - mu_c) / sigma_c|^3  # 10.1, Q27\n        tilde_s_k = mean_{i,j} 1(|w_{ij}| < tau * mean(|W_k|));  alpha_k = alpha_0 * (1 - alpha_s * tilde_s_k)  # 10.2, Q28\n        s_{ij} = (alpha_k * I^(r)_{ij} + (1 - alpha_k) * I^(c)_{ij}) * a_j^delta  # 10.2, Q29, D10\n        zero the floor(s * n_k) weights with the lowest s_{ij} in W_k; keep others unchanged  # C1/1.2, Q1, D10\n    propagate calibration tokens through pruned block b  # I10, R1",
+ "core_code": [
+  "importance",
+  "metric",
+  "official_mask",
+  "prune"
+ ],
+ "paper_vs_code": "Algorithm 1 in the paper writes the small-weight indicator s as an elementwise boolean, whereas the code averages it over the whole weight matrix into a scalar fraction per layer. The paper also introduces a hyperbolic-tangent activation factor for OPT models and an optional weight reconstruction step, but the code always uses the power-law factor ||X_{j,:}||_2^1.5 for every model and disables weight reconstruction by default.",
+ "nodes": [
+  {
+   "id": "10.1",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Row and column cubic Z-scores",
+   "text": "In each layer $k$, normalise $W_k$ by its row and column $\\ell_2$ norms, $\\hat w^{(r)}_{ij}:=w_{ij}/\\|w_i\\|_2$ and $\\hat w^{(c)}_{ij}:=w_{ij}/\\|W_{:,j}\\|_2$ ($\\|W_{:,j}\\|_2:=\\sqrt{\\sum_{p=1}^{\\dout}w_{pj}^2}$), with means $\\mu_r,\\mu_c$ and standard deviations $\\sigma_r,\\sigma_c$ over all $n_k$ entries. Cubing the absolute Z-scores gives the row and column outlier scores $I^{(r)}_{ij}:=|(\\hat w^{(r)}_{ij}-\\mu_r)/\\sigma_r|^3$ and $I^{(c)}_{ij}:=|(\\hat w^{(c)}_{ij}-\\mu_c)/\\sigma_c|^3$.",
+   "assumptions": [
+    {
+     "id": "Q27",
+     "text": "Standardising row- and column-$\\ell_2$-normalised weights $\\hat w^{(r)}_{ij}:=w_{ij}/\\|w_i\\|_2$ and $\\hat w^{(c)}_{ij}:=w_{ij}/\\|W_{:,j}\\|_2$ across $W_k$ and cubing their absolute Z-scores is a heuristic measure of directional outlier salience."
+    }
+   ]
+  },
+  {
+   "id": "10.2",
+   "kind": "step",
+   "step_kind": "chosen",
+   "title": "Sparsity-adaptive mixing and activation scaling",
+   "text": "With $\\bar w_k:=\\frac{1}{n_k}\\sum_{i,j}|w_{ij}|$ and near-zero fraction $\\tilde s_k:=\\frac{1}{n_k}\\sum_{i,j}\\mathbf 1(|w_{ij}|\\lt\\tau\\bar w_k)$ ($\\tau\\in(0,1)$), set $\\alpha_k:=\\alpha_0(1-\\alpha_s\\tilde s_k)$ ($\\alpha_0,\\alpha_s\\in(0,1)$) and $I_{ij}:=\\alpha_k I^{(r)}_{ij}+(1-\\alpha_k)I^{(c)}_{ij}$. Replacing $|w_{ij}|$ by $I_{ij}$ and $\\|X_{j,:}\\|_2$ by $\\|X_{j,:}\\|_2^\\delta$ ($\\delta\\gt 0$) in $\\sqrt{\\varepsilon_{ij}}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ gives the score $s_{ij}:=I_{ij}\\,\\|X_{j,:}\\|_2^\\delta$.",
+   "assumptions": [
+    {
+     "id": "Q28",
+     "text": "Heuristically mixing row and column cubic Z-scores with weight $\\alpha_k:=\\alpha_0(1-\\alpha_s\\tilde s_k)$ ($\\alpha_0,\\alpha_s\\in(0,1)$) favors column salience as the fraction $\\tilde s_k$ of weights below $\\tau\\in(0,1)$ times the mean $|w_{ij}|$ grows."
+    },
+    {
+     "id": "Q29",
+     "text": "Heuristically replacing $|w_{ij}|$ by the blended cubic Z-score $I_{ij}$ and raising the channel norm $\\|X_{j,:}\\|_2$ to an exponent $\\delta\\gt 0$ in $|w_{ij}|\\,\\|X_{j,:}\\|_2$ tempers activation outliers while ranking weights by outlier salience and activity."
+    }
+   ]
+  },
+  {
+   "id": "D10",
+   "kind": "design",
+   "title": "Z-Pruner",
+   "text": "Prune every linear layer $k=1,\\dots,K$ independently to sparsity $s$ across $W_k$. From the row and column cubic Z-scores $I^{(r)}_{ij},I^{(c)}_{ij}$ and $\\alpha_k=\\alpha_0(1-\\alpha_s\\tilde s_k)$, score each weight by $s_{ij}=(\\alpha_k I^{(r)}_{ij}+(1-\\alpha_k)I^{(c)}_{ij})\\|X_{j,:}\\|_2^\\delta$, zero the $\\lfloor sn_k\\rfloor$ lowest-scored weights in layer $k$, and leave kept weights unchanged ($\\hat w_{ij}=w_{ij}$), solving each layer's diagonal surrogate with Z-score salience and tempered channel norms.",
+   "assumptions": []
+  },
+  {
+   "id": "I10",
+   "kind": "implementation",
+   "title": "Z-Pruner",
+   "text": "Process the decoder blocks $b=1,\\dots,L$ in forward order; the inputs $\\tilde X_k$ of the linear layers in block $b$ come from the calibration set $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$ (with block $b$ itself still dense) and replace $X_k$ in $\\|\\tilde X_{j,:}\\|_2$. Over the $N$ calibration windows, $\\|\\tilde X_{j,:}\\|_2^2$ is accumulated as the mean over windows of the sum of squared token activations, scaling $s_{ij}$ by a constant $N^{-\\delta/2}$ per layer.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0); delta = 1.5, tau = 0.1 (SMALL), alpha_0 = 0.7, alpha_s = 0.3; weight importance I_ij computed in native fp16 weight dtype (SCORE_IN_FP32 = False) with unbiased sample std (n_k - 1) and |D|^3 evaluated as |D^2| * |D|; squared channel norms accumulated in fp32 as the mean over windows of the sum of squared token activations; per-layer threshold by <= at index floor(n_k * s) of flattened sorted fp32 scores (PER_OUTNEURON = False).",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C10",
+ "method": "Z-Pruner",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 14:44 from papers/Z-Pruner"
+}

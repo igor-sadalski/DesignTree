@@ -1,0 +1,77 @@
+{
+ "title": "OPTIMA: Wanda row masks with batched Jacobi-PCG full-Gram weight reconstruction",
+ "short": "OPTIMA",
+ "parent": "C32",
+ "branch_from": "C32/32.2",
+ "change": {
+  "assumption": "Q1115",
+  "action": "added",
+  "summary": "Instead of inverting each row's kept-column Gram submatrix directly, all rows' fixed-mask quadratic programs are solved in parallel by support-masked diagonally preconditioned conjugate gradients on the shared undamped Gram matrix with an error-gated fallback."
+ },
+ "paper": {
+  "title": "OPTIMA: Optimal One-shot Pruning for LLMs via Quadratic Programming Reconstruction",
+  "authors": "Mozaffari, Kushnir, Mehri Dehnavi & Yazdanbakhsh",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2512.13886"
+ },
+ "pseudocode": "for each decoder block b = 1..L in forward order:\n  collect layer inputs X_k and token-mean Gram Q_k = (1/M) X_k X_k^T on C          # C1/S1, R1\n  for each linear layer W_k in block b:\n    s_j = (1/N) ||X_{j,:}||_2^2;  tilde_s_j = s_j + min_{q: s_q > 0} s_q           # R694\n    for each row i = 1..dout:\n      E_i = floor(s * din) columns of lowest |w_{ij}| * sqrt(tilde_s_j)            # C32/32.1, C32/32.2\n    R_{ij} = 1_{j not in E_i};  D = D^(0) = -W_k * (1 - R);  m_j = 1 / (Q_k)_{jj}  # 49.1, 49.2\n    g_i = -(D_i Q_k) * R_i;  r_{0,i} = ||g_i||_2;  p_i = z_i = g_i * m             # 49.1, 49.2\n    for t = 1..T while any ||g_i||_2 > eps * r_{0,i}:                              # 49.2, Q1115\n      v_i = (p_i Q_k) * R_i;  alpha_i = <g_i, z_i> / <p_i, v_i>                    # 49.2\n      D_i += alpha_i p_i;  g_i -= alpha_i v_i                                      # 49.2\n      z'_i = g_i * m;  p_i = z'_i + (<g_i, z'_i> / <g_i, z_i>) p_i                 # 49.2\n    tilde_W_k = (W_k + D) * R                                                      # 49.2, D49\n    hat_W_k = tilde_W_k if E(tilde_W_k - W_k) < E(D^(0)) else W_k * R              # 49.2, Q1116, D49",
+ "core_code": [
+  "prune",
+  "solve_qp"
+ ],
+ "paper_vs_code": "The paper solves each output channel's bound-constrained QP in batches via rAPDHG in MPAX (eps_abs = eps_rel = 1e-2, up to 100,000 steps, reverting matrices below 95% batch convergence before the error gate), whereas the executed code substitutes the pruned entries out and solves all rows jointly by Jacobi-preconditioned conjugate gradients (relative tolerance 1e-3, up to 1,000 steps) followed by the reconstruction-error acceptance gate. Following the official run script (--shift_zero_metrics), the Wanda mask adds the smallest positive channel squared norm to every column before taking the square root.",
+ "nodes": [
+  {
+   "id": "49.1",
+   "kind": "step",
+   "step_kind": "exact",
+   "title": "Shared-Gram constrained row-displacement QP",
+   "text": "With $D_i:=\\hat w_i-w_i$, kept mask $R\\in\\{0,1\\}^{\\dout\\times\\din}$ ($R_{ij}:=\\mathbf 1_{j\\in R_i}$) and token-mean Gram $Q_k:=\\frac1M\\Sigma_k$, fixing $\\hat w_{i,E_i}=0$ sets $D_{i,E_i}=-w_{i,E_i}$ and turns layer $k$'s objective into $\\min_{D_{i,R_i}}\\mathcal E(D):=\\frac{1}{\\dout}\\sum_{i=1}^{\\dout}D_i Q_k D_i^\\top$, with masked negative gradient $g_i:=-(D_i Q_k)\\odot R_i=0$ and initial $D^{(0)}:=-W_k\\odot(1-R)$.",
+   "why": "Substituting D_i = \\hat w_i - w_i with \\hat w_{i,E_i} = 0 fixes D_{i,E_i} = -w_{i,E_i}, scaling by 1 / (M \\dout) > 0 preserves the minimiser, and differentiating D_i Q_k D_i^T with respect to the free coordinates D_{i,R_i} gives 2(D_i Q_k)_{R_i} = 0, i.e. g_i = -(D_i Q_k) \\odot R_i = 0.",
+   "assumptions": []
+  },
+  {
+   "id": "49.2",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Batched Jacobi-PCG and error acceptance gate",
+   "text": "With $m_j:=(Q_k)_{jj}^{-1}$, $D=D^{(0)}$, $r_{0,i}:=\\|g_i\\|_2$ and $p_i=z_i:=g_i\\odot m$, run up to $T$ steps while $\\|g_i\\|_2\\gt\\epsilon r_{0,i}$: for $v_i:=(p_i Q_k)\\odot R_i$, $\\rho_i:=\\langle g_i,z_i\\rangle$ and $\\alpha_i:=\\rho_i/\\langle p_i,v_i\\rangle$, set $(D_i,g_i)\\gets(D_i+\\alpha_i p_i,\\,g_i-\\alpha_i v_i)$, $z_i\\gets g_i\\odot m$ and $p_i\\gets z_i+(\\langle g_i,z_i\\rangle/\\rho_i)p_i$. Keep $\\tilde W_k:=(W_k+D)\\odot R$ if $\\mathcal E(\\tilde W_k-W_k)\\lt\\mathcal E(D^{(0)})$, else $W_k\\odot R$.",
+   "assumptions": [
+    {
+     "id": "Q1115",
+     "text": "Running support-masked diagonally preconditioned conjugate gradients on the shared undamped Gram matrix $\\Sigma_k$ until each row's residual norm meets a relative tolerance or step cap accurately approximates the per-row least-squares weights."
+    },
+    {
+     "id": "Q1116",
+     "text": "Accepting a layer's updated weights only when their quadratic error under $\\Sigma_k$ is strictly below that of the uncompensated masked weights, and reverting to the uncompensated masked weights otherwise, prevents solver or rounding loss."
+    }
+   ]
+  },
+  {
+   "id": "D49",
+   "kind": "design",
+   "title": "OPTIMA",
+   "text": "Prune layer $k=1,\\dots,K$ (sparsity $s$) in each row $i=1,\\dots,\\dout$: score weights by $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$, zero the $\\lfloor s\\din\\rfloor$ lowest in $E_i$, and set $R_{ij}=\\mathbf 1_{j\\notin E_i}$. From $D=D^{(0)}=-W_k\\odot(1-R)$, run up to $T$ masked Jacobi-PCG steps on $Q_k=\\frac1M\\Sigma_k$ until $\\|g_i\\|_2\\le\\epsilon r_{0,i}$ to get $\\tilde W_k=(W_k+D)\\odot R$. Set $\\hat W_k=\\tilde W_k$ if $\\mathcal E(\\tilde W_k-W_k)\\lt\\mathcal E(D^{(0)})$ else $W_k\\odot R$, solving the row surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I49",
+   "kind": "implementation",
+   "title": "OPTIMA",
+   "text": "Process blocks $b=1,\\dots,L$ in order; inputs $\\tilde X_k$ from $\\mathcal C$ through pruned blocks $1,\\dots,b-1$ (block $b$ dense) replace $X_k$. Shift $s_j:=\\frac1N\\|\\tilde X_{j,:}\\|_2^2$ to $\\tilde s_j:=s_j+\\min_{q:s_q\\gt 0}s_q$ in $s_{ij}=|w_{ij}|\\sqrt{\\tilde s_j}$. In PCG on $Q_k=\\frac1M\\tilde X_k\\tilde X_k^\\top$, floor $(Q_k)_{jj}$ at $\\epsilon_d$ and denominators at $\\epsilon_0$, recompute $g_i=-(D_i Q_k)\\odot R_i$ every $K_r$ steps, and cast $\\tilde W_k$ to model dtype before the $\\mathcal E$ gate.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0, M = 262,144 tokens); squared channel norms s_j accumulated in fp32 as the mean over windows of token-summed squares, shifted by s[s > 0].min() (or 1 if all zero) before sqrt, multiplied by fp16 |W_0| and stable-sorted per row at floor(din * s); token-mean covariance Q_k = (1 / M) \\tilde X_k \\tilde X_k^T in fp32 (allow_tf32 = False, undamped); batched Jacobi-PCG in fp32 with eps = 1e-3 (PCG_EPS), T = 1000 (PCG_ITERS), diagonal clamp eps_d = 1e-12, denominator clamp eps_0 = 1e-30 (step 0 when non-positive), true residual refresh every K_r = 50 iterations; candidate cast to fp16 and accepted if finite and fp64 mean row error is strictly below initial masked error.",
+   "assumptions": [
+    {
+     "id": "R1"
+    },
+    {
+     "id": "R694"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C49",
+ "method": "OPTIMA",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:28 from papers/OPTIMA"
+}

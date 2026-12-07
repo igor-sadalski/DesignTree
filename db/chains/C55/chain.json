@@ -1,0 +1,108 @@
+{
+ "title": "QK-Wanda: query-key coupled dot-product scoring with shared block QK budget and row-wise Wanda",
+ "short": "QK-Wanda",
+ "parent": "C1",
+ "branch_from": "C1/1.1",
+ "change": {
+  "assumption": "P941",
+  "action": "replaced",
+  "summary": "Instead of assuming an isotropic loss Hessian in the outputs of every linear layer, QK-Wanda assumes the loss Hessian for query and key projections is isotropic in their unmasked pre-RoPE query-key head dot products."
+ },
+ "paper": {
+  "title": "QK-Wanda: Coupling Queries and Keys for Unstructured Pruning",
+  "authors": "Ilin & Richtarik",
+  "year": 2026,
+  "url": "https://arxiv.org/abs/2610.01554"
+ },
+ "pseudocode": "for each decoder block b = 1 .. L in forward order:                              # I55, R1\n  run dense block b on pruned-stream inputs X_k^{(n)} (n = 1 .. N)               # I55, R1\n  for each sequence n, record e_x^{(n)}[j] = ||X_{j,:}^{(n)}||_2^2               # 55.2, I55\n    and head energies e_q^{(n)}[h, i] = ||Q_{h,i,:}^{(n)}||_2^2, e_k^{(n)}[g, i] = ||K_{g,i,:}^{(n)}||_2^2  # S55, 55.2\n  Gamma_Q[(h, i), j] = (1 / N) sum_n e_k^{(n)}[g(h), i] * e_x^{(n)}[j]           # 55.2, D55\n  Gamma_K[(g, i), j] = (1 / N) sum_n (sum_{h in H_g} e_q^{(n)}[h, i]) * e_x^{(n)}[j]  # 55.2, D55\n  S_Q = W_q^2 * Gamma_Q / m;  S_K = W_k^2 * Gamma_K / m                          # 55.2, D55\n  pool (S_Q, S_K) and zero the ceil(s * (n_q + n_k)) lowest in (W_q, W_k)        # 55.1, 55.3, D55, Q1266, Q1267, Q1268\n  for each other linear layer k in {v, o, gate, up, down} of block b:            # 55.1, D55, Q6, Q1266\n    s_{ij} = |w_{ij}| * sqrt((1 / N) ||X_{j,:}||_2^2)                            # 55.1, D55\n    zero the ceil(s * d_in) lowest s_{ij} in each row i, keeping other w_{ij}    # 55.1, D55\n  re-run pruned block b on C to produce inputs for block b + 1                   # I55, R1",
+ "core_code": [
+  "scores",
+  "_shared_qk_masks",
+  "_row_mask",
+  "layer_fn"
+ ],
+ "paper_vs_code": "The paper's default experiments prune only query and key projections using 256 C4 windows segmented into 8192 length-64 sequences, whereas the benchmark runs the paper's full-block hybrid mode (--scope block: shared-budget QK-Wanda on Q/K and row-wise Wanda on V/O/MLP) on 128 length-2048 C4 windows.",
+ "nodes": [
+  {
+   "id": "S55",
+   "kind": "surrogate",
+   "title": "Coupled QK and layer output reconstruction",
+   "text": "In block $b$ on $c_n\\in\\mathcal C$, query/key layers $q_b,k_b\\in\\mathcal K$ form heads $Q_h^{(n)}=W_q^{(h)}X^{(n)},K_g^{(n)}=W_k^{(g)}X^{(n)}$ ($h\\in\\mathcal H_g$, width $m$). By the chain rule on $Q_h^{(n)\\top}K_g^{(n)}/\\sqrt m$ and $Y_k$ ($k\\notin\\mathcal K$), $\\min_{\\hat\\theta}\\sum_{b=1}^L\\mathcal L_b+\\frac1N\\sum_{k\\notin\\mathcal K}\\|(W_k-\\hat W_k)X_k\\|_F^2$ s.t. $s(\\hat\\theta)=s$, with $\\mathcal L_b:=\\frac{1}{Nm}\\sum_{n,g}\\sum_{h\\in\\mathcal H_g}\\|\\hat Q_h^{(n)\\top}\\hat K_g^{(n)}-Q_h^{(n)\\top}K_g^{(n)}\\|_F^2$.",
+   "assumptions": [
+    {
+     "id": "P941",
+     "text": "On each sequence $c_n\\in\\mathcal C$, the calibration-loss Hessian is $cI$ ($c\\gt 0$) in the unmasked pre-RoPE query-key head dot products (scaled by $1/\\sqrt{m}$ for head width $m$) of query and key layers and in the outputs $Y_k$ of all other linear layers."
+    },
+    {
+     "id": "P942",
+     "text": "In each block, the sum of fixed-partner query and key quadratic dot-product errors is well approximated by the coupled product reconstruction error $\\sum_{g=1}^{H_K}\\sum_{h\\in\\mathcal H_g}\\|\\hat Q_h^{(n)\\top}\\hat K_g^{(n)}-Q_h^{(n)\\top}K_g^{(n)}\\|_F^2$."
+    }
+   ]
+  },
+  {
+   "id": "55.1",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Shared-QK and diagonal row decomposition",
+   "text": "With QK budget $\\|\\hat W_q\\|_0+\\|\\hat W_k\\|_0\\le(1-s)(n_q+n_k)$ in block $b$ and row budget $\\|\\hat w_i\\|_0\\le(1-s)\\din$ under $\\Sigma_k=\\operatorname{diag}(\\|X_{1,:}\\|_2^2,\\dots,\\|X_{\\din,:}\\|_2^2)$ in $k\\notin\\mathcal K$, the surrogate splits into $L$ block problems on $\\mathcal L_b$ and row problems $\\min_{\\hat w_i}\\frac1N\\sum_{j=1}^{\\din}(w_{ij}-\\hat w_{ij})^2\\|X_{j,:}\\|_2^2$ ($k\\notin\\mathcal K$): kept weights stay $\\hat w_{ij}=w_{ij}$ and zeroing $w_{ij}$ adds $\\frac1N w_{ij}^2\\|X_{j,:}\\|_2^2$.",
+   "assumptions": [
+    {
+     "id": "Q6"
+    },
+    {
+     "id": "Q1266",
+     "text": "In each decoder block, the query and key projections share a combined sparsity budget $s$, while in all other linear layers every output row $i=1,\\dots,\\dout$ is pruned to sparsity $s$, i.e. $\\|\\hat w_i\\|_0\\le(1-s)\\din$."
+    }
+   ]
+  },
+  {
+   "id": "55.2",
+   "kind": "step",
+   "step_kind": "exact",
+   "title": "Exact single-weight QK deletion costs",
+   "text": "Zeroing $w_{ij}$ of $W_q^{(h)}$ ($h\\in\\mathcal H_g$) or $W_k^{(g)}$ shifts $\\hat Q_h^{(n)\\top}K_g^{(n)}$ by $-w_{ij}X_{j,:}^{(n)\\top}K_{g,i,:}^{(n)}$ or $Q_h^{(n)\\top}\\hat K_g^{(n)}$ by $-w_{ij}Q_{h,i,:}^{(n)\\top}X_{j,:}^{(n)}$. By $\\|uv^\\top\\|_F^2=\\|u\\|_2^2\\|v\\|_2^2$, their costs in $\\mathcal L_b$ are $S_{q,(h,i),j}:=\\frac{w_{ij}^2}{Nm}\\sum_n\\|K_{g,i,:}^{(n)}\\|_2^2\\|X_{j,:}^{(n)}\\|_2^2$ and $S_{k,(g,i),j}:=\\frac{w_{ij}^2}{Nm}\\sum_n\\sum_{h\\in\\mathcal H_g}\\|Q_{h,i,:}^{(n)}\\|_2^2\\|X_{j,:}^{(n)}\\|_2^2$.",
+   "why": "Zeroing one weight changes one row of $Q_h^{(n)}$ or $K_g^{(n)}$ by a multiple of $X_{j,:}^{(n)}$, so each perturbed head product is a rank-1 outer product with $\\|uv^\\top\\|_F^2=\\|u\\|_2^2\\|v\\|_2^2$.",
+   "assumptions": []
+  },
+  {
+   "id": "55.3",
+   "kind": "step",
+   "step_kind": "surrogate-derived",
+   "title": "Additive QK mask-selection objective",
+   "text": "Leaving surviving query and key weights unchanged ($\\hat w_{ij}=w_{ij}$) and approximating the joint QK error $\\mathcal L_b$ of multiple deletions in $(W_q,W_k)$ by the sum of their single-weight deletion costs reduces block $b$'s QK problem to $\\min_{z\\in\\{0,1\\}^{n_q+n_k}}\\sum_{p=1}^{n_q+n_k}S_{b,p}z_p$ subject to $\\sum_{p=1}^{n_q+n_k}z_p=\\lceil s(n_q+n_k)\\rceil$, where $S_{b,p}$ pools $S_q$ and $S_k$ and $z_p=1$ marks pruned entries.",
+   "assumptions": [
+    {
+     "id": "Q1267",
+     "text": "Restricting the query and key projections to binary weight masking ($\\hat w_{ij}=w_{ij}$ on kept weights) without adjusting surviving weights incurs negligible extra QK reconstruction error."
+    },
+    {
+     "id": "Q1268",
+     "text": "For selecting which query and key weights to prune, the joint QK reconstruction error of a pruned subset of weights is well approximated by the sum of their independent single-weight deletion costs."
+    }
+   ]
+  },
+  {
+   "id": "D55",
+   "kind": "design",
+   "title": "QK-Wanda",
+   "text": "In block $b$, score $W_q,W_k$ by $S_{q,(h,i),j}=\\frac{w_{ij}^2}{Nm}\\sum_n\\|K_{g,i,:}^{(n)}\\|_2^2\\|X_{j,:}^{(n)}\\|_2^2$ ($h\\in\\mathcal H_g$) and $S_{k,(g,i),j}=\\frac{w_{ij}^2}{Nm}\\sum_n\\sum_{h\\in\\mathcal H_g}\\|Q_{h,i,:}^{(n)}\\|_2^2\\|X_{j,:}^{(n)}\\|_2^2$, pool both and zero the $\\lceil s(n_q+n_k)\\rceil$ lowest (setting QK sparsities). In $k\\notin\\mathcal K$ (sparsity $s$), zero the $\\lceil s\\din\\rceil$ lowest $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2/\\sqrt N$ per row $i$, keeping $\\hat w_{ij}=w_{ij}$ to solve the surrogate.",
+   "assumptions": []
+  },
+  {
+   "id": "I55",
+   "kind": "implementation",
+   "title": "QK-Wanda",
+   "text": "Process blocks $b=1,\\dots,L$ in order; the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through pruned blocks $1,\\dots,b-1$ (block $b$ dense) and replace $X_k$. Forward hooks on $q_b,k_b$ record per-sequence token-summed squares $\\|\\tilde X_{j,:}^{(n)}\\|_2^2,\\|\\tilde Q_{h,i,:}^{(n)}\\|_2^2,\\|\\tilde K_{g,i,:}^{(n)}\\|_2^2$ before $W_q$ or $W_k$ is zeroed, and $\\frac1N\\|\\tilde X_{j,:}\\|_2^2$ is accumulated as the window mean of token-summed squares for $k\\notin\\mathcal K$.",
+   "specifics": "N = 128 random 2048-token C4 train windows (seed 0, each window one sequence in the within-window energy products); VARIANT = \"unmasked\", BUDGET = \"shared\", SCOPE = \"block\", ROUNDING = \"ceil\"; per-window input and Q/K head energies accumulated in fp32 (TF32 disabled) and multiplied via fp32 matrix products before dividing by N and head width d_h = 128; shared Q/K pool concatenates flattened S_Q then S_K (row-major) and zeroes the ceil(s * (n_Q + n_K)) lowest via stable fp32 argsort; V, O, gate, up, and down projections zero the ceil(s * din) lowest fp32 Wanda scores per row via stable argsort.",
+   "assumptions": [
+    {
+     "id": "R1"
+    }
+   ],
+   "code": "code.py"
+  }
+ ],
+ "id": "C55",
+ "method": "QK-Wanda",
+ "source": "generated by prompt/generate_chain.py (gemini-4-argon, Vertex AI) on 2026-11-24 16:57 from papers/QK-Wanda"
+}

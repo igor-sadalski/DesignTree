@@ -1,0 +1,14 @@
+{
+ "note": "Dense row of the pruning benchmark; the designs' own rows come from submission/llm weight prunning/algorithms/*/results.csv.",
+ "rows": [
+  {
+   "name": "Dense",
+   "ppl_wikitext2": 5.6771,
+   "ppl_c4": 7.3434
+  }
+ ],
+ "benchmark": "Our runs (submission/llm weight prunning, Oct 29 2026): LLaMA-7B in fp16, all 224 linear layers of the 32 decoder blocks, 50 % unstructured sparsity, 128 windows of 2048 tokens of C4 train (seed 0), one H100, no retraining. WikiText-2 = test perplexity, C4 = perplexity on C4 validation windows; lower is better.",
+ "params": 6738415616,
+ "fp16_weight_gb": 13.477,
+ "floor_note": "Theoretical floors for the performance planes: perplexity / dense >= 1.0; peak GPU memory >= the fp16 weights (6,738,415,616 params x 2 bytes = 13.477 GB, decimal GB like peak_gpu_gb)."
+}
