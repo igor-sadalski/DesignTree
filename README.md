@@ -10,7 +10,8 @@ and what each split buys.
 
 ## Run it
 
-Requires Python 3.8+ and a browser with internet access (the page loads React, KaTeX and Plotly from a CDN).
+Requires Python 3.8+ and a browser with internet access (the page loads React, React Flow, dagre, KaTeX and
+highlight.js from cdnjs / unpkg, and the Inter font from Google Fonts).
 No packages to install.
 
 ```bash
@@ -23,28 +24,37 @@ python3 serve.py            # then open http://localhost:8790/
 `--host 0.0.0.0` to let other machines reach it. If you run it on a remote machine, forward the port
 (`ssh -L 8790:localhost:8790 user@host`) and open the same URL locally.
 
-## What is in the viewer
+## What each panel shows
 
-The header has one tab per view. All views are built from the same `data/tree.json`.
+The header has one tab per panel. A `?` next to the name reopens this overview inside the app. All panels are
+built from the same `data/tree.json`.
 
-| Tab | What it shows |
-| --- | --- |
-| LLM weight pruning | The tree: goal at the top, derivation steps as boxes, assumptions as pills (O / P / Q / R tiers), implemented designs at the leaves with code and score. Colour dials shade boxes by number of children, leaf score, release date or venue. The Designs panel (left) toggles individual designs; the search box (`/`) jumps to one. |
-| performance planes | Every design as a point in score × pruning time × peak GPU memory, with the Pareto front, 95 % bootstrap intervals, and a slider over release dates showing how the front moved. |
-| out-of-distribution generalization | The same designs pruned to 30–70 % sparsity on LLaMA-7B and to 50 % on LLaMA-13B / 30B (from `data/sweeps.json`). |
-| plain story | The tree told in prose: one box per stretch of the derivation between two splits. |
-| shared formalization and designs | Designs grouped by the identical function they minimise. |
-| shared benchmark | Every design reduced to one shared per-layer problem, side by side. |
-| LLM spawned designs | Designs an LLM produced by iteratively improving magnitude pruning, drawn over the curated designs. |
+- **LLM weight pruning.** The tree itself. Boxes are derivation steps, pills are assumptions, leaves are
+  implemented designs with code and score. Branches show where methods diverge. Colour dials shade the tree
+  by number of children, leaf score, release date or venue; the left panel toggles designs; `/` searches.
+- **performance planes.** Every design as a point in score × pruning time × peak GPU memory, with the Pareto
+  front and 95 % bootstrap intervals. A date slider replays how the front moved as papers came out.
+- **out-of-distribution generalization.** The same designs run outside the main benchmark cell: 30–70 %
+  sparsity on LLaMA-7B and 50 % on LLaMA-13B / 30B (from `data/sweeps.json`). Does the ranking at
+  7B · 50 % hold elsewhere?
+- **plain story.** The tree in prose: one box per stretch of the derivation between two branch points, each
+  branch told as a departure from the story so far.
+- **shared formalization and designs.** Designs grouped by the identical function they minimise, so you see
+  which methods are the same problem attacked with different solvers, and whether they output a mask or
+  updated weights.
+- **shared benchmark.** Every design reduced to one shared per-layer problem and laid out in columns: score
+  formula, variables, constraints, cached statistics, and what was dropped from the original problem.
+- **LLM spawned designs.** Designs an LLM produced by repeatedly improving magnitude pruning, drawn over the
+  curated designs with a slider through the run, so you see how a search moves through the performance space.
 
 Click any box for its full text; click a design for its pseudocode, code, assumptions and score. A URL hash
-(`#planes`, `#story`, `#shared`, `#sharedbench`, `#spawn`, `#ood`) opens a view directly.
+(`#planes`, `#ood`, `#story`, `#shared`, `#sharedbench`, `#spawn`) opens a panel directly.
 
 ## What is where
 
 ```
 serve.py            the web server (standard library only); serves app/ and the two JSON files under data/
-app/index.html      the whole viewer: one HTML file (CSS + JavaScript, React + KaTeX + Plotly from a CDN)
+app/index.html      the whole viewer: one HTML file (CSS + JavaScript; React, React Flow, KaTeX from a CDN)
 data/tree.json      the tree the viewer draws: nodes, chains (one per design), scores, narrative, shared forms
 data/sweeps.json    the sparsity / model-size sweeps for the out-of-distribution tab
 db/                 the source records tree.json was built from (human-readable JSON, one folder per design)
@@ -69,8 +79,9 @@ issue.
 
 ## Data provenance
 
-Designs C1–C60 and C72+ are ports of published methods (one folder per paper, in order of venue). Designs
-with a red "generated" badge were produced by an LLM-driven search and are included for comparison. Benchmark
-numbers come from our own runs of every `code.py` on one H100 (LLaMA-7B, 128 calibration samples, WikiText-2
-test perplexity); self-reported numbers from the papers are shown where our run differs. Each score carries
-the SHA of the exact `code.py` that produced it.
+60 designs are ports of published methods (one folder per paper under `db/chains/`, with the paper's title,
+authors, venue and arXiv link in `chain.json`). 10 designs carry a red "generated" badge: they were produced
+by an LLM-driven search and are included for comparison. Benchmark numbers come from our own runs of every
+`code.py` on one H100 (LLaMA-7B, 128 C4 calibration samples of 2048 tokens, 50 % sparsity, WikiText-2 test
+perplexity, shown as a multiple of the dense model's perplexity). Each score carries the SHA of the exact
+`code.py` that produced it; a note is shown where a run does not match the paper's setting.
