@@ -1,0 +1,49 @@
+{
+  "id": "C22",
+  "short": "DSF",
+  "author": "claude-harness",
+  "source": "papers/DSF/arxiv_text.tex, Sec. 1 (contributions), Sec. 4.2 (Heuristic Algorithm, Alg. 1), Sec. 4.3 (Application to Layer-wise Pruning), App. (solving for A)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper replaces each layer weight by a product of two sparse factors with a joint nonzero budget, chosen to minimise the layer's output reconstruction error on calibration inputs; it notes the problem is NP-hard even with known masks.",
+    "quote": "In our case of the sparse factorization, we are given calibration input $X$, original weight matrix $W$ and are looking for sparse $A,B$ such that the reconstruction error $|| XW - XAB ||_2^2$ is minimized.",
+    "problem": "$\\min_{A,B} \\|XW - XAB\\|_F^2 \\;\\text{s.t.}\\; \\|A\\|_0 + \\|B\\|_0 \\le z$",
+    "variables": "two sparse factors $A$, $B$ of each layer (their masks and values)",
+    "objective": "squared error between dense and factorised layer outputs on calibration inputs",
+    "constraints": "total nonzeros $z = (1-s)\\,n$ of the layer, split into $z_A$ and $z_B$; unstructured within each factor",
+    "scope": "per layer",
+    "problem_class": "double sparse factorisation (L0-constrained)",
+    "symbols": "$X$: calibration inputs to the layer (rows = tokens); $A$, $B$: sparse factors; $z$: nonzero budget; $z_A, z_B$: per-factor budgets; $n$: number of weights",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "unnumbered inline in Sec. 4.3 (Application of Sparse Factorization to Layer-wise Pruning); constraint from the unnumbered display in Sec. 4.2 (Heuristic Algorithm, projection problem)",
+      "paper_latex": "$|| XW - XAB ||_2^2$",
+      "renamed": "paper's $|| XW - XAB ||_2^2$ (double-bar squared 2-norm of a matrix residual, i.e. the sum of squared entries) -> \\|XW - XAB\\|_F^2; ||A||_0, ||B||_0 -> \\|A\\|_0, \\|B\\|_0; 'subject to' -> s.t.; \\min_{A,B} written explicitly where the paper says 'looking for sparse $A,B$ such that the reconstruction error ... is minimized'",
+      "differences": "Objective taken from the Sec. 4.3 inline sentence (layer-wise pruning problem), which states no constraint. The constraint \\|A\\|_0 + \\|B\\|_0 \\le z is taken from the Sec. 4.2 unnumbered projection display, verbatim body: '\\nonumber \\begin{aligned} \\text{minimize~~} & ||AB - W||_F \\\\ \\text{subject to~~} & ||A||_0 + ||B||_0 \\leq z \\end{aligned}' (also in prose at the top of Sec. 4: '$|| A ||_0 + || B ||_0 \\leq z$'); there it constrains the projection objective ||AB - W||_F (no X, un-squared Frobenius norm), not the X-weighted one. The paper never writes the X-weighted objective and the joint nonzero budget together in one display. Not carried into our one-liner (solver choices): the manual split of the budget into ||A||_0 <= z_a, ||B||_0 <= z_b (Sec. 4.2) and the Wanda-style input-norm scaling W'_{ij} = ||X_i||_2 W_{ij} before projection (Sec. 4.3).",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "The paper solves a Wanda-scaled projection problem by alternating minimisation over the two factors, each step an L0-constrained regression solved by warm-started, annealed ADMM, then refits one factor on the true reconstruction loss with masks fixed.",
+    "quote": "Our sparse factorization algorithm is a heuristic based on alternating minimization where each subproblem is solved using the ADMM algorithm for solving a sparse regression problem",
+    "solver_class": "alternating minimisation + ADMM / operator splitting",
+    "steps": [
+      "Scale weights by input feature norms, $W'_{ij} = \\|X_i\\|_2 W_{ij}$, and initialise one factor as the identity.",
+      "Alternate: fix $A$, solve $\\min_B \\|AB - W'\\|_F$ s.t. $\\|B\\|_0 \\le z_B$ by ADMM; then the same for $A$ with $z_A$.",
+      "Warm-start ADMM with previous duals; anneal the first-step penalty $\\rho_0$ upward to escape local optima.",
+      "Undo the scaling on $A$, fix both masks, and refit the output-side factor $B$ by ADMM on $\\|XW - XAB\\|_2^2$ (the Sylvester solve for $A$ is used only for vision models)."
+    ],
+    "exactness": "heuristic",
+    "gap": "Alternating ADMM on a non-convex L0 problem finds a local solution, and masks are chosen on a scaled weight-space projection rather than on the output reconstruction loss."
+  },
+  "note": "Chain updates the square factor first (paper's Alg. 1: $B$ then $A$) and initialises the other factor by magnitude pruning to half its budget; as in the paper, the square factor stays on the input side and only the output-side factor is refit.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "solution.steps[4]: finalisation refits only the output-side factor B by plain ADMM; the Sylvester-type solve for A is used only for vision models (Sec. 4.3), not for LLMs",
+      "note: added the chain-vs-paper differences from chain.json (update order, magnitude-pruning initialisation to half the budget)"
+    ]
+  }
+}

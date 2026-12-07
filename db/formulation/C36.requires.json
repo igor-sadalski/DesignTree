@@ -1,0 +1,95 @@
+{
+ "id": "C36",
+ "short": "SLiM",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "no gradient-based training in the ported design: a closed-form Wanda row mask followed by a closed-form rank-$r$ truncated SVD of the saliency-scaled pruning error, with kept weights left unchanged; the paper's optional post-compression PEFT (only the low-rank adapters trainable, sparse and quantized weights frozen, 300,000 C4 tokens, AdaFactor with linear schedule, local batch 1 x 64 accumulation, 1024-token sequences, bf16, 14 h on one H100 for LLaMA-2-7B; no step or epoch count is given) produces the separate '+ FT' rows and is not ported.",
+  "evidence": "To eliminate this retraining overhead, we develop a novel saliency function that is both invertible and additive, enabling us to mathematically derive the low-rank adapter values without iterative optimization."
+ },
+ "quantities": [
+  {
+   "tag": "global-training",
+   "where": "solution",
+   "detail": "Paper only, optional '+ FT' stage after the one-shot compression: the autoregressive LM loss is back-propagated through the whole compressed model into every layer's adapters $L, R$ (the only trainable parameters; sparse / quantized weights and biases frozen, STE if the adapters are quantized) on 300,000 C4 tokens, batch 64 x 1024 tokens, AdaFactor, bf16, Hugging Face Trainer; 14 h on a single H100 for LLaMA-2-7B (Table: Fine-tuning Costs). Our chain stops at the closed-form adapters and never takes a gradient.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "During this optional phase, \\ours freezes the sparse and quantized weights, enabling focused fine-tuning solely on the adapters."
+  },
+  {
+   "tag": "svd-lowrank",
+   "where": "both",
+   "detail": "Per linear layer once: the rank-$r$ truncated SVD of the saliency-scaled pruning error $E_k D_k$ with $E_k = W_k - W_k \\odot M_k$, the pruned entries only ($M_k$ the keep mask; $d_{out}\\times d_{in}$, e.g. 4096 x 4096 attention and 11008 x 4096 MLP on LLaMA-7B) and $r = \\lfloor 0.1 \\min(d_{out}, d_{in})\\rfloor = 409$, then the diagonal un-scaling $L_k = T_r(E_k D_k) D_k^{-1}$. Our code (svt) forms the smaller-side Gram $M M^\\top$ (always 4096 x 4096 on LLaMA-7B, transposing when $d_{out} > d_{in}$) in fp64, takes its top-$r$ eigenvectors with torch.linalg.eigh and projects $U_r U_r^\\top M$: 7 eigendecompositions per block, 224 on the model, the dominant cost (paper: 39 min vs 8 min for Wanda on LLaMA-2-7B, one H100). The formulation is the same rank-$r$ weighted approximation, so the SVD belongs to both. The adapter is folded into a dense effective weight torch.where(mask, low, W); no separate $L, R$ factors are kept.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Now, we can find $F(\\mathcal{LR})$ by computing the SVD of $F(-(E_Q + E_S))$, and using the invertibility property of $F$, we can obtain the exact value of $\\mathcal{L}$ and $\\mathcal{R}$."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Decoder blocks are compressed in forward order: block $b$'s 7 linears collect their input statistics from the 128 windows pushed through the already compressed blocks $1..b-1$ (block $b$ still dense during capture), all 7 are masked and given their adapters, then the windows are re-run through the compressed block (dense effective weight, sparse part + adapter) to produce block $b+1$'s inputs (harness seq_loop with the default dense_stream=False, one pass over the model). The official SLiM prune_wanda does the same: it re-runs each compressed layer on its inputs and swaps the buffers ('inps, outs = outs, inps', slim/prune.py). The paper text never states whether the calibration input $\\mathcal X$ of Algorithm 2 comes from the compressed or the dense prefix.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: prune_model (T[\"seq_loop\"], default dense_stream=False)"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "A single hooked calibration forward pass (128 random 2048-token C4 train windows, seed 0, on the compressed stream) with a forward hook on every nn.Linear that hands its input $X \\in \\mathbb R^{NL \\times d_{in}}$ to the per-channel accumulator on the fly. The per-linear inputs are reduced by the hooks and not stored, but seq_loop holds the block-input hidden states of all 128 windows in two swapped buffers (128 x 2048 x 4096 fp16, about 2 GiB each); no dense outputs are kept as targets. The formulation needs the same inputs for its saliency $\\mathrm{diag}(\\mathbf x)$. Nothing beyond Wanda's forward work.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Specifically, we use 128 sequences sampled from the widely-used C4 \\citep{c4} dataset for calibration."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "One length-$d_{in}$ fp32 vector per linear layer, used twice: for Wanda's row mask (drop the $\\lfloor 0.5\\, d_{in}\\rfloor$ lowest $|W_{ij}|\\, d_j$ per row by a stable sort) and as the diagonal saliency $D_k = \\mathrm{diag}(d)$ and its inverse around the SVD. Paper: $d_j$ = mean absolute input $\\tilde{\\mathbf x} = \\mathrm{mean}(\\mathcal X)$ shifted by $\\min|\\tilde{\\mathbf x}|$ to keep $F$ invertible (Algorithm 2). Code: Wanda's scaler_row, the mean over windows of the token-summed $x_j^2$ (stats['sqnorm']), shifted by its smallest positive entry and square-rooted (code: shift_zeros in prune_model).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "we define $F(\\mathcal{W}) \\triangleq diag(\\mathbf{x}) \\mathcal{W}$, where  $\\mathbf{x} \\in \\mathbb{R}^{d_{in}}$ represents the average absolute value of inputs from a calibration set."
+  },
+  {
+   "tag": "other",
+   "where": "solution",
+   "detail": "Paper only, SLiM-Quant 4-bit weight quantization before pruning (quantization is disabled in this sparsity-only design and in our code): a weight-magnitude histogram per matrix with $\\max(512, \\min(d_{in} d_{out}/1000, 20000))$ bins, numerical integration of the quantization + clipping error and a two-level multi-grid line search over the scaling factor $\\alpha$ (10 coarse samples in $(0, \\max(W))$, then refinement around the minimum; Algorithm 1); the activation-aware variant additionally scales the 1 % most salient channels by $|\\mathrm{diag}(\\mathbf x) \\mathcal W|$; the adapters are AbsMax group-quantized (group 128) in the $^Q$ variants. Seconds per matrix, no calibration pass beyond the one above.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "To address the absence of a closed-form weight PDF, we employ numerical integration on the weight histogram to solve Equation \\ref{eq:error_summation}."
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "Paper only, optional '+ FT' stage: the adapters are trained on 300,000 C4 tokens (sequence length 1024, batch 64), training data rather than statistics-only calibration and more than the 128 x 2048 = 262,144 calibration tokens (the paper does not say whether they overlap the 128 calibration sequences). SlimPajama appears only as an alternative calibration set in a sensitivity study. Our one-shot port uses only the 128 calibration windows.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "Additionally, for all fine-tuning experiments, we employ 300,000 tokens from the C4 dataset to improve model accuracy post-compression."
+  }
+ ],
+ "data": {
+  "calibration": "128 sequences sampled from the C4 dataset (paper, Appendix Settings and Hyperparameters; sequence length not stated, low sensitivity to the sample count reported) / our chain: 128 random 2048-token C4 train windows, seed 0, one pass on the compressed stream",
+  "beyond_calibration": "null for our port; paper only: 300,000 tokens from the C4 training set for the optional adapter-only fine-tuning ('+ FT' rows), and SlimPajama as an alternative calibration set in a sensitivity study"
+ },
+ "harness_summary": "To run our port a harness needs one hooked calibration forward pass in block order on the already compressed stream, per-layer input-channel squared l2 norms (shifted by their smallest positive value and square-rooted) for Wanda's per-row top-k, and per linear layer one rank-r truncated SVD (r = 10 % of the smaller dimension, done as an fp64 eigendecomposition of the 4096 x 4096 Gram of the saliency-scaled pruned error) with a diagonal un-scaling, written back as a dense effective weight (stored parameters 0.658 of dense, not a 50 % budget); no Gram X^T X, inverse, gradient or training; the paper's full method additionally runs SLiM-Quant 4-bit quantization before pruning and an optional adapter-only PEFT on 300,000 C4 tokens, neither ported.",
+ "review": {
+  "dropped": [
+   "gram-hessian — Eq. 1 (eq:obs) sits in the Preliminaries as OBS background; the design's formulation is Eq. 10 with diag(x) and neither Algorithm 2 nor code.py forms X^T X (prune_core.Stats allocates gram only when 'gram' is requested; prune_model asks seq_loop for the default 'sqnorm')"
+  ],
+  "added": [
+   "extra-data — paper only: the optional '+ FT' stage trains the adapters on 300,000 C4 tokens (line 1338), training data beyond the 128 calibration sequences; flagged chain_uses=false"
+  ],
+  "changed": [
+   "sequential-propagation — evidence was a code pointer mixed with a paper quote about GPU memory that says nothing about block order; now 'code: prune_model (T[\"seq_loop\"], default dense_stream=False)', and the detail cites the official prune_wanda buffer swap (slim/prune.py)",
+   "forward-activations — removed the wrong claim that activations are never stored: hooks reduce the per-linear inputs on the fly, but seq_loop keeps two 128 x 2048 x 4096 fp16 block-input buffers (about 2 GiB each, core.capture_inputs)",
+   "svd-lowrank — own fix, not raised by the critique: the error matrix is $W_k - W_k \\odot M_k$ (pruned entries, M the keep mask), matching code.py's (W*root)*mask where mask marks the pruned entries; the draft's $W_k \\odot M_k$ read as the kept weights",
+   "training — added that the paper gives no step or epoch count for the fine-tuning"
+  ]
+ }
+}

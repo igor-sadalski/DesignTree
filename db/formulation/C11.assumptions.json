@@ -1,0 +1,151 @@
+{
+ "id": "C11",
+ "short": "GBLM-Pruner",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Second-order Taylor model of loss",
+   "text": "The change in the calibration loss caused by a weight change $\\delta w$ is modelled by the first- and second-order Taylor terms $g^\\top\\delta w+\\tfrac12\\delta w^\\top H\\delta w$, with the $\\mathcal O(\\|\\delta w\\|^3)$ remainder dropped.",
+   "kind": "explicit",
+   "evidence": "Based on this we formulate the optimization problem for network pruning using both the first and second-order terms",
+   "consequence": "If the remainder is not small for the weight changes that 50 % pruning causes, the saliency $\\delta E_m$ ranks weights by the wrong loss change.",
+   "tree_id": "P2"
+  },
+  {
+   "label": "Dense gradients carry pruning information",
+   "text": "Unlike OBD/OBS, the dense model is not assumed to sit at a stationary point of the calibration loss: the signed calibration gradient $g=\\partial E/\\partial w$ of Eq. 6 (the accumulated $G_{acc}$, not the per-sample magnitudes the solver later swaps in) is non-negligible, so the first-order term $g^\\top\\delta w$ changes which weights are important.",
+   "kind": "explicit",
+   "evidence": "Our work shows that gradients are still crucial and provide non-trivial information.",
+   "consequence": "If the mean calibration gradient is mostly noise around a near-stationary model, the first-order term pushes the ranking below Wanda: the paper's own signed Eq. 11 variant $(|W|\\,\\|X\\|_2)^2-\\alpha\\,W\\cdot G_{acc}$ scores 7.14 perplexity against Wanda's 6.92 (LLaMA-2-7B, 50 %)."
+  },
+  {
+   "label": "Layers do not interact",
+   "text": "The global compression problem is split into independent layer-specific sub-problems, so the loss change is treated as a sum over linear layers and cross-layer Hessian blocks are ignored.",
+   "kind": "explicit",
+   "evidence": "This method optimizes Hessian computation by breaking down the global compression task into layer-specific sub-problems.",
+   "consequence": "Errors introduced in one layer compound or cancel through later layers, so per-layer saliencies no longer predict the end-to-end loss change.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Curvature equals layer Gram matrix",
+   "text": "The Hessian of the loss with respect to a layer's weights is taken as the layer-wise reconstruction Hessian $H=2X^\\top X$, i.e. the loss is locally quadratic in the layer output with curvature proportional to the identity.",
+   "kind": "explicit",
+   "evidence": "This approach results in a closed-form solution for the Hessian, as expressed in Equation $\\textbf{H} = 2 {X}^{\\top} {X}$.",
+   "consequence": "If the loss curvature in the layer output is far from a scaled identity, the activation term $w_m^2\\|x_m\\|_2^2$ mis-weights channels and the activation half of the metric is miscalibrated.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Gradient and Hessian on one scale",
+   "text": "$H=2X^\\top X$, summed over all $128\\times2048$ calibration tokens with the fixed factor 2, is taken at the same absolute scale as the gradient $g$ of the token-averaged calibration LM loss, i.e. the output curvature is exactly $2I$ per summed token, so $w_m^2\\|x_m\\|_2^2$ and $-w_mg_m$ in Eq. 11 are commensurate.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 2.3 places the OBC Hessian $H=2X^\\top X$ next to $g=\\partial E/\\partial w$ of the language-modelling objective (Sec. 3.1) in one quadratic model (Eq. 6) and subtracts one from the other in Eq. 11, which presumes both are derivatives of the same $E$ at the same scale.",
+   "consequence": "Otherwise the relative weight of the activation and gradient terms in Eq. 11 is arbitrary (the paper finds that the activation term \\\"significantly outweighs\\\" the gradient term), so the analysis cannot fix the trade-off and a hand-tuned $\\alpha$ must."
+  },
+  {
+   "label": "Calibration LM loss proxies test loss",
+   "text": "The language-modelling loss on 128 random 2048-token C4 training windows stands in for the held-out and downstream losses, so its gradients and activation statistics point to the weights that matter at test time.",
+   "kind": "explicit",
+   "evidence": "This represents the pretraining objective of the language models and remains agnostic to the downstream task the language models are used for.",
+   "consequence": "If C4 statistics differ from the target text, the gradient and activation norms favour weights that matter for C4, and the pruned model loses more on WikiText and the zero-shot tasks than the metric predicts.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Same sparsity in every linear layer",
+   "text": "Every linear layer of every decoder block receives the same target sparsity $s$; only the embedding and the final head are exempt, and no layer-wise allocation is part of the problem.",
+   "kind": "explicit",
+   "evidence": "prunes the linear layers of LLMs uniformly except for the embedding layer and the final classification head",
+   "consequence": "If some layers tolerate far less sparsity than others, uniform $s$ over-prunes the sensitive layers and a non-uniform allocation of the same budget would give a lower loss.",
+   "tree_id": "Q1"
+  },
+  {
+   "label": "Output row is the comparison group",
+   "text": "Each output row of a layer is pruned to the same fraction $s$ independently of the others, so a weight's score is only compared with those of weights feeding the same output neuron; the grouping is picked by the Table 2 ablation (output,1: 6.86 against layer-wise 7.45) rather than derived from Eq. 6, whose global $E$ would compare all weights.",
+   "kind": "explicit",
+   "evidence": "We compare every weight of the linear layer on per output basis where pruning metric is compared within the output neuron.",
+   "consequence": "Rows whose weights are all important lose the same fraction as rows that are all redundant, so a layer-wide or global ranking of the same scores could preserve the loss better.",
+   "tree_id": "Q7"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Diagonal Hessian: uncorrelated input channels",
+   "text": "Following OBD, only the diagonal of $H=2X^\\top X$ is kept, $H=2\\,\\mathrm{diag}(\\|x_j\\|_2^2)$, which assumes the input channels are uncorrelated on the calibration set; then $(H^{-1})_{mm}$ cancels in the gradient term, no matrix inverse is needed, and the quadratic model separates across weights, so the errors of removing many weights add up exactly and one top-$k$ per row solves the row model.",
+   "kind": "explicit",
+   "evidence": "we introduce a simplifying assumption wherein we restrict our focus to the diagonal elements of the Hessian matrix",
+   "consequence": "With correlated channels the true $(H^{-1})_{mm}$ differs from $1/(2\\|x_m\\|_2^2)$ and removals that share correlated channels interact, so the activation term mis-states a weight's error, the gradient term loses its $H^{-1}$ weighting, and the row top-$k$ of single-weight scores is no longer the joint optimum.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Unsigned gradient magnitude protects weights",
+   "text": "Eq. 11's first-order term $-w_mg_m$ is a signed loss change that favours removing weights with $w_mg_m\\gt0$; the metric instead adds $+\\alpha|w_m|\\,\\|G_{:,m}\\|_p\\ge0$, so a large gradient magnitude always raises a weight's importance, read as a first-order sensitivity rather than as the loss change the analysis derives.",
+   "kind": "explicit",
+   "evidence": "gradient being the guiding signal for the learning process serves as a valuable indicator by signalling the sensitivity of the loss to weight change and thus the importance of the weight in the pruning process",
+   "consequence": "If the signed loss change is what matters, the score keeps weights whose removal would lower the calibration loss and the OBS analysis no longer explains the ranking, as the paper's own variants show: subtracting the unsigned term, $(|W|\\,\\|X\\|_2)^2-\\alpha|W|\\,\\|G\\|_1$, collapses to 9743.65 perplexity, and the derived signed form with $G_{acc}$ (7.14) loses to its own sign flip (7.04)."
+  },
+  {
+   "label": "Per-sample gradient norm tracks sensitivity",
+   "text": "Across the 128 calibration windows each weight's gradient is aggregated as the $\\ell_1$ or $\\ell_2$ norm of per-sequence gradients rather than as their signed sum $G_{acc}$, taken as a less noisy estimate of how sensitive the loss is to $w_m$ ($|W|\\cdot|G_{acc}|$ alone: 119.72 perplexity; $|W|\\,\\|G\\|_1$: 7.17; $|W|\\,\\|G\\|_2$: 7.09).",
+   "kind": "explicit",
+   "evidence": "gradient accumulation gives a noisy estimate of the gradient magnitude while $\\ell_1$ and $\\ell_2$ norm reveals more structured patterns",
+   "consequence": "If the sign and cancellation of gradients across samples carry the real information, the norm rewards weights with large but opposing per-sample gradients and keeps weights the loss does not care about on average.",
+   "tree_id": "Q31"
+  },
+  {
+   "label": "Alpha rebalances gradient against activation",
+   "text": "Dropping the square of the activation term and multiplying the gradient term by $\\alpha=100$ puts both terms on one scale; $\\alpha$ and the metric form were picked on LLaMA-2-7B at 50 % by perplexity sweeps whose best values (Table 5: 6.858; metric table: 6.86) equal the reported WikiText-validation result (6.86), and the same $\\alpha$ is reused for every model, sparsity and N:M pattern (and in our chain).",
+   "kind": "explicit",
+   "evidence": "where $\\alpha$ is the scaling factor used to account for the small magnitude of gradients, which makes the contribution of gradient balanced to the large magnitude of activations",
+   "consequence": "A mis-set $\\alpha$ pushes the metric toward Wanda ($\\alpha\\to0$: 6.92) or toward gradient-only pruning ($\\alpha\\to\\infty$; $|W|\\,\\|G\\|_1$ alone: 7.17), and since the whole Table 5 sweep spans only 6.858 to 6.952 on the reported split, the 0.06 gain over Wanda is no larger than the tuning effect and may not transfer to other models or held-out text.",
+   "tree_id": "Q32"
+  },
+  {
+   "label": "Gradient-squared terms are negligible",
+   "text": "The gradients are taken small enough that the terms quadratic in $g$ in the closed-form error are dropped, keeping only $w_m^2/(2(H^{-1})_{mm})$ and the linear term $-w_m(g^\\top H^{-1}I_m)/(H^{-1})_{mm}$.",
+   "kind": "explicit",
+   "evidence": "since the gradients are already small, we can consider the quadratic or square term of the gradient to be insignificant",
+   "consequence": "Under the diagonal $H$ the dropped weight-dependent term $g_m^2/(4\\|x_m\\|_2^2)$ is $r/4$ times the kept gradient term ($r=g_m/(w_m\\|x_m\\|_2^2)$), so wherever the gradient term is large enough to change the ranking the truncation changes it too, although the exact diagonal saliency $(w_m\\|x_m\\|_2-g_m/(2\\|x_m\\|_2))^2$ needed no truncation.",
+   "tree_id": "Q30"
+  },
+  {
+   "label": "No compensating weight update needed",
+   "text": "The solver only chooses a mask and never applies the optimal $\\delta w$ of the analysis; under the diagonal model that is only the weight-independent step $-g_j/H_{jj}$ on every kept weight, so the assumption mainly concerns the off-diagonal SparseGPT-style OBS update, which the appendix tested and found not to help.",
+   "kind": "explicit",
+   "evidence": "the OBS weight update does not lead to an improvement in the performance of our pruned model",
+   "consequence": "If a compensating update would materially reduce the reconstruction error, the mask-only pruned model leaves recoverable loss on the table, especially at 2:4 sparsity where SparseGPT already wins (LLaMA-2-7B: 10.82 against 11.91)."
+  },
+  {
+   "label": "128 calibration windows suffice",
+   "text": "Gradient and activation norms accumulated over 128 random 2048-token C4 windows are stable enough that the ranking does not depend on which windows were drawn (five draws: 6.86 to 6.89). The number of windows $N$ is not neutral, though: the $\\ell_1$ gradient norm is a sum over windows that grows like $N$ while the code's activation norm is a root mean over windows (in Algorithm 1's unnormalised form the ratio still grows like $\\sqrt N$), so the effective gradient weight is $\\alpha N$ and $\\alpha=100$ is calibrated for $N=128$ only.",
+   "kind": "explicit",
+   "evidence": "our method exhibits a relatively lower sensitivity to variations in the number of calibration samples",
+   "consequence": "If the per-weight gradient norms have not converged at 128 windows the gradient half of the score is sampling noise, and if $N$ changes without retuning $\\alpha$ the gradient term is silently re-weighted by $N/128$, moving the metric toward Wanda or toward gradient-only pruning."
+  },
+  {
+   "label": "Pruned-block inputs replace dense activations",
+   "text": "The released code prunes decoder blocks in order and records each block's inputs after the preceding blocks have been pruned, so $\\|X_{:,j}\\|_2$ reflects the partially pruned model while the gradients still come from the dense model.",
+   "kind": "implicit",
+   "evidence": "implicit: Algorithm 1 and the final metric write dense activations $X$, but the implementation (chain node I11; repo lib/prune.py prune_gblm re-runs each pruned block and swaps the input/output buffers) collects $\\tilde X_k$ through already pruned blocks $1,\\dots,b-1$ and pairs them with dense-model gradients.",
+   "consequence": "For deeper blocks the activation half of the score describes the partially pruned model while the gradient half (and the expansion point $\\theta$ of Eq. 6) describes the dense model, so the two terms, and the $\\alpha$ that balances them, rank weights for different networks.",
+   "tree_id": "R1"
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Single-weight saliency ranks mass removal — skeptic right: under the paper's diagonal Hessian (Sec. 2.3, $H=2\\,\\mathrm{diag}(\\|x_j\\|_2^2)$) the quadratic model of Eq. 6 separates across weights, so zeroing a set $S$ changes it by exactly the sum of the per-weight errors (the Eq. 11 scores plus the per-weight $g_m^2/(4\\|x_m\\|_2^2)$ terms of the Q30 item) minus a constant; the row top-$k$ is then exact and any gap comes from off-diagonal $H$ (Q6) or the Taylor remainder (P2). The skeptic's 'same sum up to an m-independent constant' slightly understates the $g_m^2$ terms, which the Q30 item covers; the Q6 text now states the additivity."
+  ],
+  "added": [
+   "Unsigned gradient magnitude protects weights — skeptic right: Eq. 11 (final_soln) subtracts the signed $w_mg_m$ while Eq. 5 and the chain's 11.4 step add $\\alpha|w_m|\\,\\|G\\|_p$; the evidence sentence (App. 'Correlations of Weights, Activations and Gradients') and the metric-table numbers 9743.65, 7.14 and 7.04 are grep-checked. It is distinct from Q31 (aggregation over samples) and Q32 (balance), so no tree_id."
+  ],
+  "relabelled": [
+   "Global gradient pairs with local Hessian -> Gradient and Hessian on one scale — skeptic right: the 'different error functions' part restated P5 (chain S11); narrowed to the absolute scale ($X$ summed over all $N\\times L$ tokens in Algorithm 1 with factor 2, while gradient_computation.py back-propagates the token-averaged outputs.loss), matching audit S11 'c=2 is not free once g is kept'; dropped 'the sign cannot be trusted' because a positive scale does not flip a sign. Kept implicit, no tree_id.",
+   "Dense gradients carry pruning information (reworded) — text now names the signed calibration gradient of Eq. 6 rather than the per-sample magnitudes; consequence cites App. 'Different Pruning Metric' (signed Eq. 11 form with $G_{acc}$: 7.14 against Wanda's 6.92), grep-checked.",
+   "Alpha rebalances gradient against activation (reworded) — the paper says $\\alpha$ is 'chosen using a held-out validation set', but Table 5's best (6.858 at $\\alpha=100$) and the metric table's best (6.86) equal the reported Table 1 WikiText-validation result for LLaMA-2-7B (6.86), and the sweep spans only 6.858 to 6.952; the text now says so instead of 'a validation sweep'.",
+   "128 calibration windows suffice (reworded) — removed 'or on using more of them': gradient_computation.py line 155 sums $|100\\,G^{(n)}|$ over windows while layerwrapper scaler_row is a running mean, so $N$ rescales the gradient weight. The paper's Fig. 4 still reports low sensitivity to $N$, in line with the flat $\\alpha$ sweep, so the consequence stays conditional.",
+   "Pruned-block inputs replace dense activations (reworded) — consequence tightened to one scenario; lib/prune.py prune_gblm re-runs each pruned block and swaps inps/outs, confirmed in the repo.",
+   "Gradient-squared terms are negligible (consequence sharpened) — under the diagonal $H$ the dropped term is $r/4$ times the kept gradient term and the exact diagonal saliency is a perfect square, so the truncation was never needed; verified algebraically against Eq. 7.",
+   "Diagonal Hessian: uncorrelated input channels (text extended) — now states that the diagonal model makes removal errors add up exactly (the condition behind the row top-$k$, absorbing the dropped Q2 item); fixed the factor 2 in the consequence ($1/(2\\|x_m\\|_2^2)$).",
+   "Output row is the comparison group / No compensating weight update needed (minor) — added the Table 2 numbers (6.86 against 7.45) and the 2:4 numbers (SparseGPT 10.82 against 11.91) that the skeptic grep-checked; labels unchanged."
+  ]
+ }
+}

@@ -1,0 +1,19 @@
+{
+ "id": "C37",
+ "short": "SparseLLM",
+ "competes": [
+  "per matrix"
+ ],
+ "optimiser": [
+  "OBS (SparseGPT-type)",
+  "alternating"
+ ],
+ "output": "mask + updated weights",
+ "how": "One threshold over the whole weight matrix, so rows can end up with different sparsity. The kept weights are then re-fitted to absorb the removed ones.",
+ "notes": {
+  "competes": "",
+  "solver_class": "alternating minimisation + greedy OBS with weight update"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

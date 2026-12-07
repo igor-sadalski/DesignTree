@@ -1,0 +1,49 @@
+{
+ "id": "C51",
+ "short": "EBFT",
+ "author": "claude-harness",
+ "source": "papers/EBFT/arxiv_text.tex, Sec. 3 (Eq. 2, 4, Alg. 1)",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "EBFT poses fine-tuning of an already pruned LLM as minimising, block by block, the output reconstruction error of each transformer block against its dense counterpart, over the kept weights with the given mask fixed.",
+  "quote": "The principle of EBFT is based on minimizing the block-wise reconstruction error.",
+  "problem": "$\\min_{\\bar W^{\\ell}} \\|z^{\\ell} - \\bar z^{\\ell}(M^{\\ell}\\odot \\bar W^{\\ell})\\|_2$ for each block $\\ell$, mask $M^{\\ell}$ fixed",
+  "variables": "unmasked weights of all linear layers in the current block (masks fixed from a prior pruning method, Wanda here)",
+  "objective": "$\\ell_2$ distance (Eq. 4, not squared) between the dense block output and the sparse block output on calibration samples; the code minimises the mean squared error",
+  "constraints": "masks fixed, so the sparsity pattern of the initial pruner is kept (unstructured or structured); blocks optimised one at a time",
+  "scope": "per decoder block",
+  "problem_class": "block-wise reconstruction",
+  "symbols": "$z^{\\ell}$: dense output of block $\\ell$; $\\bar z^{\\ell}$: sparse block output; $\\bar W^{\\ell}$: remaining weights of block $\\ell$; $M^{\\ell}$: masks of block $\\ell$",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. 4 (\\label{ourOO}, Sec. 3.2 'Optimization objective')",
+   "paper_latex": "\\min_{\\bar{W}_{mha}^{l},\\bar{W}_{mlp}^{l}}|| z_{ffn}^{l}-\\bar{z}_{ffn}^{l}||_2",
+   "renamed": "\\bar{W}_{mha}^{l},\\bar{W}_{mlp}^{l} -> \\bar W^{\\ell} (one symbol for the block's remaining weights), z_{ffn}^{l} -> z^{\\ell}, \\bar{z}_{ffn}^{l} -> \\bar z^{\\ell}, l -> \\ell, ||.||_2 -> \\|.\\|_2",
+   "differences": "objective (min over the block's remaining weights, l2 norm, dense block output minus sparse block output) is Eq. 4 one-to-one; our one-liner adds the explicit argument \\bar z^{\\ell}(M^{\\ell}\\odot\\bar W^{\\ell}), which the paper writes in Eq. 3 and the text below it (\\bar W = M * W), and the side condition 'mask M^{\\ell} fixed', which the paper states in prose right after Eq. 4 ('we preserve the masks obtained from other pruning methods unchanged'); 'for each block' comes from the block-by-block description of Alg. 1",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Prune with an existing criterion (Wanda), then for each block in order run backpropagation-based gradient descent on the block reconstruction loss over a small calibration set until the loss converges or an epoch budget runs out.",
+  "quote": "Our approach involves sampling a small dataset for calibration and utilizing backpropagation to iteratively optimize block-wise reconstruction error, on a block-by-block basis, aiming for optimal solutions.",
+  "solver_class": "closed-form score + top-k + gradient descent / Adam",
+  "steps": [
+   "Obtain the masks from an existing pruner (Wanda: per-row top-k of weight magnitude times input norm).",
+   "For block $\\ell=1,\\dots,L$, compute dense targets $z^{\\ell}$ and sparse outputs on 256 calibration samples.",
+   "Backpropagate the reconstruction loss and update the kept weights (lr $2\\times10^{-4}$, up to 10 epochs, early stop at convergence).",
+   "Pass the calibration inputs through the tuned sparse block to the next block."
+  ],
+  "exactness": "approximate",
+  "gap": "Nonconvex block objective solved by gradient descent to a local optimum with the mask frozen and blocks tuned sequentially; the paper's global-optimality claim is not guaranteed."
+ },
+ "note": "Our chain uses Wanda row masks, dense targets computed on the sparse-stream inputs, a fixed 10 epochs of AdamW (weight decay 0.1, linear decay) without the paper's early stop, gradient clipping and loss scaling, and also tunes the block's normalisation gains.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "objective: said 'l2 (mean squared) distance'; the paper's Eq. 4 is an unsquared $\\ell_2$ norm, the MSE is the code's choice",
+   "note: added that the code runs a fixed 10 epochs of AdamW (wd 0.1) without the early stop of Alg. 1"
+  ]
+ }
+}

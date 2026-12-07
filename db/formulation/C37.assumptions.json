@@ -1,0 +1,124 @@
+{
+ "id": "C37",
+ "short": "SparseLLM",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Freeing FFN hidden activations helps",
+   "text": "Inside one decoder block the pruned FFN need not reproduce the dense model's hidden activations (the paper's $z_\\ell, a_\\ell, s_\\ell$; here $z, s, p$): letting them move as free variables while only the block input and the down-projection output are pinned is presumed to give a lower block-output error than layer-wise pruning, which the paper says over-aligns intermediate activations.",
+   "kind": "explicit",
+   "evidence": "the local pruning overly constrains the activations of all the intermediate layers between the two models, leading to performance degradation",
+   "consequence": "If the dense hidden activations are already the best targets, the extra freedom only moves the three layers to a different, no better, mask and the method ties with or trails SparseGPT, as at 70 % sparsity in the paper's own tables.",
+   "tree_id": "Q755"
+  },
+  {
+   "label": "Only one block's FFN is coupled",
+   "text": "The pruning set $\\Omega$ is the two or three FFN linear layers of a single decoder block; attention projections, other blocks, the block input $a_{\\ell-1}$ and the down-projection target $z_{\\ell+1}^{pre}$ keep the dense model's values, so the final-output loss $\\mathcal L(z_L, y)$ drops out and each FFN is judged by its own output mismatch.",
+   "kind": "explicit",
+   "evidence": "our SparseLLM prioritizes the global pruning of the FFN module, while still adhering to a local pruning strategy for the multi-head attention (MHA) module",
+   "consequence": "Errors made by the locally pruned attention layers and by earlier blocks are never traded off against the FFN's (the FFN is even fitted on inputs from the still-dense attention), so at 80-90 % sparsity they compound through the network untouched by the coordination."
+  },
+  {
+   "label": "Squared error over tokens is the loss",
+   "text": "With everything outside the FFN pinned, the only loss left in Eq. 5 is the unweighted squared error $\\|z_{\\ell+1}^{pre} - (M_{\\ell+1}\\odot\\hat W_{\\ell+1})a_\\ell\\|_2^2$ (here $\\beta\\|Y-\\hat W_d p\\|_F^2$) summed over all calibration tokens and hidden units, which stands in for the model's loss increase; every token and channel counts the same.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 5 keeps the $\\alpha$-weighted squared error of the down-projection output as its only data term once $\\mathcal L(z_L, y)$ vanishes under the third constraint of Eq. 3, with no per-channel or per-token weighting.",
+   "consequence": "If perplexity is far more sensitive to some hidden channels or tokens than to others, a block with small squared error can still raise perplexity sharply.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Same sparsity in every layer",
+   "text": "Every linear layer, in attention and FFN alike, is pruned to the same target sparsity $s$ equal to the global ratio; the formulation never allocates the budget across layers or between the gate, up and down projections it couples.",
+   "kind": "explicit",
+   "evidence": "we still assume homogeneous sparsity, i.e., the pruning sparsity for each layer is the same and equal to the global sparsity",
+   "consequence": "Layers whose outputs are most sensitive to pruning lose as many weights as robust ones, so at high sparsity the most fragile layers set the perplexity.",
+   "tree_id": "Q1"
+  },
+  {
+   "label": "C4 windows stand for test text",
+   "text": "Every target the model matches ($y$, $a^{pre}$, $z^{pre}$, here $X, z, s, p, Y$) is the dense model's response to random 2048-token C4 segments, taken to be generic enough that matching them on these windows transfers to WikiText2, PTB and zero-shot tasks.",
+   "kind": "explicit",
+   "evidence": "This represents generic text data crawled from the internet and ensures our experiments are zero-shot as no task-specific data is seen during pruning",
+   "consequence": "If the calibration text misrepresents the evaluation distribution, the coupled FFN is fitted to activations that do not occur at test time and the gain over local pruning disappears on the other datasets.",
+   "tree_id": "P1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Penalty relaxation is tight",
+   "text": "The constraints $z=\\hat W_uX$, $s=\\hat W_gX$, $p=\\operatorname{silu}(s)\\odot z$ are only penalised ($\\alpha=\\beta=\\gamma=5$ here), so the solver presumes the minimiser of $\\mathcal J_b$ keeps $p, z, s$ close to what the pruned up and gate projections actually output, and that $W_d$, refit and pruned on $p$ ($H_d=pp^\\top$), then works on the real activations. Every term of Eq. 5 and of $\\mathcal J_b$ is penalised, so only the ratios of the weights shape that minimiser.",
+   "kind": "explicit",
+   "evidence": "The auxiliary variables and soft constraints (i.e., $\\approx$) allow \\emph{SparseLLM} to decompose the global pruning into manageable subproblems while maintaining the dependencies",
+   "consequence": "If the weight balance lets $p$ settle far from $\\operatorname{silu}(\\hat W_gX)\\odot\\hat W_uX$, $W_d$ is refit and pruned for inputs it never receives at test time, and the true FFN output error exceeds what $\\mathcal J_b$ reports."
+  },
+  {
+   "label": "Alternating updates reach a good point",
+   "text": "Alternating steps (refit, then SparseGPT re-selects every mask from scratch; closed-form $p$ and $z$; a gradient step on $s$) on an objective that is non-convex through the masks and the SiLU gate are presumed to lower the block's error within the 4 epochs run. The paper's convergence remark covers only ReLU with convex subproblems, and the greedy mask step need not lower $\\mathcal J_b$, so this is not a true block-coordinate descent.",
+   "kind": "explicit",
+   "evidence": "under the condition that the activation function \\(\\phi\\) is ReLU. Notice that (1) the objective function is convex with respect to each variable when all others are fixed, and (2) given that closed-form solutions exist for the subproblems in the alternating optimization scheme, the proposed algorithm resembles multiblock ADMM which has been shown to converge to in many applications",
+   "consequence": "If later epochs raise the true block output error, the design ships weights worse than its own epoch-0 SparseGPT solution, since it returns the last finite epoch and never compares epochs (its rollback catches only non-finite weights or failed factorisations)."
+  },
+  {
+   "label": "SparseGPT nearly solves each weight subproblem",
+   "text": "After the refit, each weight subproblem $\\min_{M,\\hat W}\\|W_\\ell a_{\\ell-1} - (M_\\ell\\odot\\hat W_\\ell)a_{\\ell-1}\\|_2^2$ is handed to SparseGPT, whose greedy column-by-column OBS with a mask chosen per 128-column block is taken to be close to the joint optimum; the paper calls the subproblem analytically solved.",
+   "kind": "explicit",
+   "evidence": "can be analytically solved by existing pruning solver e.g., SparseGPT",
+   "consequence": "The alternation then coordinates three approximately pruned layers; where SparseGPT's greedy mask is far from optimal, the activation updates compensate for the wrong mask instead of a better one and the coupled solution inherits the gap.",
+   "tree_id": "Q2"
+  },
+  {
+   "label": "Activation Gram matrices well conditioned",
+   "text": "The refits $W_u = zX^{\\dagger}$, $W_g = sX^{\\dagger}$, $W_d = Yp^{\\dagger}$ and SparseGPT's inverse Hessian both invert calibration Gram matrices $XX^\\top$ and $pp^\\top$; with $128\\cdot 2048$ tokens these are taken to be full rank, or made so by adding 1 % of the mean diagonal, which here accumulates in place on $H_u, H_g$ over epochs without distorting the objective.",
+   "kind": "implicit",
+   "evidence": "implicit: Algorithm 1 pre-computes the pseudo-inverse $a_{\\ell-1}^{\\dagger}$ and re-derives $W_{\\ell+1} = z_{\\ell+1} a_\\ell^{\\dagger}$ every step, and the time analysis counts this as an $O(nh^2)$ pseudo-inverse, so the activation matrices must be well conditioned for the refit to be stable.",
+   "consequence": "A rank-deficient $pp^\\top$ (many gated activations near zero after pruning) blows up the refitted $W_d$, which the design's Cholesky fallback and rollback then have to catch, leaving that block at an earlier epoch.",
+   "tree_id": "R2"
+  },
+  {
+   "label": "Gate step solved coarsely",
+   "text": "The design solves the non-convex entry-wise gate subproblem in $s$ by $E_s=2$ gradient passes of size $\\eta_s=0.01$ from the current $s$, presuming this partial solve lands near the minimiser that the next $p$, $z$ updates and the refit $W_g=sX^+$ rely on. The $\\alpha$ term alone moves $s$ only $2\\alpha\\eta_s=10\\%$ of its gap to $\\hat W_gX$ per pass.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper solves the $s$ subproblem by a lookup table, but the design (I37) runs $E_s = 2$ gradient passes with $\\eta_s = 0.01$; with $\\alpha = 5$ each pass moves $s$ only $2\\alpha\\eta_s = 10\\%$ of the way toward $\\hat W_g X$, a partial solve the paper never states.",
+   "consequence": "A poorly solved $s$ leaves the gate branch inconsistent with $p$ and $z$, so $W_g$ is refit to a stale target and the three FFN layers are coordinated against each other."
+  },
+  {
+   "label": "Penalty weights transfer across models",
+   "text": "The design fixes $\\alpha=\\beta=\\gamma=5$ (the released code's default) for LLaMA-7B at 50 %, presuming that the ratio between weight fit and activation consistency, and through the fixed step $\\eta_s$ also their absolute scale, carries over from wherever it was tuned to this architecture and sparsity.",
+   "kind": "implicit",
+   "evidence": "implicit: App. Hyperparameter Selection tunes $\\alpha, \\beta$ only on OPT-1.3b at 70 % sparsity (best $\\alpha=\\beta=0.1$ at 17.82, $\\alpha=\\beta=5$ at 17.92) and names no setting for the main tables; the design fixes $\\alpha=\\beta=\\gamma=5$ for LLaMA-7B at 50 % unstructured, a model and sparsity the paper never evaluates.",
+   "consequence": "A wrong ratio either lets the auxiliary activations drift from what the pruned layers output or pins them so tightly that the coupling reduces to a sequential refit of $W_d$, so the gain over SparseGPT varies unpredictably across models and sparsities."
+  },
+  {
+   "label": "Pruned-stream inputs are the right inputs",
+   "text": "Although the paper writes dense-model inputs $a_{\\ell-1}^{pre}$ for every block, the design (like the released code, which keeps SparseGPT's sequential loop) feeds block $b$ the calibration activations produced by the already pruned blocks $1,\\dots,b-1$ and takes the dense block's response to them as the targets $z, s, p, Y$.",
+   "kind": "implicit",
+   "evidence": "implicit: Algorithm 1 fixes the block input to $a_{\\ell-1}^{pre}$, so sequential pruned-stream inputs are a solver choice the paper never states; the design needs them to reflect the inputs the pruned block sees at test time.",
+   "consequence": "If upstream pruning error makes the pruned-stream activations poor stand-ins for the dense ones, each block is tuned to corrupted inputs and the drift accumulates with depth.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "Coupling skipped on blocks 2, L-1, L",
+   "text": "The design runs a single FFN epoch (plain SparseGPT, $t=0$ only) on blocks $2$, $L-1$ and $L$, as the released code hard-codes, presuming the coupled refits gain nothing or are unsafe there and that no other block needs the same exemption.",
+   "kind": "implicit",
+   "evidence": "implicit: I37 sets $T_b = 1$ for $b \\in \\{2, L-1, L\\}$ (code.py: `ep = 1 if i in {1, len(layers) - 2, len(layers) - 1} else EPOCHS`); the paper states no such exception and instead says it prunes the first 50 % of the decoder layers.",
+   "consequence": "If coordination would help most in those blocks (the last two feed the LM head), the method gives up its gain exactly there; if the exemption hides an instability, other blocks with similar activations are protected only by the non-finite rollback."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Kept weights may leave trained values — skeptic upheld: Eq. 1 itself allows 'possibly updated weights', the refit $W=zX^+$ is an exact least-squares decomposition (node 37.1) that returns the dense $W$ at $t=0$, so any drift comes from the free auxiliary targets already covered by 'Freeing FFN hidden activations helps', and its overfitting consequence duplicates 'C4 windows stand for test text' (P1).",
+   "Tens of calibration windows suffice — dropped to keep the solution side at 8 after adding the block exemption; it is the most generic item, the design uses 128 windows (more than the 32-64 the paper recommends, 262k tokens against hidden sizes of at most 11008), and the sample-size concern is folded into 'Activation Gram matrices well conditioned' (R2) and P1. The paper also contradicts itself (128 segments in the setup, 32-64 'for all experiments')."
+  ],
+  "added": [
+   "Coupling skipped on blocks 2, L-1, L — skeptic upheld: the chain pseudocode and I37 set $T_b=1$ for $b\\in\\{2,L-1,L\\}$ (code.py line 189), and grep finds no such exception in the paper, which only says it prunes 'the first 50\\% of the Transformer decoder layers'; implicit, no tree id."
+  ],
+  "relabelled": [
+   "Gate step solved coarsely — explicit -> implicit (skeptic upheld): the lookup-table sentence is verbatim but describes a solver the chain does not run; the design's 2 gradient passes at $\\eta_s=0.01$ are never stated in the paper (code.py S_EPOCHS, S_LR).",
+   "Penalty relaxation is tight — reworded (skeptic upheld in substance): evidence now the Fig. 2 caption fragment '...while maintaining the dependencies' (verbatim, line 125), which asserts what the old fragment only described; the weak/strong consequence is replaced, since Eq. 5 and $\\mathcal J_b$ have no unpenalised term. The skeptic's 'every term of Eq. 4' is inaccurate (Eq. 4 keeps $\\mathcal L(z_L,y)$), and absolute scale still enters the design through the $s$ step $2\\alpha\\eta_s$, as the paper's own grid shows (diagonal $\\alpha=\\beta$ varies 17.82-18.11).",
+   "Alternating updates reach a good point — reworded (skeptic upheld): the Remark holds only 'under the condition that the activation function \\(\\phi\\) is ReLU' (now in the evidence), SparseGPT re-selects the mask from scratch each epoch, and mlp_phase rolls back only on non-finite weights or LinAlgError, not oscillation; the consequence now names the missing comparison with epoch 0.",
+   "Penalty weights transfer across models — reworded (skeptic upheld): the paper never says one setting serves all OPT and LLaMA runs; App. Hyperparameter Selection reports only the OPT-1.3b, 70 % grid, and the paper never evaluates LLaMA at 50 % unstructured (2:4 table is OPT only).",
+   "Only one block's FFN is coupled — kept; consequence adds that the FFN input $X$ is collected from the dense attention before it is pruned (code.py hooks), as the skeptic confirmed."
+  ]
+ }
+}

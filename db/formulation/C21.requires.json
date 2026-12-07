@@ -1,0 +1,93 @@
+{
+ "id": "C21",
+ "short": "DLP",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "no gradient-based training: closed-form Wanda scores, one median per decoder block, a linear min-max map to per-block sparsities and a per-row top-k with kept weights unchanged; the paper's LoRA post-training (mask fixed, autoregressive loss on the C4 training set, LLaMA1-7B/13B pruned with SparseGPT, Table 7) and the RID-guided PEFT study (commonsense170k) are optional add-ons after pruning, not part of the method, and our chain ports neither.",
+  "evidence": "implicit: Algorithm 1 only computes scores, the unimportance/importance statistics and the linear map ('Obtain the score $\\mathbf{A}_{i j}^l$  via Eq.\\eqref{eq3}' ... 'Obtain the final layerwise sparsity rates $R$'); fine-tuning appears only as a separate recovery study: 'During fine-tuning, the pruning mask remains fixed, and the pretraining autoregressive loss is utilized.'"
+ },
+ "quantities": [
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "Paper only: the deflation scale $\\alpha$ is chosen per sparsity level by iterative experiments over 8 values (8 levels x 8 values, up to 64 full prune + evaluate runs of the whole model; the paper states neither the selection metric nor the data or model used, presumably a perplexity evaluation like its other tables); the result is the table 10..80 % -> 0.06 0.02 0.04 0.02 0.04 0.1 0.15 0.12, which our code.py reuses (ALPHAS, default 0.15 off-table) without re-tuning, so one prune per run. (The 'perplexity sweep on WikiText' in code.py DEVIATIONS is our own reading, not a paper statement.)",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "we conduct iterative experiments with $\\alpha \\in[0.02,0.04, 0.06, 0.08,0.1, 0.12, 0.15, 0.2]$"
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Paper only, for its DLP + SparseGPT rows (Tables 1-4, 7 (LoRA on the SparseGPT-pruned models), 10, 17 and 20-23, i.e. labels tab1-tab4, tab7, tab_sparisity, tab_quantization, tab20, tab21, zero1, zero2): the base pruner then needs $H = X^T X + \\lambda I$ per linear layer and its inverse for the OBS column-wise mask + weight updates at the block's ratio (Table 6, LLaMA1-7B metric time: SparseGPT 254.32 s uniform / 257.48 s with DLP vs Wanda 0.95 s / 0.98 s). The design we port and the paper's main Wanda rows use only the Wanda metric, so no Gram matrix or inverse is ever formed (code.py NEEDS = ('sqnorm',)).",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "SparseGPT performs the best, primarily because SparseGPT updates weights post-pruning to recover performance. When combined with Wanda or SparseGPT, DLP consistently outperforms uniform layerwise pruning and OWL."
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "Formulation: evaluating the stated layer-wise objective (Eq. 1, $\\|W^{\\ell}X^{\\ell}-\\hat W^{\\ell}X^{\\ell}\\|_2^2$) exactly needs the full Gram $X^{\\ell\\top}X^{\\ell}$ per linear layer once over the 128 windows (or the dense layer outputs); our Wanda-base solution keeps only its diagonal $\\|X^{\\ell}_j\\|_2^2$ and never forms the Gram. In the paper-only SparseGPT-base rows the solution also accumulates $H = X^{\\ell\\top}X^{\\ell}+\\lambda I$ per linear layer over the 128 windows on the pruned stream, the input to hessian-inverse.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "$\\operatorname{argmin}_{\\hat{\\mathbf{w}}^l}\\left\\|\\mathbf{W}^l \\mathbf{X}^l-\\hat{\\mathbf{W}}^l \\mathbf{X}^l\\right\\|_2^2$ ... ${\\mathbf{X}^l}^\\mathrm{T} \\mathbf{X}^l+\\lambda \\mathbf{I}^l$ denotes the hessian matrix of the localized intra-layer reconstruction problem"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Second pass: decoder blocks are pruned in forward order and the 128 windows are pushed through the already pruned blocks $1..b-1$ before block $b$'s 7 linears are scored (block $b$ still dense) and pruned at ratio $s_b$ per output row; one pass over the model, no extra passes. The allocation itself (first pass) is computed on the dense model.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: harness prune_lib.py prune_calibrated (the sequential pass after allocate_sparsity; chain I21: inputs $\\tilde X_k$ of block $b$ come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$; official lib/prune.py prune_wanda_dlp, 'inps, outs = outs, inps' after the post-pruning forward); not stated in the paper"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Two hooked calibration passes over 128 x 2048-token C4 windows: (1) a dense pre-pass over all $L$ blocks that yields every linear layer's inputs $X$ for the Wanda scores feeding the per-block median; allocate() needs all $L$ summaries, so this pass must finish before block 1 is pruned (a whole-model dependency plain Wanda lacks); (2) the sequential pruning pass on the pruned stream. About 1.5x Wanda's per-block forwards in our harness (allocate_sparsity runs one forward per block), 2x in the official get_dlp_ratios; nothing else.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "randomly selecting 128 samples from the C4 dataset, with each sample containing 2048 tokens as calibration data ... since non-uniform layer sparsity can be pre-computed, we ignore the forward propagation and non-uniform sparsity calculation processes"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Per-input-channel squared $\\ell_2$ norms $\\|X^{\\ell}_j\\|_2^2$ of every linear layer's input, accumulated in fp32 over the windows (code: stats['sqnorm']), once on the dense model for the allocation statistic and once on the pruned stream for the row masks; combined with $|W_{ij}|$ into the Wanda score $A^{\\ell}_{ij}$.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$\\mathbf{A}^l_{i j}=\\left|\\mathbf{W}^l_{i j}\\right| \\cdot\\left\\|\\mathbf{X}^l_j\\right\\|_2$"
+  },
+  {
+   "tag": "other",
+   "where": "solution",
+   "detail": "DLP's own statistic: the median of the flattened Wanda scores of the 7 linears of each decoder block (an order statistic over about $2\\times 10^8$ fp32 entries per LLaMA-7B block, torch.median on CPU; code: layer_summary), then the closed-form importance $I_b = 1 - u_b/\\sum_l u_l$, min-max scaling to $[0, 2\\alpha]$ and the mean-preserving map to per-block sparsities $s_b$ with the 0.01 floor (code: allocate). Seconds per block, no GPU work beyond the scores.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "we compute the median of each Transformer block within a layer to determine the absolute unimportance of the layer, which is then converted into the relative importance between layers"
+  }
+ ],
+ "data": {
+  "calibration": "128 random samples of 2048 tokens from C4, following OWL (paper) / our chain: 128 random 2048-token C4 train windows, seed 0, used for both the dense allocation pass and the sequential pruning pass",
+  "beyond_calibration": "null for our port; paper only: an unstated evaluation set for the $\\alpha$ grid (8 values per sparsity level), the C4 training set for the optional LoRA recovery (Table 7) and commonsense170k for the RID-guided PEFT study"
+ },
+ "harness_summary": "To run our port a harness needs two hooked calibration passes over the model: a dense pass over all blocks accumulating per-layer input-channel squared l2 norms, a per-block median of the flattened $|W_{ij}|\\,\\|X_j\\|_2$ scores plus the closed-form min-max map to per-block sparsities, then Wanda's sequential per-row top-k on the pruned stream at each block's ratio, with no Hessian, inverse, gradient or training; the paper additionally chose $\\alpha$ by iterative experiments over 8 values per sparsity level (selection metric unstated) and pairs the same allocation with SparseGPT (Gram + inverse-Hessian updates), neither of which the chain ports.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "model-evaluation-loop — detail, data.beyond_calibration and harness_summary no longer say 'WikiText validation perplexity': the paper (Hyperparameter Setting) only says 'iterative experiments' over 8 $\\alpha$ values and never names the selection metric, data or model; that wording came from our own code.py DEVIATIONS note. Tag, cost, scope and chain_uses=false unchanged; no separate `search` entry added (a single 8-value sweep per level whose cost is this loop, as in C3/C18).",
+   "hessian-inverse — kept (skeptic right that it stays); table list corrected: Table 3 was missing, and so were Tables 4, 10, 17, 22 and 23, which also have SparseGPT + DLP rows; Table 6 DLP timings (257.48 s vs 0.98 s) added.",
+   "gram-hessian — where formulation -> both: the kept paper-only SparseGPT-base rows form $H = X^\\top X + \\lambda I$ per linear layer (the paper's Eq. 2 Hessian); detail and evidence extended, cost / scope / chain_uses=false unchanged.",
+   "sequential-propagation — evidence replaced: 'we perform pruning based on per output rather than per layer' is about mask granularity (per-row vs per-layer top-k), not block order; the paper never states sequential propagation, so the evidence now cites the harness prune_calibrated, chain I21 and the official prune_wanda_dlp loop.",
+   "forward-activations — scope per layer -> whole model: allocate() needs all $L$ block summaries, so the dense pre-pass must cover every block before any pruning (as in C6); added the verbatim efficiency-paragraph quote; also corrected 'twice Wanda's forward work' to about 1.5x in our harness (one forward per block in allocate_sparsity) and 2x in the official get_dlp_ratios.",
+   "activation-norms — where both -> solution: Eq. 1 needs the full $X$ (or its Gram), not per-channel norms; the norms enter only the Wanda score that feeds the median allocation and the per-row top-k."
+  ]
+ }
+}

@@ -1,0 +1,76 @@
+{
+  "id": "C25",
+  "short": "ELSA",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "global",
+    "what": "Every parameter of the model (the 224 decoder linears under the ADMM split; embeddings, norms and LM head unconstrained) is trained with Adam on the next-token loss plus the ADMM proximal penalty for 1,024 steps of 32 x 2048-token C4 windows (one pass over 32,768 windows, about 67M tokens), lr 5e-5 with linear decay to 0, bf16 autocast over fp32 master weights and states; the paper reports 7.12 A100 GPU-hours (1.78 h x 4 GPUs) for LLaMA-2-7B at 90 %.",
+    "evidence": "All model parameters and optimizer states uses full precision for training (except for memory-efficient setting and ablations), and automatic mixed precision with bf16 precision is used for efficient training."
+  },
+  "quantities": [
+    {
+      "tag": "global-training",
+      "where": "both",
+      "detail": "End-to-end Adam on the whole LLaMA-7B under the ADMM augmented Lagrangian: every parameter is a trainable fp32 master weight, the decoder linears carry the $\\frac{\\lambda}{2}\\|W_k-Z_k+U_k\\|_F^2$ pull and embeddings, norms and LM head are trained penalty-free, for $T_s=1{,}024$ steps of 32 windows (one pass over 32,768 x 2048 C4 tokens) with lr $5\\cdot10^{-5}$ linearly decayed, bf16 autocast and gradient checkpointing at micro-batch 1 (code: prune_model). The state is about six fp32 model-sized tensors: weights, the gradient buffer, Adam $M$ and $V$, ADMM $U$ and $Z-U$ for the linears (our port keeps $M,V,U,Z-U$ pinned in host memory and streams them to the GPU one parameter at a time; the paper shards them with FSDP-2 over 4 x A100-80GB, or quantises $(U,Z)$ to bf16/fp8 with adam8bit in ELSA-L, which we do not port). The paper's cost table gives 7.12 GPU-hours at 90 % on LLaMA-2-7B versus 0.16 for Wanda. Formulation side: $f$ is the whole-model next-token loss over all weights $x$, so even scoring one candidate needs a full-model forward over calibration windows rather than a per-layer surrogate.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "32{,}768 data points, where each data point has sequence length of 2048. Batch size and number of steps differ across model, which is presented at table \\cref{tab:bs_steps_rules}. We use Adam as the base optimizer."
+    },
+    {
+      "tag": "gradients",
+      "where": "solution",
+      "detail": "One backward pass of the whole model per step: $G=\\nabla_\\theta\\mathcal L_{\\mathcal B_t}(\\theta)$ over 32 windows, accumulated as 32 micro-batches of one 2048-token window under gradient checkpointing (roughly two forwards plus one backward per window), then global $\\ell_2$-norm clipping to $c_{\\max}=1$ (code: step; not in the paper, the HF max_grad_norm default the official Trainer inherits) and the unclipped ADMM pull $\\tilde\\lambda(W_k-Z_k+U_k)$ added for the decoder linears before the Adam moments (code: step). 1,024 such passes per run; the gradient buffer is a second fp32 model copy on the GPU, and the same squared gradients feed the Fisher diagonal below. Nothing is captured at layer inputs: no $X$, no $H$.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "accounts for minimizing the training objective, and is iteratively minimized while $x$ is pushed closer to the sparse $z$"
+    },
+    {
+      "tag": "iterative-solver",
+      "where": "solution",
+      "detail": "Global ADMM loop with layer-separable sub-steps: warm start $Z_k=P_{\\mathbf 1}(W_k)$ (zero the $\\lfloor s n_k\\rfloor$ smallest $|w_{ij}|$ of each matrix) and $U_k=0$; then every $K_u=32$ Adam steps (and right after step 1) the z-update $Z_k=P_{V_k}(W_k+U_k)$ and dual ascent $U_k\\leftarrow U_k+W_k-Z_k$ for all 224 decoder linears, and one final $W_k\\leftarrow P_{V_k}(W_k)$ (code: _project, step, finish). Each projection is a full stable sort of the $n_k$ fp32 scores of one matrix with a threshold at index $\\lfloor n_k s\\rfloor$ (N:M: the $n$ smallest of every $m$ consecutive inputs of a row), 34 projections in all (the initial $P_{\\mathbf 1}(|W_k|)$, 32 z/u rounds after steps 1, 33, ..., 993, and the final $P_{V_k}(W_k)$). In our port every step moves $Z_k-U_k$ (with Adam's $M_k,V_k$) between host and GPU; $U_k$ moves only on the 32 dual steps. No passes over $H$ or $X$: the ADMM state is two extra fp32 copies of the linear weights (about 52 GB for LLaMA-7B), which is what makes this moderate.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "ADMM solves this by alternating between minimizing the augmented Lagrangian over the primal variables ($x,z$) and performing a dual ascent step on $u$."
+    },
+    {
+      "tag": "extra-data",
+      "where": "solution",
+      "detail": "32,768 random 2048-token crops of C4 train (256 x the usual 128 windows, about 67M tokens), consumed once in shuffled order as 1,024 mini-batches of 32 (paper: BS 32 x 1,024 steps at 50-60 % and BS 8 x 4,096 steps at 70-90 % for the 1.3B-13B models; baselines keep 128 windows). Unlabelled text, prepared once by replaying the official sampler with seed 0 into llama-7b_elsa_windows.npy (code: c4_windows), stored as uint16 token ids (about 134 MB; cast to int64 on load). An earlier port that cycled 128 windows memorised them (last loss 0.0004, WikiText-2 75.4), so the large set is load-bearing, not optional.",
+      "cost": "moderate",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "we adopt the same strategy, but use larger calibration sets"
+    },
+    {
+      "tag": "fisher-kfac",
+      "where": "solution",
+      "detail": "Diagonal empirical Fisher $\\hat F_{ii}$ per weight, taken as Adam's second moment $V_k\\leftarrow\\beta_2V_k+(1-\\beta_2)\\hat G_{W_k}^{\\odot 2}$ of the clipped-plus-penalty gradient, so no extra pass over data; it is the projection metric $(V_k)_{ij}w_{ij}^2$ in every z-update and in the final projection (code: _project with v = Adam's exp_avg_sq, PROJECTION = 'momentum'). One elementwise multiply per projection, but it requires keeping the fp32 $V$ tensor for all weights (the released README default, 'identity', projects on plain $|w|$ and drops it).",
+      "cost": "cheap",
+      "scope": "per weight",
+      "chain_uses": true,
+      "evidence": "Luckily, the standard Adam optimizer has already made $\\hat{\\mathbf{F}}$ available for free via its second-moment estimates, requiring no additional cost in implementing this enhancement"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 32,768 C4 sequences of length 2048 ('Total # datapoints 32768'), batch 32 x 1,024 steps for LLaMA-2-7B at 50-60 % (its baselines keep the usual 128 x 2048); chain: 32,768 random 2048-token crops of C4-train shard 0 from the official sampler replayed with seed 0 (fast tokenizer), one pass in a fixed shuffled order (seed 0), 1,024 steps x 32 windows",
+    "beyond_calibration": "null for the pruning itself; validation C4 and WikiText-2 perplexity and lm-eval-harness are used only to evaluate the pruned model, never inside pruning"
+  },
+  "harness_summary": "A harness must run full-model Adam training with gradient checkpointing over 32,768 x 2048-token C4 windows (1,024 whole-model backward passes on LLaMA-7B, about 7 A100 GPU-hours at 90 %, roughly six fp32 model-sized tensors: weights, gradient, Adam M/V, ADMM U and Z-U), read the empirical-Fisher diagonal off Adam's second moment, and run a per-matrix Fisher-weighted projection plus dual update every 32 steps; no layer activations, Gram Hessians, dense targets or sequential block processing are needed.",
+  "review": {
+    "dropped": [
+      "model-evaluation-loop — neither the paper's algorithm nor code.py evaluates the model inside pruning; the paper never says the per-model eta/lambda tables (tab:hyperparams) came from a search, the NTP-vs-REM data-count and projection on/off runs are ablations, and ELSA (EvoPress) copies the masks 'provided in the official EvoPress repository' rather than searching (skeptic right)"
+    ],
+    "added": [],
+    "changed": [
+      "iterative-solver — detail: 34 projections (initial P_1(|W|), 32 z/u rounds at idx%32==0 after steps 1, 33, ..., 993, final P_V), not '33 rounds'; per step the port moves only Z-U (with M, V) between host and GPU, U moves only on the 32 dual steps (code: step). Cost moderate kept: the solver adds only sorts, but U and Z-U are two extra fp32 copies of the linears (skeptic right)",
+      "extra-data — detail: c4_data/prepare_c4.py saves uint16 ids, llama-7b_elsa_windows.npy is 134,217,856 bytes (32768 x 2048 x 2 B), not 0.5 GB (checked on disk; skeptic right)",
+      "global-training — detail: the fp32 p.grad buffer is a sixth model-sized tensor (also in harness_summary); variant name corrected to ELSA-L (paper macro \\oursq = Elsa_-L), not ELSA-Q",
+      "gradients — detail notes that global-norm clipping to 1.0 is code-only (code: step), not in the paper; tag kept as distinct from global-training",
+      "data.beyond_calibration — dropped the implicit claim that the hyperparameter tables needed evaluation runs, since the paper states no selection protocol"
+    ]
+  }
+}

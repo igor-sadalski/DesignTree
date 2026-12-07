@@ -1,0 +1,18 @@
+{
+ "id": "C20",
+ "short": "BESA",
+ "competes": [
+  "uneven rows"
+ ],
+ "optimiser": [
+  "gradient training"
+ ],
+ "output": "mask only",
+ "how": "Every output row gets its own searched or learned sparsity (per-row sparsity learned block by block (BESA row-wise)). The kept weights keep their dense values.",
+ "notes": {
+  "competes": "per-row sparsity learned block by block (BESA row-wise)",
+  "solver_class": "gradient descent / Adam"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

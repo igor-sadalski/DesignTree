@@ -1,0 +1,48 @@
+{
+  "id": "C28",
+  "short": "LoSA",
+  "author": "claude-harness",
+  "source": "papers/LoSA/arxiv_text.tex, Sec. 2.1 (Eq. 1), Sec. 2.2-2.4 (Eq. 4-9), Alg. 1",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "LoSA frames sparsification plus LoRA recovery as one constrained layer-wise reconstruction problem over masks, low-rank adapters, layer sparsity rates and layer ranks, with average-sparsity and average-rank budgets; layer rates come from a linear program on RMI importance.",
+    "quote": "The proposed formula integrates LLM sparsity and low-rank adaptation into a unified optimization objective, framing it as a constrained layer-wise reconstruction problem.",
+    "problem": "$\\min_{M, BA} \\sum_{i=1}^{n} \\|W_i X_i - (M_i \\odot (W_i + B_i A_i)) X_i\\|_2^2$",
+    "variables": "masks $M_i$, low-rank adapters $B_i A_i$, layer sparsity rates $s_i$ and adapter ranks $r_i$",
+    "objective": "sum over layers of squared output error between dense layers and masked, LoRA-adapted sparse layers",
+    "constraints": "zero fraction of $M_i$ equals $s_i$; $\\frac{1}{n}\\sum_i s_i = \\Theta$; $\\frac{1}{n}\\sum_i r_i = \\Omega$; unstructured (or N:M); rates from $\\min_s p^\\top s$ s.t. mean $s = \\Theta$",
+    "scope": "whole model",
+    "problem_class": "retraining / fine-tuning after pruning",
+    "symbols": "$B_i, A_i$: LoRA factors of rank $r_i$; $\\Theta$: target average sparsity; $\\Omega$: average rank; $p_i = e^{-\\sum_{j\\ne i} I(X_i, X_j)}$: layer importance from representation mutual information",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 1 (eq:target, Sec. 2.1 Preliminaries, paragraph Problem Formulation)",
+      "paper_latex": "\\begin{split}\n    & \\min_{\\boldsymbol{M}, \\boldsymbol{BA}} \\;  \\sum_{i=1}^{n}||\\underbrace{\\boldsymbol{W}_i*\\boldsymbol{X}_i-(\\boldsymbol{M}_i \\odot (\\boldsymbol{W}_i+\\boldsymbol{B}_i\\boldsymbol{A}_i))*\\boldsymbol{X}_i}_{\\mathcal{L}_{i}}||_2^2,  \n    \\;\\; \\\\\n    & \\emph{s.t.} \\;\\; \\frac{\\left\\| \\boldsymbol{M}_i \\right\\|_0}{c_{\\text{out}} \\cdot c_{\\text{in}} } = s_i, \\frac{1}{n}\\sum_{i=1}^{n}s_i = {\\Theta}, \\frac{1}{n}\\sum_{i=1}^{n}r_i = {\\Omega},\n\\end{split}",
+      "renamed": "\\boldsymbol{M}, \\boldsymbol{BA} -> M, BA; \\boldsymbol{W}_i, \\boldsymbol{X}_i, \\boldsymbol{M}_i, \\boldsymbol{B}_i, \\boldsymbol{A}_i -> W_i, X_i, M_i, B_i, A_i (bold dropped); explicit matrix product * dropped; ||...||_2^2 -> \\|...\\|_2^2; \\underbrace{...}_{\\mathcal{L}_i} reconstruction-error label dropped",
+      "differences": "Objective only: our one-liner is the objective line of Eq. 1 term by term (sum over layers of \\|W_i X_i - (M_i \\odot (W_i + B_i A_i)) X_i\\|_2^2, min over M and BA) but drops the three s.t. constraints of the same equation: \\|M_i\\|_0/(c_out c_in) = s_i, (1/n) sum_i s_i = Theta, (1/n) sum_i r_i = Omega. The record keeps those in formulation.constraints, together with the sparsity-rate LP of Eq. 5 (min_s p^T s s.t. (1/n) sum s_i = Theta), which is a separate equation of the paper. Nothing is added to the objective.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "The joint problem is split: over $T$ progressive rounds, layer rates come from an LP on CKA-estimated mutual information, masks from Wanda or SparseGPT, ranks proportional to reconstruction error, then masked LoRA is fine-tuned and merged.",
+    "quote": "Our optimization objective underscores the necessity of determining three critical parameters in the joint optimization process for sparse fine-tuning: sparsity mask $\\boldsymbol{M}$, layer-wise sparsity rates $\\boldsymbol{s}$, and the rank allocations for each layer $\\boldsymbol{r}$. To derive the sparsity mask $\\boldsymbol{M}$, we leverage existing sparsity methods such as SparseGPT and Wanda.",
+    "solver_class": "sparsity allocation + closed-form score + top-k + fine-tuning",
+    "steps": [
+      "Raise average sparsity by the cubic schedule $\\Theta^t = \\Theta^f - \\Theta^f(1 - t/T)^3$ and average rank by one per round.",
+      "Estimate inter-layer RMI by normalised linear HSIC (CKA), set $p_i$, and solve the LP $\\min_s p^\\top s$ s.t. mean $s = \\Theta^t$.",
+      "Get masks $M^t$ of $W + BA$ with Wanda or SparseGPT at rates $s^t$; mask the LoRA update with the same support.",
+      "Allocate ranks $r_i = \\mathrm{round}(\\mathcal L_i / \\mathcal L_{avg} \\cdot \\Omega^t)$ and fine-tune $B, A$ with Paged AdamW; finally merge."
+    ],
+    "exactness": "heuristic",
+    "gap": "Each variable is set by a separate proxy (MI importance, Wanda mask, error-proportional rank); adapters are fine-tuned on an instruction-data loss, not the stated reconstruction objective."
+  },
+  "note": "Our chain fine-tunes adapters on the C4 calibration chunks (paper: 10K Alpaca-GPT4), uses Wanda masks, box-bounds the sparsity LP to $[\\bar s_t - \\delta_t, \\bar s_t + \\delta_t]$, and caps ranks at a fixed LoRA width of 8.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "solution.quote: appended the paper's next sentence so the quote states the solver (masks from SparseGPT/Wanda), not only the three unknowns"
+    ]
+  }
+}

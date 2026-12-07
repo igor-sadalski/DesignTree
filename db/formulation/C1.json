@@ -1,0 +1,46 @@
+{
+  "id": "C1",
+  "short": "SparseGPT",
+  "author": "claude-harness",
+  "source": "papers/SparseGPT/arxiv_text.tex, Sec. 2 (Eq. 1), Sec. 3.1-3.2, Alg. 1",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper adopts the layer-wise post-training pruning problem: per linear layer, jointly choose a mask of target density and new weights minimising the squared output error on calibration inputs; it notes this is NP-hard.",
+    "quote": "posed this problem as that of finding, for each layer $\\ell$, a sparsity mask",
+    "problem": "$\\min_{M,\\hat W} \\|WX - (M \\odot \\hat W)X\\|_2^2 \\;\\text{s.t.}\\; M \\in \\{0,1\\}^{d_{row}\\times d_{col}},\\ \\|M\\|_0 = (1-s)\\,d_{row}d_{col}$",
+    "variables": "binary mask $M$ and the remaining (reconstructed) weights $\\hat W$ of one linear layer",
+    "objective": "squared $\\ell_2$ error between dense and pruned layer outputs on calibration inputs",
+    "constraints": "target density per layer (unstructured, each block of $B_s$ columns $s$-sparse); n:m variant by choosing $B_s=m$",
+    "scope": "per layer",
+    "problem_class": "layer-wise L0-constrained least squares",
+    "symbols": "$X$: calibration inputs to the layer; $H = XX^\\top + \\lambda I$: layer Hessian; $s$: sparsity; $d_{row}, d_{col}$: weight shape; $B_s$: mask-selection block size",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 1 (\\label{eq:layerwise-pruning}, Sec. 2 Background, paragraph 'Layer-Wise Pruning'; the first equation environment in the file)",
+      "paper_latex": "\\text{argmin}_{\\textnormal{mask $\\mathbf{M_\\ell}$},\\mathbf{\\widehat{W}_\\ell}} \\, ||\\mathbf{W_\\ell} \\mathbf{X_\\ell} - (\\mathbf{M_\\ell} \\odot  \\mathbf{\\widehat{W}_\\ell}) \\mathbf{X}_\\ell||_2^2.",
+      "renamed": "\\mathbf{M_\\ell} -> M, \\mathbf{\\widehat{W}_\\ell} -> \\hat W, \\mathbf{W_\\ell} -> W, \\mathbf{X_\\ell} -> X (bold, layer index \\ell and the word 'mask' in the subscript dropped); ||...||_2^2 -> \\|...\\|_2^2",
+      "differences": "Objective copied from Eq. 1: same two terms W X and (M \\odot \\hat W) X, same squared \\ell_2 norm, same joint minimisation over M and \\hat W. Two departures: (i) the paper writes argmin (the minimiser), our one-liner writes min. (ii) The constraint 'M \\in \\{0,1\\}^{d_{row}\\times d_{col}}, \\|M\\|_0 = (1-s) d_{row} d_{col}' appears nowhere in the paper as an equation; it is assembled from prose and pseudocode: binary mask = footnote in Sec. 2 ('a binary tensor of the same dimensions, with 0 at the indices of the sparsified entries'); density = 'with a certain target density' (Sec. 2), 'p% overall sparsity' (Sec. 3.2) and Alg. 1 line 'mask of (1-p)% weights ... with largest w_c^2/[H^{-1}]_{cc}^2' per block of B_s columns; shape = Alg. 1 line 'M <- 1_{d_row x d_col} // binary pruning mask' (d_\\text{row}, d_\\text{col} are the paper's symbols, Sec. 3.1). The symbol s and the \\|M\\|_0 count are our notation, and our count is per layer whereas Alg. 1 enforces p% per B_s-column block.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "SparseGPT approximately solves each layer's sparse regression by sweeping columns left to right, choosing the mask blockwise by OBS error and applying shared inverse-Hessian OBS updates to the not-yet-processed weights.",
+    "quote": "It then solves these instances via a new approximate sparse regression solver, which is efficient enough to execute in a few hours on the largest openly-available GPT models (175B parameters)",
+    "solver_class": "greedy OBS with weight update",
+    "steps": [
+      "Form $H = XX^\\top + \\lambda I$ and get the inverse-Hessian sequence $(H_{U_j})^{-1}$ from one Cholesky factor of $H^{-1}$.",
+      "Every $B_s = 128$ columns, mask the $s$ fraction with the smallest OBS error $w_c^2/[H^{-1}]_{cc}^2$ in that column block.",
+      "For column $j$: zero masked weights and update weights to its right by $\\delta = -\\frac{w_m}{[H^{-1}]_{mm}} H^{-1}_{:,m}$ restricted to $U_j$.",
+      "Apply the updates lazily in column blocks (GPTQ-style) and move to the next layer with pruned-model inputs."
+    ],
+    "exactness": "approximate",
+    "gap": "The NP-hard joint mask/weight problem is replaced by blockwise greedy OBS mask choice and partial left-to-right updates, not the exact sparse regression for that mask."
+  },
+  "note": null,
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": []
+  }
+}

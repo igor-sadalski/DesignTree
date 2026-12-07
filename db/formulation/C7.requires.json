@@ -1,0 +1,74 @@
+{
+ "id": "C7",
+ "short": "DSnoT",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: DSnoT only swaps entries of an existing (Wanda) mask, reviving one pruned weight and removing one kept weight per row and cycle, and never changes a weight value.",
+  "evidence": "fine-tuning approach that slightly updates sparse LLMs without the expensive backpropagation and any weight updates"
+ },
+ "quantities": [
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Decoder blocks are pruned in forward order and each block is fed the already pruned model's activations: two passes over the 128 calibration windows per block, first a hooked pass through the still dense block that collects the three channel statistics below, then (after $W[M]=0$ on every linear) a re-run of the pruned block whose outputs become the next block's inputs, as in Wanda's official loop. The paper only says it fine-tunes 'each layer in a progressive manner'; the pruned-stream propagation is in the code.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: prune_core.prune_calibrated (hooked run_layer, then a second run_layer after W[mask] = 0, then inps, outs = outs, inps); official lib/prune.py prune_DSnoT lines 855-867 (weight.data[weight_mask] = 0, then outs[j] = layer(inps[j]) and inps, outs = outs, inps)"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "The first (hooked) of the two passes per block captures every linear layer's input $X \\in \\mathbb{R}^{C_{in}\\times NL}$ (the paper's $A$) window by window through harness hooks; $X$ is consumed on the fly by the per-channel accumulators and never stored (128 windows x 2048 tokens).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Supposing we have $N$ calibration samples, the input activation can be represented as $\\mathbf{A} \\in \\mathbb{R}^{C_{\\text{in}}, N\\times L}$ with $L$ be the sequence length."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Three per-input-channel statistics per linear layer, accumulated in fp32 over the 128 windows: squared norms $\\|X_{j,:}\\|_2^2$ (Wanda score $|w_{ij}|\\,\\|X_{j,:}\\|_2$ for the initial mask and the pruning order), channel means $\\mu_j$ as the mean over windows of the per-window token sums (signed contribution $d_{ij}=w_{ij}\\mu_j$, row error $e_i=\\sum_{j\\in P_i} d_{ij}$) and channel variances $\\sigma_j^2$ as the token-weighted mean of the per-window population variances (growing score $d_{ij}/\\sigma_j^2$); code: EXTRA dsnot_sum / dsnot_var, score().",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "where $\\mathbb{E}(\\cdot)$ and $\\textrm{Var}(\\cdot)$ stand for the expectation and variance of given inputs across $N \\times L$ different tokens."
+  },
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "Per-row prune-and-grow mask loop on the attention projections (q/k/v/o; MLP layers keep the Wanda mask, skip_layer = mlp): two stable sorts per row (grow order of all $C_{in}$ columns by $g_{ij}=d_{ij}/\\sigma_j^2$ on the pruned set, prune order of the kept weights by Wanda score split by the sign of $d_{ij}$), then at most $T=50$ vectorised two-pointer swap cycles in which every active row pops one weight to grow and one to prune and updates $e_i \\leftarrow e_i + d_{ip} - d_{ig}$, stopping when $|e_i| \\le \\epsilon = 0.1$; no further pass over $X$ and no Gram matrix (paper: 4.3 s for LLaMA-7B). The paper text applies the same loop to every linear layer; code: dsnot_refine, reorder_index.",
+   "cost": "cheap",
+   "scope": "per row",
+   "chain_uses": true,
+   "evidence": "we set the maximum cycle $T = 50$ and the update threshold $\\epsilon = 0.1$ in all experiments"
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "Paper's Eq. (1) and Algorithm 1 only: the reconstruction error is the full dense-minus-sparse output matrix $\\Delta = WA - (M\\odot W)A \\in \\mathbb{R}^{C_{out}\\times NL}$ on all calibration tokens, i.e. the dense layer output (on the same pruned-stream input) as target. $WA$ is the hook's out.data during the statistics pass, while the layer is still dense (passed to WrappedGPT.add_batch and our Stats.add but unused by both), so the compute is one extra matmul per window; the memory is $C_{out}\\times NL$ fp32 values, about 4.3 GB per 4096-row layer (q/k/v/o, down_proj) and about 11.5 GB for gate/up_proj (11008 rows) on LLaMA-7B. Only $\\mathbb{E}[\\Delta_r]=\\sum_{j\\in P_r} w_{rj}\\mu_j$ is ever used (Eq. 2/3 and the add/subtract update), so the released code and our port never materialise $\\Delta$ and compute it from the channel means above.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "Initialize reconstruction error $\\Delta$ via Eq.\\,(\\ref{eq:target})"
+  }
+ ],
+ "data": {
+  "calibration": "128 segments of 2048 tokens randomly selected from the first shard of C4 (paper); our chain: the same, N = 128 random 2048-token C4 train windows, seed 0",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A sequential calibration loop over 128 x 2048 C4 tokens with two passes over the windows per block (a hooked statistics pass on the dense block, then a re-run of the pruned block to feed the next one) that accumulates three per-input-channel statistics per linear layer (squared norms, means and within-window variances of X), plus a vectorised per-row prune-and-grow mask loop (two stable row sorts, at most T = 50 two-pointer swap cycles with a scalar row-error update) on the attention projections; no gradients, Hessians, weight updates, stored dense outputs or extra data.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "sequential-propagation — detail: two passes over the 128 windows per block (hooked statistics pass, then a re-run of the pruned block for the next block's inputs), not one; checked in official lib/prune.py prune_DSnoT (hooked loop at 471, weight.data[weight_mask] = 0 at 855, re-run at 862, swap at 867) and prune_core.prune_calibrated (run_layer twice, swap). Evidence now cites the code: the tex fragment was not verbatim (the tex writes \\texttt{DS{\\footnotesize \\faBan}T}, not 'DSnoT'), and 'fine-tune each layer in a progressive manner' (line 269) does not say that the pruned stream feeds the next block. Tag, cost, scope and chain_uses unchanged.",
+   "dense-targets — where: formulation -> both, because the paper's solution also forms Δ: Algorithm 1 (line 170) 'Initialize reconstruction error $\\Delta$ via Eq.\\,(\\ref{eq:target})', and the Remark (line 250) says it 'relies solely on several matrix multiplications to calculate the reconstruction error'. Evidence moved from line 137 to the Alg. 1 line. Detail: WA is the dense layer's hook output in the statistics pass (WrappedGPT.add_batch and Stats.add receive it but never use it), so the compute is one extra matmul per window; only E[Δ_r] is used; memory corrected from '4 GB per layer' to about 4.3 GB per 4096-row layer and about 11.5 GB for gate/up_proj (11008 x 262144 fp32). Cost cheap, scope per layer and chain_uses false unchanged; gram-hessian rejected, because nothing forms AA^T and the paper rules out Hessian matrices.",
+   "training.evidence — trimmed to the byte-verbatim fragment on line 10 ('fine-tuning approach that slightly updates sparse LLMs without the expensive backpropagation and any weight updates'), because the tex wraps 'training-free' in \\textbf; level none unchanged (dsnot_refine only swaps mask entries).",
+   "forward-activations — detail wording only: X is captured in the first (hooked) of the two passes per block, to match the sequential-propagation fix; tag, where, cost, scope and evidence (line 122, verbatim) unchanged.",
+   "harness_summary — 'one sequential calibration forward pass' -> 'two passes over the windows per block' (statistics pass, then re-run of the pruned block)."
+  ]
+ }
+}

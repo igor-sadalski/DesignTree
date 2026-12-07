@@ -1,0 +1,48 @@
+{
+  "id": "C2",
+  "short": "Wanda",
+  "author": "claude-harness",
+  "source": "papers/Wanda/arxiv_text.tex, Sec. 3 (motivating example, Eq. 1-2, Remark Eq. 3-4)",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: the paper motivates its score by the change of each output neuron's value on calibration data, an OBD-like local output reconstruction, but never writes an optimisation problem; it removes a fixed fraction of weights per output row.",
+    "quote": "Now suppose the goal is to select one weight for removal while incurring less change on the output.",
+    "problem": "$\\min_{M}\\ \\|W X^\\top-(M\\odot W)X^\\top\\|_F^2 \\;\\text{s.t.}\\; \\|M_{i,:}\\|_0=(1-s)\\,C_{in}\\ \\forall i$",
+    "variables": "binary mask $M$ only (no weight update)",
+    "objective": "change of the layer outputs on calibration inputs, which the paper approximates with the diagonal of $X^\\top X$ (OBD-style)",
+    "constraints": "the same sparsity $s$ in every output row (comparison group = row); unstructured or N:M within a row",
+    "scope": "per row (inside each linear layer; layers pruned sequentially on the pruned stream)",
+    "problem_class": "importance score (no explicit problem)",
+    "symbols": "$W\\in\\mathbb R^{C_{out}\\times C_{in}}$: layer weight; $X\\in\\mathbb R^{NL\\times C_{in}}$: calibration inputs ($N$ sequences of length $L$); $X_j$: column $j$ of $X$; $s$: sparsity",
+    "problem_source": {
+      "status": "ours",
+      "equation": null,
+      "paper_latex": null,
+      "renamed": null,
+      "differences": "The paper writes no optimisation problem (stated: implicit); the one-liner is our reading. Objective (Frobenius change of the layer output on calibration inputs, mask only, no weight update) encodes the prose: 'select one weight for removal while incurring less change on the output' (Sec. 3, motivating example), 'local output reconstruction as the objective function' (Sec. 3, Remark), 'a layer-wise reconstruction problem ... is solved to minimize the change of output evaluated on the calibration data' (Sec. 6) and 'Wanda does not induce any additional weight update' (Sec. 3, Procedure). Row constraint ||M_{i,:}||_0 = (1-s) C_in encodes the comparison group G_ij = {W_uv | u = i} (Eq. 2) plus 'we eliminate s% of the weights connected to each output'. The paper's displayed equations are Eq. 1 (score S_ij = |W_ij| ||X_j||_2), Eq. 2 (comparison group), Eq. 3 (SparseGPT metric) and Eq. 4 (its lambda=0 / diagonal reduction to the square of Eq. 1); none is a min/argmin with objective and constraint.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Scores each weight by $|W_{ij}|\\,\\|X_j\\|_2$, the square root of the diagonal-Hessian (OBD) reduction of SparseGPT's saliency, and zeroes the lowest-scoring fraction in each output row without updating the remaining weights.",
+    "quote": "For each individual weight, we propose to evaluate its importance by the product of its magnitude and the corresponding input feature norm.",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Run calibration data through the already pruned layers to get each layer's input $X$ (code: inputs refreshed once per decoder block, after all its linears are pruned).",
+      "Score $S_{ij}=|W_{ij}|\\,\\|X_j\\|_2$ (squared, it equals OBS saliency with $\\lambda=0$ and diagonal $X^\\top X$).",
+      "In every output row zero the $\\lfloor s\\,C_{in}\\rfloor$ weights with the lowest $S_{ij}$; keep the others unchanged."
+    ],
+    "exactness": "approximate",
+    "gap": "Exact only for the diagonal surrogate (uncorrelated input features); off-diagonal $X^\\top X$ terms are ignored and no compensating weight update is made."
+  },
+  "note": "The paper refreshes input activations after each pruned layer; our code refreshes them once per decoder block (all linears of a block are scored on inputs from the dense block), see chain paper_vs_code.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "step 1: paper refreshes inputs after each pruned layer, code once per decoder block; marked (code)",
+      "note: added the per-block activation refresh of the code (was null)"
+    ]
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "id": "C40",
+  "short": "AST",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "global",
+    "what": "Every parameter of the model (the 224 decoder linears as fp32 latent weights behind a dynamic 2:4 magnitude mask with a straight-through estimator; embeddings, norms and LM head unconstrained) is trained end to end with AdamW on $(1-\\alpha)$ cross-entropy + $\\alpha$ KL from the dense teacher: paper, LLaMA2-7B, 15k steps and 7.5B RedPajama tokens (Table hyper, lr 2e-5), under 0.4 % of the pretraining tokens; released script (single_node_slurm.sh, 7b.yaml): 128 x 4,096-token sequences per batch, cosine schedule with warm-up, bf16, FSDP on 8 GPUs; our port, 1,000 steps of 8 x 2048-token C4 windows cycled over 120 fixed windows (about 67 epochs, 0.25M distinct and 16.4M processed tokens), roughly 4-5 H100-hours.",
+    "evidence": "Compute gradient $g(W^{(t)})$ by back-propagation on distillation loss $\\mathcal{L}$ from Equation \\ref{eq4}; [...] Update weight $W^{(t)}$ by Equation \\ref{eq3}; [...] we utilized only 7B tokens, which is less than 0.4\\% of those used in pretraining, making AST applicable to open-source models."
+  },
+  "quantities": [
+    {
+      "tag": "global-training",
+      "where": "both",
+      "detail": "End-to-end sparse retraining of the whole model with AdamW (lr $2\\cdot10^{-5}$, betas 0.9 / 0.95, 1/30 of the run linear warm-up then cosine to 0.1 x lr): the decoder linears are latent fp32 weights $\\tilde W_k$ multiplied by the 2:4 mask only in the forward, embeddings, norms and LM head train unconstrained, and the loss is CE + $\\alpha\\tau^2$ KL($p_{\\text{dense}}\\|p_{\\text{sparse}}$). Paper (LLaMA2-7B): 15k steps and 7.5B RedPajama tokens; the released single_node_slurm.sh runs 128 x 4,096-token sequences per batch (15,000 such batches would be 7.9B tokens) under bf16 with FSDP on 8 GPUs; its constants come from a grid search, which is tuning, not part of the design. Our port: 1,000 steps x 8 windows x 2048 tokens over 120 fixed C4 windows (67 epochs; about 30,000 x fewer distinct tokens, 0.25M, and about 460 x fewer processed tokens, 16.4M; explicitly not a reproduction), micro-batch 1 with gradient checkpointing, bf16 autocast over fp32 master weights, the two Adam moments (2 x 27 GB) pinned in host memory and streamed per parameter, VRAM 66G, TIMEOUT 10h (code: prune_model, step, _lr). Formulation side: the objective is the whole-model KL + CE loss over all weights, so scoring one candidate already costs a full forward over the training windows.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "AST enables models to learn optimal masks during the weight update process without incurring additional computational overhead. [...] we utilized only 7B tokens, which is less than 0.4\\% of those used in pretraining [...] Training Steps [...] 15k"
+    },
+    {
+      "tag": "gradients",
+      "where": "solution",
+      "detail": "One backward pass through the whole model per step: the gradient of the mini-batch KD + CE loss w.r.t. every parameter, with the straight-through estimator handing $\\nabla_{\\hat W_k}$ unchanged to all entries of the latent $\\tilde W_k$ (masked ones included, so they can revive), accumulated over 8 micro-batches of one 2048-token window under gradient checkpointing (about two forwards plus one backward per window), then global $\\ell_2$-norm clipping to $c_{\\max}=1$ and the unclipped annealed SR-STE decay $\\lambda_t\\,\\tilde W_k\\odot(1-M_k)$ with $\\lambda_t=6\\cdot10^{-5}\\min(1,(t-1)/T_0)$ ($T_0$ = 1/5 of the run in the released code, $T_1/4$ in the paper) added before both Adam moments (code: _STE.backward, step). 1,000 such passes in our port, 15,000 x 128 sequences in the paper; the fp32 gradient buffer is a second model-sized tensor (27 GB) on the GPU. No gradients w.r.t. masks or inputs: the mask is a magnitude rule. The paper's appendix variant decouples the decay from Adam's first moment; our port follows the released LLaMA code and adds it to the gradient.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "the straight-through estimator (STE) \\cite{bengio2013estimating} which updates the parameters using the gradient with respect to the masked weight $\\tilde{W_t}$ [...] $W_{t+1} \\leftarrow W_{t} - \\gamma_t \\left( g(\\tilde{W_t}) + \\lambda_W(t) \\left( \\overline{m(W_t)} \\odot W_t \\right) \\right)$"
+    },
+    {
+      "tag": "extra-data",
+      "where": "solution",
+      "detail": "Paper only: a pretraining-style corpus instead of calibration windows. LLaMA2-7B: 15k steps and 7.5B tokens of RedPajama-v1 (CommonCrawl, C4, GitHub, Wikipedia, Books, ArXiv, StackExchange; the released script's 128 x 4,096-token batches would give 7.9B) drawn with Sheared-LLaMA's dynamic batching, which re-weights the seven domain proportions during training from per-domain evaluation losses (DoReMi-style, every 100 batches in the released script; see model-evaluation-loop); OPT / GPT-2: 2.5-10B C4 tokens. Our port has only the harness's 128 C4 windows (120 for training: 0.25M distinct tokens, about 30,000 x fewer; 16.4M processed tokens, about 460 x fewer), cycled for 67 epochs with uniform shuffling and no domain mix (code: DEVIATIONS 1 and 8). The dense-teacher forward over all of this text is part of the paper's cost (see teacher-outputs).",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "For the LLaMA2-7B model, we employed a more comprehensive dataset, RedPajama-v1 [...] which encompasses data from seven domains: CommonCrawl, C4, GitHub, Wikipedia, Books, ArXiv, and StackExchange. Additionally, we leveraged the dynamic batching feature provided in the ShearedLLaMA \\cite{xia2023sheared} codebase. [...] Tokens Trained [...] 7.5B"
+    },
+    {
+      "tag": "teacher-outputs",
+      "where": "both",
+      "detail": "Dense-model token distributions as the distillation teacher: the formulation's $p_{\\theta_t}$ in $D_{KL}(p_{\\theta_t}\\|p_{\\theta_s})$ and the solution's $\\tau^2$-scaled KL term ($\\tau=2$, weight 0.5 in the released config = the paper's $\\alpha=1/3$ after rescaling) over all 2048 positions of every window. Paper: one dense-teacher forward per training token over all 7.5B tokens, with a second 13.5 GB model resident; a teacher forward costs about one student forward (same dense matmul shapes), and the paper's Table KD prices distillation at the same 3e8 TFLOPs for 5B distilled versus 7.5B undistilled tokens, i.e. about +50 % compute per training token. Our port: one fp16 dense pass over the 120 training windows before any pruning (about one Wanda-sized forward), with the full-vocabulary logits (120 x 2048 x 32,000 fp16 = 15.7 GB) cached in host memory and moved to the GPU one window at a time (code: teacher list in prune_model; DEVIATIONS 4). Logits only: no intermediate hidden states or attention maps (the paper tested TinyBERT / MobileBERT / Sparse-Finetuning intermediate losses and found them harmful), so dense-targets is not needed.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "AST applies knowledge distillation using dense model as the teacher, which can significantly speed up model convergence and prevent sparse models from settling into local optima. [...] $p_{\\theta_t}$ and $p_{\\theta_s}$ are the probability distributions of the teacher and student models, respectively [...] One concern is that the use of distillation may introduce additional computational costs. [...] LLaMA2 w/ Distil &  5B &  3e8 & 5.97 [...] LLaMA2 w/o Distil &  7.5B &  3e8 & 6.12"
+    },
+    {
+      "tag": "model-evaluation-loop",
+      "where": "solution",
+      "detail": "Repeated whole-model held-out loss evaluations during training. Paper recipe (chain_uses false for this part): Sheared-LLaMA dynamic batching, which in the released single_node_slurm.sh evaluates the all-domain eval_merge split first (eval_first=true) and then every 100 of the 15,000 batches (about 151 evaluations) and re-weights the seven RedPajama domain proportions from the per-domain losses by a DoReMi exponential update (update_type=doremi, dynamic_loading_callback.py eval_end). The released sampler (sample.py, eval_seq default 2; sample_all_domains.sh passes no override) puts 2 sequences of 4,096 tokens per domain in that split, about 57K tokens per evaluation and 8.7M forward tokens over the run (about 33 Wanda-sized passes, about 0.1 % of the training tokens); the run's own eval data are not released. Our port: the sparse model's mean cross-entropy on 8 held-out C4 windows every 50 steps (20 evaluations x 8 single-window forwards = 160 window forwards, about 1.25 Wanda calibration passes and under 1 % of the run), returning the lowest-loss fp16 snapshot (code: evaluate, snapshot; DEVIATIONS 2). Not part of the design: the grid search that set the constants (hyperparameter tuning outside Algorithm 1), the GPT-2 / OPT main.py's best-WikiText checkpoint choice (absent from the LLaMA script) and the 'Effects of $\\alpha$' runs (an ablation).",
+      "cost": "moderate",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "Additionally, we leveraged the dynamic batching feature provided in the ShearedLLaMA \\cite{xia2023sheared} codebase. [...] code: evaluate, snapshot"
+    },
+    {
+      "tag": "other",
+      "where": "both",
+      "detail": "Weight-only 2:4 magnitude masks plus the STE / decay bookkeeping: for each of the 224 decoder linears, $M_k$ keeps the 2 largest $|\\tilde w_{ij}|$ in every group of 4 consecutive inputs of a row (torch.topk over a $d_{\\text{out}}\\times d_{\\text{in}}/4\\times4$ view), computed at the start and refreshed every $\\Delta t=10$ steps (101 masks in our port: the initial one plus t % 10 == 0; about 1,500 refreshes in the paper), stored bit-packed (1 bit per weight, about 0.81 GB for 6.48B linear weights); a custom autograd function that masks in the forward and passes the gradient straight through; and the element-wise decay $\\lambda_t\\tilde W_k\\odot(1-M_k)$ on masked weights each step (code: _mask, _pack, _unpack, _STE, step). In the released LLaMA code the refresh counter sits in forward() and activation checkpointing re-runs it, so the effective period may be 5 batches (code: DEVIATIONS 3, inferred from the code, not run); the port uses 10. The formulation uses the same $m(W)$ as its constraint. Not needed: calibration activations $X$, Wanda norms or Gram Hessians (the paper tried Wanda and SparseGPT criteria for the mask and kept magnitude because activation statistics drift under weight updates). Not ported: the optional AST-Boosted SLoRB adapter, per layer a $d_{\\text{out}}\\times d_{\\text{in}}/16$ matrix initialised with the group means of the pruned weights and trained alongside (+12.5 % parameters; a weight-only initialisation, no SVD).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Initialize the mask {$m(W^{(0)})$} based on magnitude; [...] the mask is updated, and the flip rate and initial flip rate are calculated every 10 batches during training, as more frequent recalculations do not improve accuracy and only increase computational overhead [...] As activation-based approaches incur higher computational costs and are less reliable due to activation fluctuations caused by weight updates"
+    }
+  ],
+  "data": {
+    "calibration": "paper: no calibration set in the Wanda sense, the method trains on a corpus (see extra-data); our chain: the harness's 128 random 2048-token C4 train windows (seed 0), split into 120 training windows (shuffled batches of 8 for 1,000 steps, about 67 epochs; dense teacher logits cached on them) and 8 held-out windows (HOLDOUT_FRAC = 1/16) for checkpoint selection every 50 steps",
+    "beyond_calibration": "paper: 7.5B tokens of RedPajama-v1 (seven domains, dynamic batching) for LLaMA2-7B and 2.5-10B C4 tokens for GPT-2 / OPT, plus the all-domain RedPajama eval split that dynamic batching scores every 100 batches; WikiText-2 perplexity and zero-shot tasks are evaluation only (the grid search over constants is tuning); null for our port (the only held-out data are 8 of the 128 windows)"
+  },
+  "harness_summary": "A harness must run full-model AdamW retraining behind a straight-through 2:4 mask: per step a whole-model forward and backward with gradient checkpointing (fp32 master weights, gradient and two Adam moments, about 4 x 27 GB of state on LLaMA-7B, 66 GB VRAM with the moments pinned on the host, 1,000 steps in roughly 4-5 H100-hours), global gradient clipping, an annealed L2 decay on the masked weights, a magnitude top-2-of-4 mask refresh every 10 steps, dense-teacher logits for every training token (one dense pass over 120 windows cached as 15.7 GB in our port; a second model run on every batch over 7.5B RedPajama tokens in the paper) and periodic held-out loss evaluations (snapshot selection in our port; DoReMi data re-weighting in the paper); no calibration activations, activation norms, Hessians, SVDs or sequential block processing.",
+  "note": "Tag choices: the whole-model forward passes of training are part of global-training, not forward-activations, since no layer input $X$ or statistic of it is ever captured; the Adam second moment exists but is not used as a Fisher metric (unlike the parent C25), so fisher-kfac is not tagged; the hyperparameter grid search is tuning outside Algorithm 1 and is not tagged (as in the final C25), so model-evaluation-loop rests only on the paper recipe's dynamic-batching evaluations and our held-out snapshot selection; SLoRB (AST-Boosted) is noted under other with no extra tag because the chain is the strict 2:4 AST-Naive variant and SLoRB is a block-mean initialisation, not an SVD; the ablation baselines (iterative / gradual magnitude pruning, alternative distillation losses, the alpha sweep) and AWQ quantisation of the result are evaluation-only and not tagged.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "training — what: the paper gives 15k steps and 7.5B tokens (Table hyper); the 128 x 4,096 batch, cosine schedule, bf16 and FSDP on 8 GPUs come from the released single_node_slurm.sh / 7b.yaml (15,000 x 128 x 4,096 = 7.9B, not 7.5B); the port's 16.4M processed tokens added (skeptic right)",
+      "global-training — detail: '30,000 x fewer' now said of distinct tokens (0.25M) and the processed-token ratio added (16.4M, about 460 x fewer); batch shape attributed to the released script; grid search marked as tuning, not part of the design (skeptic right)",
+      "extra-data — detail: same token arithmetic fix (paper 7.5B; script batches would give 7.9B; 30,000 x distinct, 460 x processed) (follows from the skeptic's training fix)",
+      "teacher-outputs — cost moderate -> expensive: the paper runs a dense-teacher forward on every one of its 7.5B training tokens, and its Table KD prices distillation at 5B vs 7.5B tokens for the same 3e8 TFLOPs, about +50 % compute per token; detail: a teacher forward is about one student forward, not 'half again the student's forward FLOPs'; port cache 15.7 GB (120 x 2048 x 32,000 x 2 B); Table KD fragments added to evidence, verbatim (skeptic right)",
+      "model-evaluation-loop — evidence and detail re-grounded on the dynamic batching sentence (released script: eval_first + every 100 of 15,000 batches = about 151 all-domain evaluations driving the DoReMi re-weighting in dynamic_loading_callback.py eval_end) and code evaluate/snapshot; the grid search, the GPT-2/OPT best-WikiText checkpoint and the alpha ablation removed as tuning or ablation (skeptic right). Cost expensive -> moderate, against the skeptic's 'keep expensive': the released sampler (sample.py eval_seq default 2, no override in sample_all_domains.sh) puts 2 x 4,096-token sequences per domain in eval_merge, about 57K tokens per evaluation and 8.7M over 151 evaluations (about 33 Wanda passes, about 0.1 % of the training tokens), and the port's part is 160 window forwards; once the grid search is gone no repeated-evaluation search loop remains, so the expensive band does not apply. Moved below teacher-outputs to keep most-expensive-first order",
+      "other — evidence: 'Initialize the mask {$m(W^{(0)})$} based on magnitude;' now verbatim with the paper's braces (Algorithm 1); detail: 101 masks in the port (initial + t % 10 == 0), 0.81 GB for 6.48B linear weights, and DEVIATIONS 3 (released code may refresh every 5 batches, inferred from the code, not run) (skeptic right)",
+      "data.beyond_calibration, harness_summary, note — updated to match: no grid-search evaluations, the 15.7 GB teacher cache, the dynamic-batching evaluations"
+    ]
+  }
+}

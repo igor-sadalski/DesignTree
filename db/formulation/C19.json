@@ -1,0 +1,49 @@
+{
+  "id": "C19",
+  "short": "AutoPrune",
+  "author": "claude-harness",
+  "source": "papers/AutoPrune/arxiv_text.tex, Sec. 3.1 GCoT Driven Self-Pruning (Eq. 1-3), Table 2 (discovered metric), App. B Search Protocol",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper poses pruning-metric design as a search problem: among LLM-generated importance functions, find the one whose pruning of the model at sparsity alpha gives the lowest WikiText-2 perplexity.",
+    "quote": "Each candidate algorithm induces an importance score function $I^{(p)}(W)$, which we evaluate by pruning the target model to sparsity $\\alpha$ and computing perplexity on wikitext-2:",
+    "problem": "$p^* = \\arg\\min_{p \\in \\mathcal G} \\mathrm{PPL}(\\mathrm{Prune}(W, I^{(p)}, \\alpha))$",
+    "variables": "the importance-score formula (over weights and activation statistics), one per root-to-leaf path of the GCoT graph; the mask then follows by thresholding",
+    "objective": "WikiText-2 (training split) perplexity of LLaMA-2-7B pruned to 50 % with the candidate metric",
+    "constraints": "sparsity $\\alpha$ (50 % unstructured during search); candidates must be executable with compatible tensor shapes; about 625 candidates",
+    "scope": "whole model (metric search); per row (mask)",
+    "problem_class": "pruning-metric search (algorithm discovery)",
+    "symbols": "$\\mathcal G$: GCoT reasoning graph, path $p$ = candidate algorithm; $I^{(p)}$: its importance score; $\\alpha$: sparsity; PPL: WikiText-2 perplexity",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 3 with Eq. 2 substituted in (both unlabelled \\begin{equation} displays in Sec. 3.1 GCoT Driven Self-Pruning, arxiv_text.tex lines 225 and 229; Eq. 1 there is the Expand step)",
+      "paper_latex": "    \\mathcal{E}=\\text{PPL}(\\text{Prune}(W, I^{(p)}, \\alpha)).\n    p^*=\\arg \\min_p \\mathcal{E}(p).",
+      "renamed": "\\text{PPL} -> \\mathrm{PPL}, \\text{Prune} -> \\mathrm{Prune}, \\arg \\min -> \\arg\\min (spacing only)",
+      "differences": "Our one-liner combines two paper equations: the selection rule p^* = argmin_p E(p) (Eq. 3) with the evaluation E = PPL(Prune(W, I^{(p)}, alpha)) (Eq. 2) substituted for E(p). The search domain p \\in \\mathcal G is ADDED: it is written in neither equation (Eq. 3 has a bare \\min_p) and comes from the text just before Eq. 2 ('a graph \\mathcal{G} containing multiple distinct reasoning paths, and each root-to-leaf path p corresponds to a complete pruning algorithm'). Objective terms, the Prune arguments (W, I^{(p)}, alpha) and the argmin are otherwise unchanged; nothing dropped.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "GPT-4o expands a four-stage chain of thought (analysis, hypothesis, formula, code) with temperature branching; every leaf metric prunes the model, and the lowest-perplexity metric is frozen and reused as a closed-form score with top-k.",
+    "quote": "We rank all valid candidates by perplexity and select the candidate with the lowest perplexity as the final pruning metric.",
+    "solver_class": "LLM-guided search + closed-form score + top-k",
+    "steps": [
+      "GCoT: at each of four reasoning stages expand $k = 5$ LLM branches at temperatures 0.0-1.0",
+      "Turn each leaf into an executable score $I^{(p)}(W)$, prune LLaMA-2-7B to 50 %, measure perplexity",
+      "Keep $p^*$: $S_{ij} = \\frac{|W_{ij}|}{\\|W_{i:}\\|_1}\\sqrt{\\|X_{:j}\\|_1 + \\|X_{:j}\\|_2^2}$",
+      "Apply the frozen score to all models; zero the lowest $s$ fraction of each row (Wanda's setting; code)"
+    ],
+    "exactness": "heuristic",
+    "gap": "The search covers only about 625 sampled formulas ranked by perplexity; the chosen score has no stated optimality for any layer-wise objective."
+  },
+  "note": "Chain C19 is only the discovered score with row-wise top-k; SDSA (skew-aware layer sparsity allocation) is not ported, and the code uses token-averaged mean |x| and RMS activations instead of the paper's unnormalised L1 and squared L2 norms.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: the discovered formula is in Table 2 ('AutoPrune vs. previous methods'), not Table 1 (reasoning-strategy comparison); added Eq. 1-3 and App. B",
+      "steps[3]: the paper only says settings 'essentially identical to Wanda's'; per-row top-k is from the code, marked (code)"
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+ "id": "C9",
+ "short": "RIA",
+ "competes": [
+  "per matrix"
+ ],
+ "optimiser": [
+  "score + top-k"
+ ],
+ "output": "mask only",
+ "how": "One threshold over the whole weight matrix, so rows can end up with different sparsity (RIA's official default (--per_outneuron off); its score already divides by row and column sums). The kept weights keep their dense values.",
+ "notes": {
+  "competes": "RIA's official default (--per_outneuron off); its score already divides by row and column sums",
+  "solver_class": "closed-form score + top-k"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

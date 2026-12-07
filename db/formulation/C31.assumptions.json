@@ -1,0 +1,122 @@
+{
+ "id": "C31",
+ "short": "OATS",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Sparse plus low-rank fits each weight",
+   "text": "Every weight matrix of the transformer is taken to be well approximated by a sparse matrix $S$ plus a rank-$r$ matrix $L$ (the Robust PCA model of Eq. rpca): once the largest entries go into $S$, the residual is assumed to have a useful low-rank part.",
+   "kind": "explicit",
+   "evidence": "can be faithfully approximated as a summation of a sparse and low-rank matrix",
+   "consequence": "If a layer's residual after hard-thresholding has a flat spectrum, the $r(d_{out}+d_{in})$ parameters spent on $L$ reduce the error less than the same budget spent on extra nonzeros of $S$, and the layer ends up worse than plain pruning at the same stored size.",
+   "tree_id": "Q125"
+  },
+  {
+   "label": "Input channels uncorrelated (diagonal Gram)",
+   "text": "The scaled objective $\\|WD-S-L\\|_F^2$ with $D=\\sqrt{\\mathrm{diag}(X^\\top X)}$ equals the layer output error $\\|(W-\\hat W)X^\\top\\|_F^2$ of the written-back $\\hat W=(S+L)D^{-1}$ only when the input Gram matrix $X^\\top X$ is diagonal, i.e. the input channels are uncorrelated on the calibration set. Our chain adds this at node 31.1, whereas the paper introduces $D$ only to emphasise outlier features and never writes the cross terms.",
+   "kind": "implicit",
+   "evidence": "implicit: chain node 31.1 sets $\\Sigma_k=D_k^2$ to turn the layer output error of S1 into the Sec. 2.3 objective $\\|WD-S-L\\|_F^2$; the paper motivates $D$ only as outlier emphasis (inspired by Wanda) and never writes the off-diagonal Gram terms.",
+   "consequence": "With correlated input channels, errors that would cancel in the layer output are counted as independent and errors that add up are not, so the chosen support and low-rank term protect the wrong entries and the output error exceeds what the objective reports.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Outlier channels carry the importance",
+   "text": "A weight's importance is taken to scale with the $\\ell_2$ norm (root second moment) of its input channel: a few large-magnitude activation features dominate the layer and altering the weights that read them hurts most, so the Frobenius error is weighted by $D$ to protect them. The paper's own test with a median-based robust scaling loses 4.5 MMLU points (55.54 vs 59.99, Phi-3 Mini at 50 %).",
+   "kind": "explicit",
+   "evidence": "the activations of large-scale transformers exhibit a small number of large-magnitude features and altering these (for example, through the sparse and low-rank approximation) negatively impacts model performance",
+   "consequence": "If importance does not track the channel norm, $D$ steers the sparse support and the low-rank term toward high-norm columns at the expense of entries that matter more for the loss, and the compressed layer loses accuracy on the tokens that do not activate the outlier channels."
+  },
+  {
+   "label": "Per-layer errors proxy the model loss",
+   "text": "Each linear layer's problem is solved on its own, with no coupling between layers or blocks and no term for the next-token loss, and the per-layer errors are taken to track the loss of the compressed model. In the paper's own iteration sweep, MMLU falls from 59.99 at 80 iterations to 58.97 at 160, although extra iterations cannot raise a layer's objective for fixed inputs.",
+   "kind": "implicit",
+   "evidence": "implicit: Alg. 2 solves each layer's problem from its own inputs $\\mathbf X^\\ell$ and the Sec. 2.3 objective has no term that couples layers or refers to the next-token loss; Appendix A.1 only argues for this 'simpler formulation' over output reconstruction and never states that per-layer errors add up to the model loss.",
+   "consequence": "Interactions between layers and errors that compound through the block are invisible to the objective, so perplexity rises more than the summed layer errors predict.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Stored parameters count as removed weights",
+   "text": "The compression rate $\\rho=1-\\frac{k+r(d_{out}+d_{in})}{d_{out}d_{in}}$ counts the stored entries $\\|S\\|_0+r(d_{out}+d_{in})$ of the sparse term and the two low-rank factors as the layer's kept weights and equates this with the sparsity $s$ of pruning, although the written-back $\\hat W=(S+L)D^{-1}$ is dense. The chain writes this dense sum in fp16 and reports a stored-parameter ratio of 0.5.",
+   "kind": "explicit",
+   "evidence": "The compression rate coincides with the sparsity rate required by existing pruning algorithms",
+   "consequence": "The '50 %' OATS model has no zero weights and matches a 50 %-sparse pruned model only in stored parameters, and only when $S$, $U_r$ and $\\Sigma_rV_r^\\top$ are kept as three separate matrices, so the evaluated dense fp16 sum saves no memory or time against pruned models at the same nominal sparsity."
+  },
+  {
+   "label": "Same sparsity in every output row",
+   "text": "The $k$ nonzeros of the sparse term are spread equally over the output rows, $\\lfloor k/d_{out}\\rfloor$ per row, following Wanda's finding that row-wise pruning beats layer-wise; the chain fixes the row sparsity of $S$ at $s_S=s+\\gamma(1-s)$.",
+   "kind": "explicit",
+   "evidence": "\\citet{sun2024a} have shown this leads to better performance.",
+   "consequence": "Rows whose entries are all important lose the same fraction as rows whose entries are negligible, so the sparse term's weight error sits above the layer-wise optimum at equal $k$, and the method only gains if row-balanced sparsity helps the loss more than it costs in objective.",
+   "tree_id": "Q575"
+  },
+  {
+   "label": "Same budget and rank share every layer",
+   "text": "Every linear layer of every block is compressed to the same rate $\\rho$ (uniform up to 50 %, OWL ratios only at 60 %), and a single rank ratio $\\kappa$ (25 % for Phi-3, 30 % for Llama-3) fixes the fraction of each layer's kept parameters that goes to the low-rank term, whatever that layer's residual spectrum.",
+   "kind": "explicit",
+   "evidence": "All linear layers in a transformer block are pruned uniformly to achieve the desired sparsity rate",
+   "consequence": "Sensitive layers are over-compressed and robust ones under-compressed, and layers whose residual has a steeper or flatter spectrum than the typical one receive too little or too much rank for their budget.",
+   "tree_id": "Q126"
+  },
+  {
+   "label": "Calibration text stands for test text",
+   "text": "The channel second moments $\\mathrm{diag}(X^\\top X)$ that define $D$ are computed on 128 C4 training windows and are assumed to be those of the text the compressed model is evaluated on (WikiText-2 test for this chain; MMLU and zero-shot prompts in the paper).",
+   "kind": "implicit",
+   "evidence": "implicit: $D=\\sqrt{\\mathrm{diag}(X^\\top X)}$ is the only place data enters the formulation and $X$ holds the C4 calibration activations of Sec. 3.1, chosen only to stay 'consistent with' prior work, which presumes their channel norms match those of the evaluation text.",
+   "consequence": "On text whose activation statistics differ from C4, the scaling protects channels that are outliers only on C4 and the compressed layers reconstruct the wrong columns, widening the gap to the dense model.",
+   "tree_id": "P1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Alternating projections reach a good decomposition",
+   "text": "Starting from $S=0$, so that the first truncated SVD sees all of $WD$, alternating the exact rank-$r$ truncated SVD at fixed $S$ with the exact row-wise hard-threshold at fixed $L$ for a fixed $N=80$ iterations, with no convergence test, is taken to reach a near-optimal point of the nonconvex rank/$\\ell_0$ problem. The paper presents the alternation's output as the solution, reports accuracy saturating near 80 iterations, and finds the switched order (hard-thresholding first) 0.17 to 0.33 worse on every metric (Table app:switch).",
+   "kind": "explicit",
+   "evidence": "The solution of the problem is given by:",
+   "consequence": "Each step exactly minimises its own block, so the objective never rises but can settle at a poor fixed point (for instance one where the first SVD of the full $WD$ has absorbed outlier entries that belong in $S$), and the returned $S+L$ then has a scaled weight error well above the best achievable at the same $r$ and $k$.",
+   "tree_id": "Q576"
+  },
+  {
+   "label": "Inputs from already-compressed blocks",
+   "text": "The activations that define $D$ for block $b$ are the calibration set pushed through the already compressed blocks $1,\\dots,b-1$ while block $b$ itself is still dense, so all its layers, the attention output and MLP down projections included, take $D$ from one forward pass of the uncompressed block (the paper notes the layers of a block 'can be done in parallel'); blocks are processed in forward order.",
+   "kind": "explicit",
+   "evidence": "the activations are calculated through a calibration set that is propagated through the compressed layers",
+   "consequence": "Errors compound across blocks and inside each block: later layers of a block are scaled by the channel norms of the dense block rather than of its compressed earlier layers, and once the compressed stream drifts from the dense one, later blocks protect channels that are outliers only in the drifted model.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "Hyper-parameters transfer across models and rates",
+   "text": "One iteration count $N=80$ and one rank ratio per model family ($\\kappa=25\\%$ for Phi-3, 30 % for Llama-3, 20 % for ViTs and Qwen 2.5) are used at every compression rate, although the paper's own sweeps show the best $\\kappa$ moving with rate, model and metric. The chain applies Llama-3's $\\kappa=0.3$ and $N=80$ at 50 % to LLaMA-7B, which the paper never ran.",
+   "kind": "implicit",
+   "evidence": "implicit: Table oats_hyper fixes $N$ and $\\kappa$ once per model family for all rates, while Fig. ablation and Table app:more_hyper show the best $\\kappa$ moving (Phi-3 Mini at 50 %: MMLU peaks at 0.25, zero-shot at 0.3; Llama-3 8B at 30 % and 50 %: MMLU higher at 0.1 than at 0.2), so reusing one value presumes the optimum barely moves.",
+   "consequence": "On a model or rate whose best rank share or convergence speed differs, the fixed $\\kappa$ gives the low-rank term too much or too little of the budget and the fixed $N$ may stop before the support settles, so the result falls below what a re-tuned run would give."
+  },
+  {
+   "label": "128 C4 windows pin down channel norms",
+   "text": "The per-channel second moments that form $D$ are estimated from 128 sequences of 2,048 C4 tokens and are assumed stable across calibration draws; $D$ is the only data statistic the solver uses.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3.1 fixes the calibration set to 128 sequences of length 2048 from C4 and $D=\\sqrt{\\mathrm{diag}(X^\\top X)}$ is computed from it once per layer, with no check of its variance across draws.",
+   "consequence": "If a channel's norm is set by a few massive-activation tokens in the sample, $D$ over-amplifies that column and the decomposition spends its budget on it; a different calibration draw then gives a different support and the reported numbers do not reproduce."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "SVD-first order lands in right basin \u2014 duplicates Q576, whose 'from an initially zero sparse term' already means the SVD runs first; the start condition and the 0.17 to 0.33 cost of the switched order (Table app:switch, verified) are folded into the alternating-projections item.",
+   "Every input channel has nonzero norm \u2014 not stated in the paper (the quoted sentence is about $D$ being diagonal, not $d_j>0$), and the consequence was wrong: a quiet column's scaled residual shrinks with $d_j$, so $D^{-1}$ only undoes the scaling and the column is at worst pruned, not magnified. The $d_j=0$ case is the code fallback (DEVIATIONS 3), and channels quiet on C4 but active at test time are covered by the calibration item."
+  ],
+  "added": [
+   "Stored parameters count as removed weights \u2014 the rate $\\rho$ counts $\\|S\\|_0+r(d_{out}+d_{in})$ as kept weights and the paper says it 'coincides with the sparsity rate' (verbatim, Sec. 2.4), while the chain writes the dense sum $(S+L)D^{-1}$ in fp16 (I31, code DEVIATIONS 5). Split out of the first formulation item. The skeptic's remark that the index overhead of $S$ is not counted was left out because pruned baselines carry the same overhead. No tree_id: Q125 stays on the structure item."
+  ],
+  "relabelled": [
+   "Scaled weight error, not output error -> Per-layer errors proxy the model loss \u2014 as written it contradicted Q6 (under a diagonal Gram the scaled weight error is the layer output error), so it is recast as the layer-by-layer proxy with tree_id P4 (C1/1.1, upstream of S1). Made implicit, not explicit as the skeptic allowed: neither the A.1 'simpler formulation' sentence nor the DSNoT sentence states that per-layer errors track the loss. Added the paper's iteration-sweep numbers (MMLU 59.99 at 80 vs 58.97 at 160).",
+   "Sparse plus low-rank fits each weight \u2014 reworded: the parameter-counting clause moved into the new stored-parameters item; Q125 and the evidence are kept.",
+   "Input channels uncorrelated (diagonal Gram) \u2014 reworded: the paper introduces $D$ only for outlier emphasis (Sec. 2.3) and never drops Gram cross terms; chain node 31.1 sets $\\Sigma_k=D_k^2$. The identity is corrected to $\\|(W-\\hat W)X^\\top\\|_F^2$ with $\\hat W=(S+L)D^{-1}$, because $S$ and $L$ live in scaled space.",
+   "Outlier channels carry the importance \u2014 kept; $D$ is now described as the channel $\\ell_2$ norm and the robust-scaling numbers (Table app:rob) are given.",
+   "Calibration text stands for test text \u2014 tree_id P1 added. The chain's evaluation text (WikiText-2 test) is named, and the paper's MMLU and zero-shot texts are kept, because the formulation is the paper's.",
+   "Alternating projections reach a good decomposition \u2014 evidence changed to the verbatim 'The solution of the problem is given by:'. The consequence is fixed: exact block minimisers never raise the objective, so the risk is a poor fixed point, not a flipping support. The SVD-first start is folded in.",
+   "Inputs from already-compressed blocks \u2014 the layers of block $b$ take $D$ from the still-dense block (I31 'block b dense', code docstring, paper 'can be done in parallel'), so the text no longer claims each layer sees test-time inputs, and the consequence now notes that errors compound inside a block.",
+   "Hyper-parameters transfer across models -> Hyper-parameters transfer across models and rates \u2014 facts fixed: $\\kappa$ is set per family (25 %/30 %), ViTs and Qwen 2.5 use 20 %, the best $\\kappa$ moves in Fig. ablation and Table app:more_hyper (whose Phi-3 Mini rows match the figure at 50 %, not the 40 %/20 % setting the draft named), and the chain moves Llama-3's 0.3 to LLaMA-7B.",
+   "128 C4 windows pin down channel norms \u2014 kept; the off-topic 'no damping or regularisation' clause is removed."
+  ]
+ }
+}

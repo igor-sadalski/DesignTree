@@ -1,0 +1,19 @@
+{
+ "id": "C17",
+ "short": "ARMOR",
+ "competes": [
+  "2:4 groups"
+ ],
+ "optimiser": [
+  "alternating",
+  "gradient training"
+ ],
+ "output": "extra parameters",
+ "how": "In every row, 2 of each 4 consecutive weights are zeroed. It stores the weights as a product of factors.",
+ "notes": {
+  "competes": "",
+  "solver_class": "alternating minimisation (block coordinate descent): Adam + greedy 2:4 group least squares"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

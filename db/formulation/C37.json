@@ -1,0 +1,51 @@
+{
+  "id": "C37",
+  "short": "SparseLLM",
+  "author": "claude-harness",
+  "source": "papers/SparseLLM/arxiv_text.tex, Sec. 3.1-3.2 (Eq. 1-2), Sec. 4.2 (Eq. 3), Sec. 4.3 (Eq. 4-13), App. A.1 (Alg. 1)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "SparseLLM poses global pruning as minimising the dense model's final-output loss over masks, weights and auxiliary pre-/post-activation variables tied by layer constraints, then relaxes the constraints to $\\ell_2$ penalties applied within each FFN module.",
+    "quote": "Based on this formulation, we reformulate the global pruning goal into an equivalent form with auxiliary variables that facilitate its decomposition and coordination of the subproblems.",
+    "problem": "$\\min_{\\{\\hat W_\\ell, M_\\ell, a_\\ell, z_\\ell\\}} \\mathcal L(z_L, y) \\;\\text{s.t.}\\; z_\\ell = (M_\\ell \\odot \\hat W_\\ell) a_{\\ell-1}\\ (\\ell\\in[L]),\\ a_\\ell = \\phi_\\ell(z_\\ell)\\ (\\ell \\in \\Omega)$",
+    "variables": "masks $M_\\ell$, weights $\\hat W_\\ell$, auxiliary activations $a_\\ell$ and linear outputs $z_\\ell$ (plus gate outputs $s_\\ell$ on LLaMA)",
+    "objective": "loss between the pruned model's final output and the dense model's output; in practice $\\alpha$-weighted linear-layer and $\\beta$-weighted activation penalties per FFN",
+    "constraints": "per-layer sparsity of $M_\\ell$ (unstructured or n:m; implied by the masks, not written in Eq. 3); layers outside $\\Omega$ fixed to the dense values $a^{pre}, z^{pre}$; $\\Omega$ = FFN layers of one decoder block (Eq. 4)",
+    "scope": "per decoder block",
+    "problem_class": "global loss with L0 constraint",
+    "symbols": "$a_\\ell$: layer input activations; $z_\\ell$: linear-layer outputs; $\\phi_\\ell$: non-parametric part (ReLU, SiLU gate); $\\Omega$: layers pruned jointly; $y$: dense model output; $\\alpha, \\beta$: penalty weights",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 3 (label eq: prune general formulation, Sec. 4.2 'A unified formulation of pruning')",
+      "paper_latex": "\\begin{split}\n&\\min_{\\{\\widehat{\\mathbf{{W}}}_\\ell\\},\\{\\mathbf{M}_\\ell\\},\\{\\boldsymbol{a}_\\ell\\},\\{\\mathbf{z}_\\ell\\}}  \\mathcal{L}(\\mathbf{z}_L, \\mathbf{y}), \\\\\n  &  \\text{s.t. \\;\\;}   \\mathbf{z}_\\ell = (\\mathbf{M}_\\ell \\odot \\widehat{\\mathbf{W}}_\\ell) \\boldsymbol{a}_{\\ell-1}, \\;\\forall\\; \\ell \\in [L],   \\\\\n    & \\quad\\quad \\boldsymbol{a}_\\ell = \\phi_\\ell(\\mathbf{z}_\\ell), \\;\\forall\\; \\ell \\in \\Omega,   \\\\\n    & \\quad\\quad \\boldsymbol{a}_\\ell, \\mathbf{z}_\\ell = \\boldsymbol{a}_{\\ell}^{pre}, \\mathbf{z}_{\\ell}^{pre}, \\;\\forall\\; \\ell \\in [L-1] \\backslash \\Omega,   \n    \n\\end{split}\n\\label{eq: prune general formulation}",
+      "renamed": "\\widehat{\\mathbf{W}}_\\ell -> \\hat W_\\ell, \\mathbf{M}_\\ell -> M_\\ell, \\boldsymbol{a}_\\ell -> a_\\ell, \\mathbf{z}_\\ell -> z_\\ell, \\mathbf{y} -> y; the four variable sets under \\min written as one set \\{\\hat W_\\ell, M_\\ell, a_\\ell, z_\\ell\\}; '\\forall \\ell \\in [L]' written '(\\ell \\in [L])', same for \\Omega",
+      "differences": "Objective and the first two constraints are Eq. 3 verbatim up to renaming; our one-liner drops Eq. 3's third constraint a_\\ell, z_\\ell = a_\\ell^{pre}, z_\\ell^{pre} for all \\ell in [L-1] \\ \\Omega (the layers outside the pruning set \\Omega keep the dense pre-trained model's intermediate values), so the general \\Omega-indexed problem is written without the clause that pins the non-pruned layers",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Alternating minimisation over the penalised FFN objective: each weight subproblem becomes layer-wise pruning solved by SparseGPT after re-fitting dense weights to the auxiliary targets, and activations and outputs get ridge or elementwise closed-form updates.",
+    "quote": "Then we propose an alternating optimization algorithm to efficiently solve the subproblems, achieving computational resource efficiency and global optimality, due to the close-form solution of each subproblem.",
+    "solver_class": "alternating minimisation + greedy OBS with weight update",
+    "steps": [
+      "Prune attention projections locally with SparseGPT on dense-model inputs.",
+      "FFN weights: set $W_\\ell = z_\\ell a_{\\ell-1}^{\\dagger}$, then prune $\\|W_\\ell a_{\\ell-1} - (M_\\ell \\odot \\hat W_\\ell) a_{\\ell-1}\\|^2$ with SparseGPT.",
+      "Activations: $a_\\ell = (\\alpha W_{\\ell+1}^\\top W_{\\ell+1} + \\beta I)^{-1}(\\alpha W_{\\ell+1}^\\top z_{\\ell+1}^{pre} + \\beta\\, \\phi(z_\\ell))$.",
+      "Outputs: elementwise closed form for $z_\\ell$ (ReLU two-case; SiLU-gated quotient); gate $s_\\ell$ via lookup table; repeat for a few epochs."
+    ],
+    "exactness": "approximate",
+    "gap": "Constraints are only penalised and coupled within one FFN; the weight step uses approximate SparseGPT, and alternating updates on a non-convex objective give no global optimum despite the paper's claim."
+  },
+  "note": "Our chain prunes every decoder block on inputs from the already-pruned preceding blocks (the paper prunes only the first 50% of decoder layers and writes dense-model values $a^{pre}$), updates the gate output $s$ by two gradient steps instead of the lookup table, uses equal penalty weights ($\\alpha = \\beta = \\gamma = 5$), and runs plain SparseGPT (one FFN epoch) on blocks 2, L-1 and L, as the official code does.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: equation numbers corrected (Eq. 2 is Sec. 3.2; Sec. 4.2 = Eq. 3; Sec. 4.3 = Eq. 4-13; Alg. 1 in App. A.1)",
+      "problem: linear constraint now indexed over all l in [L] (only a_l = phi(z_l) is restricted to Omega); the third constraint fixing layers outside Omega to dense a^pre, z^pre stays in constraints (Eq. 3)",
+      "constraints: sparsity of M_l marked as implied, not written in Eq. 3",
+      "note: added that the chain prunes all blocks on pruned-stream inputs while the paper prunes the first 50% of layers with dense inputs"
+    ]
+  }
+}

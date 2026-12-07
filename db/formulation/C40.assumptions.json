@@ -1,0 +1,134 @@
+{
+  "id": "C40",
+  "short": "AST",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Dense teacher distribution is the target",
+      "text": "The objective $\\alpha\\,D_{KL}(p_{\\theta_t}\\,\\|\\,p_{\\theta_s}) + (1-\\alpha)\\,\\mathcal L_{task}$ treats the dense model's next-token distribution as what the sparse model should reproduce: its world knowledge is worth copying, and matching it (rather than the training text alone) is taken to cure the overfitting the authors call the Retraining Dilemma. The chain adds a temperature $\\tau = 2$ with $\\tau^2$ scaling, taken from the released config, that Eq. 4 does not have.",
+      "kind": "explicit",
+      "evidence": "It also helps the sparse model retain the valuable world knowledge and performance characteristics of the original dense model, thereby enhancing its generalization ability and compensating for the use of weaker training datasets.",
+      "consequence": "Where the dense model is wrong or over-confident the sparse model copies the error, and if overfitting is not the real cause of the elevated test perplexity the KL term adds cost without the promised generalisation.",
+      "tree_id": "P820"
+    },
+    {
+      "label": "Latent magnitude picks the kept weights",
+      "text": "The mask is not a free variable: $m(W)$ keeps the two largest $|w|$ in every group of four and is recomputed every $\\Delta t = 10$ batches, so the formulation presumes that the magnitude of the latent (dense) weight, as shaped by training, is the right importance signal. Activation-aware criteria are taken to add nothing (the paper's mask-selection table on GPT2: magnitude 32.23 vs Wanda 32.51 and SparseGPT 32.58 perplexity).",
+      "kind": "explicit",
+      "evidence": "classic magnitude criterion consistently outperformed these methods in both computational efficiency and performance.",
+      "consequence": "If small-magnitude weights on high-norm input channels matter, the magnitude rule masks them at every refresh and training must fight the mask instead of the loss.",
+      "tree_id": "Q846"
+    },
+    {
+      "label": "Uniform 2:4 pattern is acceptable",
+      "text": "Every linear layer must end with exactly 2 nonzeros per 4 consecutive weights of a row (50 % everywhere; embeddings and the LM head stay dense), chosen for GPU speed-up. The formulation assumes this rigid pattern loses little against unstructured 50 % sparsity and that no layer deserves a different budget.",
+      "kind": "explicit",
+      "evidence": "N:M sparsity has emerged as a type of semi-structured sparsity pattern that offers an optimal balance between precision and hardware efficiency.",
+      "consequence": "Rows whose important weights cluster inside one 4-group are forced to drop some of them, and layer sensitivity differences cannot be traded off (the paper's own pattern study has 2:4 at 31.13 vs unstructured 50 % at 30.18 perplexity).",
+      "tree_id": "Q545"
+    },
+    {
+      "label": "Pruned weights hold recoverable information",
+      "text": "The decision variable is the full dense copy $W$, not a fixed mask plus surviving weights: the formulation assumes the weights a one-shot mask would discard still carry information worth keeping, so a pruned weight can later re-enter the mask and the dense-to-sparse transition should be gradual (challenge (3) of the Introduction: both masks and weights should be learnable).",
+      "kind": "explicit",
+      "evidence": "First, it discards the valuable information embedded in the pruned weights and prevents a smooth transition from a dense to a sparse model, resulting in slower convergence and suboptimal performance.",
+      "consequence": "If the initial magnitude mask is already near-optimal, the dense copy and the revival mechanism add memory and mask oscillation for little gain (the paper's fixed-mask ablation loses only 0.5-0.8 perplexity: 0.70, 0.53, 0.66, 0.84 in Table 4)."
+    },
+    {
+      "label": "Output logits alone define fidelity",
+      "text": "Only the final token distribution is matched; intermediate hidden states and attention maps are left free. The formulation assumes the dense model's useful behaviour is fully captured at the output and that constraining the internals would only hurt generalisation.",
+      "kind": "explicit",
+      "evidence": "We find that using intermediate information during the distillation of generative language models is detrimental, and that KL loss is sufficient for optimal performance.",
+      "consequence": "If internal representations matter for downstream tasks beyond next-token prediction, a sparse model that matches logits on training text can still lose them, and the KL loss cannot see it."
+    },
+    {
+      "label": "Training text stands for test distribution",
+      "text": "The loss is averaged over mini-batches of the retraining corpus (C4 for OPT/GPT-2, RedPajama for LLaMA2-7B; in the chain 120 C4 windows of 2,048 tokens), taken to stand in for the WikiText-2 perplexity and zero-shot tasks on which success is judged.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 4 is minimised over training batches from C4 / RedPajama while the result is reported as WikiText-2 perplexity and zero-shot accuracy; the paper only notes that KD compensates 'for the use of weaker training datasets' and never states that the corpus matches the test distribution.",
+      "consequence": "Weights that matter on the test distribution but are rarely exercised on the training corpus receive weak, mixed gradients, decay, and get masked; the gap widens with the chain's 120-window corpus."
+    }
+  ],
+  "solution": [
+    {
+      "label": "STE gradient is a valid descent direction",
+      "text": "The gradient with respect to the masked weight $\\tilde W_t$ is applied to the dense weight $W_t$ (Eq. 1), including the masked entries whose change has no effect on the current forward pass (the chain, like the released code, passes it to all entries). This biased surrogate gradient is assumed to move both kept and masked weights in a useful direction.",
+      "kind": "explicit",
+      "evidence": "A straightforward approach to solve this issue is the straight-through estimator (STE)",
+      "consequence": "Masked weights move on a gradient that ignores the mask, so when its sign or scale disagrees with the true loss landscape they revive wrongly or oscillate in and out of the mask, which the decay term then has to suppress.",
+      "tree_id": "Q845"
+    },
+    {
+      "label": "Gradient sign consistency sorts weights under decay",
+      "text": "Adding $\\lambda_W(t)\\,\\overline{m(W_t)}\\odot W_t$ to the masked weights assumes that important weights receive persistent same-sign gradients strong enough to outgrow the decay and revive, while unimportant ones receive weak mixed gradients and shrink to zero, so an $\\ell_2$ pull toward zero separates the two groups.",
+      "kind": "explicit",
+      "evidence": "important weights typically receive strong gradients of the same sign during training, causing their magnitude to grow despite the decay, and they will eventually be revived. In contrast, less important weights tend to receive weaker, mixed gradient signals, leading them to decay to zero and remain masked under our settings.",
+      "consequence": "Weights whose importance shows as a large but noisy gradient are decayed away and weights with a small consistent drift are kept, so the final mask reflects gradient regularity rather than loss sensitivity.",
+      "tree_id": "Q847"
+    },
+    {
+      "label": "Annealed decay balances exploration and stability",
+      "text": "A linear ramp of $\\lambda_W(t)$ to $\\lambda_{\\max}$ over the first $T_0 = T_1/4$ batches (one fifth of the run in the released code; 200 of 1,000 steps in the chain), then a constant, is assumed to let masks explore early and settle late. $\\lambda_{\\max}$ ($6\\times 10^{-5}$ for LLaMA2-7B and in the chain) must sit between the almost-fixed-mask and the heavy-oscillation regimes.",
+      "kind": "explicit",
+      "evidence": "If the decay signal is too strong, masked weights will struggle to regenerate, leading to an almost fixed mask. On the other hand, if the decay signal is too weak, the model will fail to filter out important weights, resulting in heavy oscillation that hinders model convergence.",
+      "consequence": "Too large a $\\lambda_{\\max}$ leaves an almost fixed mask close to the step-0 magnitude mask, too small a one leaves masks flipping at the end, so the returned 2:4 weights are not the ones training optimised.",
+      "tree_id": "Q848"
+    },
+    {
+      "label": "Decay stays effective inside Adam",
+      "text": "The chain (following the released LLaMA code) adds $\\lambda_t\\,(1-M)\\odot W$ to the loss gradient after the global clip $c_{\\max} = 1$ and before both Adam moments, i.e. the variant $\\tilde g_t \\leftarrow g_t + \\lambda_W(\\overline{m(W_t)}\\odot W_t)$ that the paper's appendix gives as the fix for mask oscillation under AdamW, and assumes the decay survives momentum and the $1/\\sqrt{v_t}$ scaling. The paper itself goes one step further and decouples the decay from the first moment, which the chain does not do.",
+      "kind": "explicit",
+      "evidence": "To mitigate this issue, the decay term is instead applied directly to the weight using the following update rule",
+      "consequence": "If momentum and the $1/\\sqrt{v_t}$ scaling wash out or amplify the decay (the paper warns that applying SR-STE with momentum-based optimizers can weaken the effectiveness of the decay term), the effective $\\lambda$ differs from the tuned one and masks oscillate or freeze.",
+      "tree_id": "Q849"
+    },
+    {
+      "label": "Mini-batch Adam converges within the budget",
+      "text": "Adam with linear warm-up and cosine decay on mini-batch gradients is assumed to bring the nonconvex loss and the mask to a stable low-loss point within a fixed budget: 15k batches (7.5B tokens) for LLaMA2-7B in the paper, 1,000 steps of 8 windows of 2,048 tokens in the chain. The paper credits the inherited dense weights with much faster initial convergence, but also says CE-only retraining then stalls in local optima.",
+      "kind": "explicit",
+      "evidence": "our method requires only a minimal amount of training tokens to converge",
+      "consequence": "The chain processes about 16M tokens (0.25M distinct) against 7.5B, roughly 450x fewer, so an under-converged run returns a model whose mask was still flipping and whose weights have not absorbed the pruning, and the gap to dense stays well above the abstract's 0.6 perplexity.",
+      "tree_id": "Q850"
+    },
+    {
+      "label": "Distillation speeds convergence under fixed compute",
+      "text": "Beyond fixing the target, the KL term is assumed to give a richer per-token training signal that steers retraining away from the local optima of CE-only training and reaches a better point within a fixed FLOP or step budget. In the chain the teacher logits are cached once, so the KL term adds no extra forward pass per step.",
+      "kind": "explicit",
+      "evidence": "we leverage knowledge distillation to guide the model toward a global optimum, significantly accelerating convergence under a fixed computational budget",
+      "consequence": "If the KL signal does not speed training, the 1,000-step run ends under-trained; the paper's matched-FLOP table supports the claim (LLaMA2-7B 5.97 vs 6.12), but its $\\alpha$ table shows almost no gain at matched tokens (LLaMA2-7B 6.26 at $\\alpha = 0$ vs 6.25 at $\\alpha = 1/3$; GPT2 32.18 at $\\alpha = 0$ beats 32.23)."
+    },
+    {
+      "label": "Hyper-parameters transfer across models and budgets",
+      "text": "The paper grid-searches the learning rate, $\\lambda_{\\max}$ and $\\alpha$ per model ($\\alpha = 1/3$ for LLaMA2-7B vs $2/3$ for the OPT and GPT2 models). The chain reuses the LLaMA2-7B row and the released loss weights (CE + 0.5 KL at $\\tau = 2$, which is the paper's $\\alpha = 1/3$) on LLaMA-7B with a 15x shorter schedule, assuming these settings stay near-optimal there.",
+      "kind": "implicit",
+      "evidence": "implicit: the chain copies the LLaMA2-7B row of the appendix hyper-parameter table (lr $2\\times 10^{-5}$, $\\lambda_{\\max} = 6\\times 10^{-5}$) and the released kl_weight 0.5 / $\\tau = 2$ to LLaMA-7B at 1,000 instead of 15,000 steps, while the paper re-tunes per model by grid search and never claims the settings transfer.",
+      "consequence": "Decay times learning rate accumulates over 15x fewer steps, so the masked weights shrink far less than in the paper and the mask stays near the step-0 magnitude mask; a mis-set $\\alpha$ also mis-weights the teacher (the paper's $\\alpha = 1$ costs 0.4 perplexity on LLaMA2-7B)."
+    },
+    {
+      "label": "Repeated epochs plus holdout selection generalise",
+      "text": "The chain cycles about 67 epochs over 120 C4 windows and returns the checkpoint with the lowest loss on 8 held-out windows (evaluated every 50 steps), whereas the paper streams billions of fresh tokens. The solver assumes re-used windows act like fresh samples and that 8 windows rank checkpoints reliably (tree R814).",
+      "kind": "implicit",
+      "evidence": "implicit: the paper's Algorithm 1 draws a new batch at every iteration and never discusses multi-epoch training on a small calibration set or validation-based checkpoint selection; the chain's implementation I40 needs both to pick a final model from a 1,000-step run.",
+      "consequence": "The student memorises the 120 windows (KD slows but does not stop this), the 8-window loss is a noisy selector, and the returned checkpoint is tuned to C4 windows rather than to the test distribution.",
+      "tree_id": "R364"
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Refresh every 10 batches tracks the mask — the skeptic's reword checks out (Q846's main clause; the quoted sentence is from the GPT2 flip-rate study in App. Mask Oscillation; the port notes the official LLaMA counter may refresh every 5 batches), but adding the distillation item would make 9 solution items; this is the least consequential one, since the paper's own study finds more frequent refresh does not improve accuracy. The Δt = 10 refresh is now stated in 'Latent magnitude picks the kept weights', which keeps Q846."
+    ],
+    "added": [
+      "Distillation speeds convergence under fixed compute — skeptic right: verbatim in the Introduction and a solver claim distinct from the formulation's teacher-as-target item; the consequence cites both the matched-FLOP table (5.97 vs 6.12, supports it) and the alpha table (6.26 vs 6.25, nearly contradicts it); the skeptic cited only the latter. No tree_id: P820 is about overfitting, not convergence speed."
+    ],
+    "relabelled": [
+      "Hyper-parameters transfer across models and budgets — explicit -> implicit: the quoted grid-search sentence says the paper re-tunes per model, the opposite of assuming transfer; text now says CE + 0.5 KL is the paper's alpha = 1/3, and the consequence adds the port's DEVIATIONS 1 (decay x lr over 15x fewer steps).",
+      "STE gradient is a valid descent direction — evidence now the sentence that asserts STE solves the masked-gradient problem; the old fragment only described the update.",
+      "Decay stays effective inside Adam — evidence now the gradient-added variant the chain uses ('To mitigate this issue, ...'); the old quote argued for the decoupled variant the chain does not use, which the text now names only as the paper's further step; the risk sentence goes in the consequence.",
+      "Mini-batch Adam converges within the budget — evidence now 'our method requires only a minimal amount of training tokens to converge' instead of the limitation remark; consequence gives the ~450x token gap. Skeptic partly wrong: 'Consequently, pruned models retain a portion of the patterns acquired during pretraining' is the paper's cause of the local-optimum trap, not a convergence warrant, so the text pairs 'much faster initial convergence' with that caveat instead.",
+      "Annealed decay balances exploration and stability — consequence uses the paper's 'almost fixed mask' and no longer equates it with the separate Table 4 Fixed Mask ablation; text gives the chain's T_0 = 200 of 1,000.",
+      "Pruned weights hold recoverable information — text adds challenge (3) (masks and weights both learnable); consequence range corrected to 0.5-0.8 (Table 4 gaps 0.70, 0.53, 0.66, 0.84).",
+      "Latent magnitude picks the kept weights — text adds the Δt = 10 refresh and the mask-selection table numbers; Q846 kept."
+    ]
+  }
+}

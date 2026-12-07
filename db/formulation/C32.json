@@ -1,0 +1,50 @@
+{
+  "id": "C32",
+  "short": "OBR",
+  "author": "claude-harness",
+  "source": "papers/OBR/arxiv_text.tex, Sec. 4.1 (Eq. 2-6: expected loss, Kronecker Hessian, row-wise objective), Sec. 4.2 (Eq. 7-8: closed form), Sec. 4.3 (Eq. 9: OBR for sparsification), App. A Alg. 1",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "OBR minimises the expected loss increase from a weight perturbation; a second-order Kronecker Hessian with identity output factor splits it into independent row-wise quadratics in which pruned entries are fixed and kept entries compensate.",
+    "quote": "To make the optimization problem tractable, this objective is then approximated through row-wise decoupling, which eliminates inter-row correlations.",
+    "problem": "$\\min_{\\Delta w_R} \\tfrac12\\,[\\Delta w_R,\\ e_E]\\,H\\,[\\Delta w_R,\\ e_E]^\\top$ for each row, $H = 2XX^\\top$; for pruning the paper sets $e_E = w_E$",
+    "variables": "compensation $\\Delta w$ on the kept entries $R_i$ of each row; the eviction sets $E_i$ (mask) come from an external pruner",
+    "objective": "second-order approximation of the downstream loss increase, $\\tfrac12 \\Delta w_i H \\Delta w_i^\\top$ per row",
+    "constraints": "pruned entries fixed by a given mask (Wanda, equal per-row sparsity $s$): the paper substitutes $e_E = w_E$ for the evicted block (the true pruning perturbation is $-w_E$, see note); in the full paper a second round compensates INT4 quantisation error",
+    "scope": "per row",
+    "problem_class": "fixed-mask weight reconstruction (least squares)",
+    "symbols": "$w_i$: row $i$ of $W$; $R_i, E_i$: retain and eviction index sets; $H = 2XX^\\top$: input Hessian; $G$: output-side Kronecker factor, set to $I$; $e_E$: compression-induced error on the evicted entries",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 7 (label eq:row-wise-simplified-problem, Sec. 4.2 Solution and Framework)",
+      "paper_latex": "\\argmin_{\\Delta \\mathbf{w}_R} \\quad \\mathcal{J} = \\frac{1}{2}\\Delta \\mathbf{w} \\mathbf{H} \\Delta \\mathbf{w}^{\\top} =  \\frac{1}{2}\n[\\Delta \\mathbf{w}_R \\quad \\mathbf{e}_E]\n\\begin{bmatrix}\n\\mathbf{H}_{RR} & \\mathbf{H}_{RE} \\\\[2pt]\n\\mathbf{H}_{ER} & \\mathbf{H}_{EE}\n\\end{bmatrix}\n\\left[\n\\begin{array}{c}\n\\Delta \\mathbf{w}_R^{\\top} \\\\[2pt]\n\\mathbf{e}_E^{\\top}\n\\end{array}\n\\right].",
+      "renamed": "\\argmin -> \\min; \\Delta \\mathbf{w}_R -> \\Delta w_R, \\mathbf{e}_E -> e_E, \\mathbf{H} -> H (bold dropped); the paper's 2x2 block matrix [[H_RR, H_RE],[H_ER, H_EE]] acting on the reordered vector is written as the whole H, i.e. the paper's own middle member \\tfrac12 \\Delta w H \\Delta w^\\top with \\Delta w = [\\Delta w_R, e_E]; the row/column vector pair written as [.,.] and [.,.]^\\top; the name \\mathcal{J} dropped",
+      "differences": "Core quadratic (objective, decision variable \\Delta w_R, no constraint) is Eq. 7 as the paper writes it. Our one-liner adds, from other places of the paper: 'for each row' (Eq. 6 splits the objective into C_out independent row sub-problems and Sec. 4.2 omits the row index i); 'H = 2XX^\\top' (text after Eq. 5: \\mathbf{H}\\triangleq 2\\mathbf{X}\\mathbf{X}^\\top, the empirical Fisher); and 'for pruning the paper sets e_E = w_E' (Sec. 4.3 text before Eq. 9: \\mathbf{e}^{prune}_{E_1} = \\mathbf{w}_{E_1}). It drops the explicit H_RR/H_RE/H_ER/H_EE block partition and the equality chain through \\mathcal{J}. Not in the one-liner, as not in Eq. 7: the mask choice (external pruner) and the second quantisation round (Eq. 10).",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "The kept weights of each row are set by the closed-form minimiser $\\Delta w_R = -H_{RR}^{-1}H_{RE}e_E$ of the row quadratic (group error compensation), with the eviction set given by the Wanda mask.",
+    "quote": "we can directly obtain the closed-form solution by taking the partial derivatives",
+    "solver_class": "closed-form score + top-k + closed-form least-squares update",
+    "steps": [
+      "Per row, score $|w_{ij}|\\,\\|X_j\\|_2$ (Wanda, the paper's default mask) and evict the $\\lfloor s\\,d_{in}\\rfloor$ lowest columns.",
+      "Damp $H \\leftarrow H + \\lambda I$ with $\\lambda = 0.01\\,\\mathrm{mean}(\\mathrm{diag}\\,H)$ (code; the paper states no damping).",
+      "$\\Delta w_R = -H_{RR}^{-1}H_{RE}\\,w_E$, $w_R \\leftarrow w_R + \\Delta w_R$, $w_E = 0$ (one linear solve per row; the code uses $+H_{RR}^{-1}H_{RE}w_E$).",
+      "Prune layer groups sequentially within each block and propagate the calibration set through the pruned block (code; the paper treats one matrix)."
+    ],
+    "exactness": "approximate",
+    "gap": "The update is the exact minimiser of each row quadratic for the given mask, but the mask is Wanda's, not optimised, and cross-row curvature is dropped."
+  },
+  "note": "Chain C32 is the sparsity part of OBR only (Wanda mask + pruning compensation; no Hadamard rotation or quantisation round). It uses $+H_{RR}^{-1}H_{RE}w_E$, the true minimiser, where the paper's Eq. writes a minus sign.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "problem: written as the paper's Eq. 7 quadratic with e_E = w_E (paper's substitution) instead of our constraint Δw_E = −w_E, which flips the paper's sign",
+      "steps: paper's minus-sign restoration Eq. 9 restored and the code's + marked; Hessian damping and sequential block propagation marked (code)",
+      "source: equation numbers added; e_E added to symbols"
+    ]
+  }
+}

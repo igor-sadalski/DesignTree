@@ -1,0 +1,85 @@
+{
+ "id": "C19",
+ "short": "AutoPrune",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "no gradient-based training: the discovered score is closed-form in the weights and calibration activation statistics, the mask is a per-row (or N:M) top-k, kept weights are unchanged, and the only optimisation in the paper is the one-off LLM-driven search over score formulas (ranked by perplexity, no gradients); the release's lora_ft/ folder is not used in any reported result.",
+  "evidence": "our method consistently outperforms existing training-free pruning approaches across various sparsity settings and model scales"
+ },
+ "quantities": [
+  {
+   "tag": "model-evaluation-loop",
+   "where": "both",
+   "detail": "The formulation's objective $\\mathrm{PPL}(\\mathrm{Prune}(W, I^{(p)}, \\alpha))$ is a full-model perplexity of the pruned LLaMA-2-7B; the solution evaluates it once per candidate (about 625 prune-then-perplexity runs at 50 % unstructured sparsity, each with the 128-window calibration pass) and keeps the argmin. Not run by our port.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "Each candidate is converted into an executable importance function, applied to prune the search model, and evaluated by the perplexity on the WikiText-2 training split."
+  },
+  {
+   "tag": "search",
+   "where": "both",
+   "detail": "One-off LLM-driven discovery of the score formula, and also the formulation's feasible set ($p^* = \\arg\\min_{p \\in \\mathcal G}$ over the LLM-generated reasoning graph $\\mathcal G$): GPT-4o expands four stages (Analysis, Hypothesis, Conceptual Formula, Computable Concept) with $k=5$ temperature branches per stage, about 625 root-to-leaf candidate importance functions $I^{(p)}(W)$ from about 780 LLM calls (5 + 25 + 125 + 625). Each leaf is arbitrary generated Python executed against the full model with access to the calibration and validation loaders (released code/main.py TreeController.run: exec of the leaf code, then fn(model, train_loader, val_loader, sparsity, device) on a freshly reloaded model per leaf), so a candidate could compute any statistic; non-executable or shape-incompatible candidates are discarded. Our port skips the search and applies the released frozen score.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "The full search requires about 780 LLM calls and approximately 6 GPU hours on a single NVIDIA H100 GPU."
+  },
+  {
+   "tag": "extra-data",
+   "where": "both",
+   "detail": "The search ranks every candidate by perplexity on the WikiText-2 training split (about 2.1M words, an order of magnitude more text than the 128 x 2048 = 262k calibration tokens), a ranking corpus needed only for the one-off discovery stage, since the selected metric is frozen and transferred to other models, sparsities and tasks. Caveat: the released driver code/main.py computes the reward on the same random training windows it hands the candidate as train_loader (lib/data.py get_wikitext2), so only the paper's wording implies text beyond the calibration windows. Our port needs only the calibration windows.",
+   "cost": "moderate",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "evaluated by the perplexity on the WikiText-2 training split"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "A single dense forward pass of the model over the 128 random 2048-token C4 train windows (seed 0) with a forward hook on every nn.Linear inside model.model; the hook consumes the input $X$ on the fly (fp16 as released) and nothing is stored (code: prune_model, hook). The released prune/prune.py (and every prune_skew_*.py) does the same single pass on WikiText-2 train windows, with no block-order propagation; the search stage runs this pass once per candidate.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "For the pruning process, we used a seqlen of 2048 and nsamples of 128."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per input channel $j$ of every linear layer, two fp32 vectors of length $d_{in}$: the paper's $\\|X_{:j}\\|_1$ and $\\|X_{:j}\\|_2^2$ (code: the window-mean of the per-window token means of $|x_j|$ and $x_j^2$, i.e. mean $|x|$ and RMS, clamped at $10^{-8}$), combined with the weight-only row $\\ell_1$ norm $\\|W_{i:}\\|_1$ into the score $s_{ij}=\\frac{|W_{ij}|}{\\|W_{i:}\\|_1}\\sqrt{\\mu^{(1)}_j+\\mu^{(2)}_j}$ followed by a stable per-row sort (or per-group top-k for N:M). No Gram, inverse, gradient or weight update.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$\\frac{|\\mathbf{W}_{ij}|}{||\\mathbf{W}_{i:}||_1}\\sqrt{||X_{:j}||_1+||X_{:j}||_2^2}$"
+  },
+  {
+   "tag": "other",
+   "where": "solution",
+   "detail": "SDSA layer-sparsity allocation (used for high sparsity; the main table is 'without SDSA'): per layer the biased sample skewness $\\gamma_\\ell$ of the absolute weight magnitudes (mean, second and third central moments over all $n_\\ell$ weights), range-normalised across layers and turned into per-layer retention fractions by a softmax with a sparsity-modulated $\\beta$ (hyperparameter $M=1.8$ layer-wise, 1.5 block-wise). Weight-only, closed-form, no data; no closed-vocabulary tag fits (weight-spectrum means eigen/singular values, not moments of $|W|$). Not ported (uniform 50 % in our chain).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "For layer $\\ell$, we compute the biased sample skewness of its weight distribution, intentionally omitting the small-sample correction since we analyze the LLMs weights rather than infer a population moment."
+  }
+ ],
+ "data": {
+  "calibration": "128 samples of 2048 tokens ('nsamples of 128', settings 'essentially identical to Wanda's'; the paper never names the corpus); the released prune/prune.py and scripts/prune_auto.sh calibrate on 128 random WikiText-2 train windows (--dataset wikitext2) / our chain: 128 random 2048-token C4 train windows, seed 0 (code.py DEVIATIONS 1)",
+  "beyond_calibration": "WikiText-2 training split as the perplexity ranking corpus for the ~625 candidates of the one-off search on LLaMA-2-7B at 50 % (plus GPT-4o as the search LLM, about 780 calls); not needed to apply the frozen metric"
+ },
+ "harness_summary": "To run the ported design a harness needs only one hooked dense forward pass over the 128 calibration windows accumulating per-input-channel mean |x| and RMS statistics, plus row l1 norms of W, then a per-row top-k (Wanda cost, no Hessian, gradient, weight update, block-order propagation or training); reproducing the paper's discovery stage additionally needs an LLM candidate generator whose leaves are executable Python run against the full model and a loop of about 625 reload-prune-WikiText-2-perplexity evaluations (about 6 H100 GPU hours), and SDSA needs per-layer weight skewness.",
+ "review": {
+  "dropped": [
+   "sequential-propagation — skeptic right: Sec. 3 (GCoT Eq. 1-3, SDSA Eq. 4-7) never states it; its only source is the garbled App. 'Pruning Settings' sentence about a 'sequential weight update', for a method that Table 1 and the perplexity table mark with no weight update; the released prune/prune.py and all prune_skew_*.py hook every nn.Linear and make one dense pass before pruning, as does our code.py, so no released variant needs it (the ambiguity stays in chain.json paper_vs_code; removed from harness_summary)"
+  ],
+  "added": [],
+  "changed": [
+   "search — where solution -> both (skeptic right: the formulation's argmin ranges over the LLM-generated graph G); detail now says each leaf is arbitrary Python run on a reloaded full model with the calibration/validation loaders (main.py TreeController.run) and that 780 = 5 + 25 + 125 + 625",
+   "model-evaluation-loop — moved first (it carries the ~6 H100 GPU-hours; the search's own cost is the external LLM calls); content unchanged",
+   "extra-data — evidence replaced by 'evaluated by the perplexity on the WikiText-2 training split' (old quote never named the data); kept, but detail now flags that the released driver computes the reward on the same random train windows it gives the candidate, so only the paper's wording implies text beyond calibration",
+   "data.calibration — the paper never names C4 (only 'essentially identical to Wanda's'); released prune.py/prune_auto.sh use WikiText-2 train, our port C4",
+   "other (SDSA) — detail adds M = 1.5 block-wise and why no closed tag fits; tag, cost, scope unchanged"
+  ]
+ }
+}

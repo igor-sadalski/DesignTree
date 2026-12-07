@@ -1,0 +1,136 @@
+{
+ "id": "C48",
+ "short": "MRP",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Uniform redundancy tracks performance",
+   "text": "The sparse model's loss is assumed to fall as the layerwise non-outlier ratios $D_b$ become more uniform, so minimising the max-min gap of $D_b$ stands in for minimising perplexity. The support is Table tab:plain, four allocations (Global, Uniform, ER, OWL) on two models in which Uniform and ER nearly coincide (perplexity 80.4 vs 80.4 and 162.92 vs 162.81, gap 4.42 vs 4.43 and 33.17 vs 33.19), so each model gives only three distinct points.",
+   "kind": "explicit",
+   "evidence": "the performance of a sparse model is related to the uniformity of its layerwise redundancy level",
+   "consequence": "If the correlation breaks, the greedy loop lowers the max-min gap while perplexity rises, because equal redundancy is not the same as low loss."
+  },
+  {
+   "label": "Critical information sits in outliers",
+   "text": "A block's redundancy is the fraction of its weights that are not score outliers, which presumes the information a block needs is carried by the few weights with large $\\|X_j\\|_2\\,|W_{ij}|$.",
+   "kind": "explicit",
+   "evidence": "As critical information is often stored in weight outliers, the redundancy level can be defined as the non-outlier ratio (NOR).",
+   "consequence": "A block whose important weights are not outliers under this score shows a high $D_b$, is declared redundant and is pruned hardest.",
+   "tree_id": "Q1085"
+  },
+  {
+   "label": "Outlier = Wanda score above $5\\bar A$",
+   "text": "An outlier is a weight whose Wanda score $A_{ij}=\\|X_j\\|_2|W_{ij}|$ exceeds one fixed multiple $M=5$ of the mean score, and the resulting $D_b$ are compared across blocks as if this multiple marked the same kind of weight everywhere. In our chain the mean is pooled over all linears of block $b$ ($\\tau_b=M\\bar A_b$), not taken per layer as in Eq. 1.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 1 uses one $M=5$ ('original settings', i.e. OWL's) for every layer and compares the resulting $D$ across layers; the paper never varies $M$ or argues that a fixed multiple of the mean marks the same kind of weight in blocks with different score shapes.",
+   "consequence": "With heavy-tailed or flat score distributions the fixed $M$ counts outliers inconsistently across blocks, and pooling lets the sub-layers with the largest score scale supply most of a block's outliers, so the ranking of $D_b$ and hence the allocation shift with $M$."
+  },
+  {
+   "label": "Max-min gap measures non-uniformity",
+   "text": "Non-uniformity of the layerwise redundancy is the difference between the largest and the smallest $D_b$; the objective sees only the two extreme blocks.",
+   "kind": "explicit",
+   "evidence": "We quantify the non-uniformity of layerwise redundancy level as the gap between the maximum and minimum redundancy levels (Max-Min).",
+   "consequence": "Allocations that differ only in the middle blocks are indistinguishable, and a block can be pruned into collapse while the gap stays small."
+  },
+  {
+   "label": "One sparsity ratio per Transformer block",
+   "text": "The decision variable is one ratio $s_b$ per decoder block, shared by its attention and MLP linears, and $D_b$ pools all weights of the block.",
+   "kind": "explicit",
+   "evidence": "Note that we assign a distinct sparsity ratio for each Transformer block instead of each layer, which follows OWL.",
+   "consequence": "A sensitive sub-layer (a projection with few outliers) is hidden by the block average and receives the same high sparsity as its redundant neighbours."
+  },
+  {
+   "label": "Allocation is the only decision",
+   "text": "The formulation chooses only the per-block ratios; the masks inside a block come from the base metric (Wanda in this chain) and the kept weights are not updated.",
+   "kind": "explicit",
+   "evidence": "The only distinction between these variants lies in their layerwise sparsity ratios.",
+   "consequence": "The pruned model can be no better than Wanda's row-wise masks allow at the chosen ratios; no weight reconstruction compensates the allocation's errors."
+  },
+  {
+   "label": "C4 activations stand for test inputs",
+   "text": "$D_b$ depends on the input norms $\\|X_j\\|_2$, which the paper computes on C4 calibration windows; the formulation presumes the outlier set found on C4 is the one that matters on WikiText2 and the zero-shot tasks.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 1 defines $D$ through $\\|\\mathbf{X}_j\\|_2$, and the paper says only that the LRL is calculated on the C4 dataset (Sec. 3.3, Sec. 4.1), never that the C4 outlier set matches the test distribution (WikiText2, zero-shot tasks).",
+   "consequence": "If outlier channels differ by domain, the redundancy ranking and the allocation are tuned to C4 and the test loss is higher than the gap suggests."
+  }
+ ],
+ "solution": [
+  {
+   "label": "Greedy most-redundant step shrinks the gap",
+   "text": "Raising the sparsity of the block with the largest $D_b$ by one step is taken never to increase $\\max_b D_b-\\min_b D_b$, so repeating it reaches a near-uniform LRL (Sec. 5.3 calls each step 'optimal with respect to the network's current configuration'). The paper argues a single step only, and the loop stops when the sparsity budget is met, not when the gap is small, so no final gap is guaranteed.",
+   "kind": "explicit",
+   "evidence": "Therefore, we conclude that pruning the most redundant layer can lead to a more uniform layerwise redundancy, and MRP iteratively repeats this process to achieve uniformity.",
+   "consequence": "If steps interact or are non-improving, the greedy path ends far from the min-gap allocation and the uniformity the formulation asks for is not delivered.",
+   "tree_id": "Q1086"
+  },
+  {
+   "label": "Only the pruned block's NOR moves",
+   "text": "The one-step analysis writes the new redundancy as $[D^1,\\dots,D^i-\\epsilon,\\dots,D^L]$, i.e. pruning block $i$ leaves every other $D_b$ unchanged, although Sec. 5.3 shows that pruning a block shifts the outlier ratios of all downstream blocks.",
+   "kind": "implicit",
+   "evidence": "implicit: the analysis in Sec. 4.2 sets $\\text{LRL}_{b+1}=[D^1,...,D^i-\\epsilon,...,D^j,...,D^L]$, while the paper itself notes that 'pruning one layer inevitably alters the inputs to downstream layers, thereby changing their redundancy levels'.",
+   "consequence": "A downstream block's $D_b$ can jump past the old extremes, so the gap can grow after a step the analysis says cannot widen it."
+  },
+  {
+   "label": "Code's outlier ratio ranks like Eq. 1",
+   "text": "Our chain (the released code) does not compute Eq. 1: it freezes each block's threshold $\\tau_b=M\\bar A$ on the dense model, divides the outlier count by the surviving weights $(1-s_b)n_{\\text{blk}}$ and picks $\\arg\\min_b o_b$. This is taken to pick the same block as $\\arg\\max_b D_b$ and to equalise the quantity Principle 3 was validated on.",
+   "kind": "implicit",
+   "evidence": "implicit: Alg. 1 applies Eq. 1 to the current sparse model (check_NOR($\\hat{M}$)), recomputing $\\overline{\\mathbf A}$ and dividing by $C_{in}C_{out}$, and the Sec. 4.2 argument and Table tab:plain use that $D$; chain steps 48.1/48.2 instead use the dense-frozen $\\tau_b$ and the surviving-weight denominator (code.py DEVIATIONS 2), and the paper never compares the two.",
+   "consequence": "Drift in activation scale caused by upstream pruning moves outlier counts against the frozen $\\tau_b$, and the $(1-s_b)$ denominator makes already sparse blocks look less redundant, so the loop equalises a quantity other than the Max-Min gap the formulation targets."
+  },
+  {
+   "label": "Step small enough to keep order",
+   "text": "The one-step argument needs $D^i-\\epsilon\\ge D^j$, i.e. a step small enough that the pruned block does not drop below the current minimum, but the schedule does not tie the step to the gap: the chain's steps decay from $s_0\\alpha=0.19$ by $\\alpha=0.95$ to a floor $s_{\\min}=0.05$ of the block (the paper's LLaMA2-7B row). App. B tunes $s_0\\in[0.06,0.20]$ and $s_{\\min}\\in[0.03,0.05]$ per model, and the values are assumed to transfer to other models and sparsities.",
+   "kind": "explicit",
+   "evidence": "where the pruning step size is small enough that $D^i-\\epsilon \\geq D^j$",
+   "consequence": "A large step overshoots: the pruned block becomes the new minimum and the gap widens instead of shrinking."
+  },
+  {
+   "label": "Pruning removes non-outliers first",
+   "text": "Raising the picked block's sparsity with Wanda is assumed to remove mostly non-outliers, so its redundancy falls by some $\\epsilon>0$; in the chain the outlier score is the pruning score, so the per-row cut removes the lowest scores, and $o_b$ rises because the fixed outlier count is divided by fewer surviving weights.",
+   "kind": "explicit",
+   "evidence": "since pruning tends to remove non-outliers",
+   "consequence": "Once a block's per-row cut reaches its outliers (or its scores drift below the frozen $\\tau_b$), its redundancy stops falling, it stays the most redundant, and the loop keeps feeding it until the 0.75 cap."
+  },
+  {
+   "label": "Uniform pre-pruning at $r$ is harmless",
+   "text": "All blocks are first pruned uniformly to $r$ on the premise that blocks have similar sensitivity at low sparsity, so pre-pruning only saves iterations. The paper's own support for equal sensitivity is at 20 % sparsity (Sec. 5.2), and Sec. 3.1 says the disparity grows with sparsity, yet App. B sets $r=0.50$–$0.65$ and our chain uses $r_0=s-0.20$ (its own choice).",
+   "kind": "explicit",
+   "evidence": "At low sparsity, layers have similar sensitivity, so pre-pruning reduces iterations without affecting results.",
+   "consequence": "Blocks never picked stay at $r$, and sensitive blocks over-pruned at $r$ cannot be relieved because the loop only adds sparsity, so the final allocation depends on $r$."
+  },
+  {
+   "label": "Incremental Wanda re-pruning keeps prior zeros",
+   "text": "Each step applies Wanda to the already sparse block, keeping earlier zeros and ranking only the surviving weights on sparse-model inputs; this is taken to be as good as pruning the dense block to the final ratio.",
+   "kind": "implicit",
+   "evidence": "implicit: Alg. 1 applies $\\hat{M} = P(\\hat{M},\\mathbf{R})$ to the sparse model, so weights zeroed at a lower ratio (or on earlier inputs) can never return; the paper never compares this with one-shot pruning at the final $s_b$.",
+   "consequence": "Weights zeroed early on stale inputs stay zeroed, so a block's final mask can be worse than Wanda's one-shot mask at the same ratio.",
+   "tree_id": "Q1087"
+  },
+  {
+   "label": "NOR recomputed on the current sparse model",
+   "text": "Each iteration recomputes $D_b$ (and the Wanda scores) from activations pushed through the partially pruned model, on the premise that these inputs reflect the model being built better than dense-model activations.",
+   "kind": "explicit",
+   "evidence": "the layerwise redundancy is recalculated at each iteration, with redundancy quantified using the non-outlier ratio. This design accounts for the impact of previous pruning operations on the non-outlier.",
+   "consequence": "If the sparse model's activations are already distorted (amplified outlier channels), downstream $D_b$ is measured on artefacts and the allocation chases them.",
+   "tree_id": "R1"
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Few C4 windows give stable counts — solution, implicit: the paper reports no calibration sample size and gives no support either way (grep finds no '128', 'calibration' or 'samples'); the chain uses 128 x 2048-token C4 windows, an argmax flip between near-tied blocks only swaps blocks of near-equal redundancy (second order), the distribution premise is already the formulation's C4 item, and the slot keeps the solution side at 8 after the code-departure item was added."
+  ],
+  "added": [
+   "Code's outlier ratio ranks like Eq. 1 — solution, implicit: Alg. 1 line 5 applies Eq. 1 (current-model $\\overline{\\mathbf A}$, denominator $C_{in}C_{out}$) to $\\hat M$, while chain steps 48.1/48.2 freeze $\\tau_b$ on the dense model, divide by surviving weights $(1-s_b)n_{\\text{blk}}$ and take $\\arg\\min_b o_b$ (code.py DEVIATIONS 2); the Sec. 4.2 argument and Table tab:plain concern Eq. 1's $D$ and the paper never compares the two. The dense-freeze remark moved here from the outlier item."
+  ],
+  "relabelled": [
+   "Outlier = Wanda score above $5\\bar A$ — explicit to implicit: the only verbatim text is the setting 'M=5(original settings)'; the paper never varies $M$ (Eq. 1 is its only occurrence) or claims that one multiple marks comparable outliers in every block. The text now says the chain's threshold is the mean pooled over all linears of the block, and the consequence adds that pooling lets the largest-scale sub-layers supply most outliers.",
+   "Uniform redundancy tracks performance — kept explicit; the text now says Uniform and ER nearly coincide in Table tab:plain (80.4/80.4 and 4.42/4.43 on LLaMA2-7B, 162.92/162.81 and 33.17/33.19 on OPT-6.7B), so each model gives three distinct points. The skeptic's '70 % with Wanda only' is not stated: the table names neither sparsity nor metric (its Uniform 80.4 only matches the 70 % Wanda entry of tab:metirc), so the text names no setting.",
+   "Greedy most-redundant step shrinks the gap — kept (Q1086); the text adds Sec. 5.3's verbatim claim that each step is 'optimal with respect to the network's current configuration' and that the loop stops on the sparsity budget, not on the gap.",
+   "Step small enough to keep order — reworded as suggested, with the chain's schedule (0.19 decaying by 0.95 to 0.05) and App. B's per-model $s_0\\in[0.06,0.20]$, $s_{\\min}\\in[0.03,0.05]$ (checked against Table tab2) plus the transfer premise. The skeptic's 'never makes it small' was softened to 'does not tie the step to the gap', since the paper reports no $\\epsilon$ to compare with the gap.",
+   "Pruning removes non-outliers first — reworded: in the chain a rising $o_b$ (falling redundancy) is the intended effect of the per-row cut, not a failure, so the muddled parenthetical is gone; the consequence now says the block keeps being picked up to the 0.75 cap once the cut reaches its outliers or its scores drift below the frozen $\\tau_b$.",
+   "Uniform pre-pruning at $r$ is harmless — reworded: the paper's equal-sensitivity evidence is at 20 % sparsity (Sec. 5.2, 'at extremely low sparsity, all layers exhibit similar sensitivity to pruning') and Sec. 3.1 says the disparity 'grows progressively as the sparsity level increases', while App. B uses $r=0.50$–$0.65$ and the chain's $r_0=s-0.20$ is its own choice; the draft's 'for a 0.70 target' was removed because Table tab2 names no target. The consequence now says the allocation depends on $r$.",
+   "C4 activations stand for test inputs — kept implicit; the evidence no longer presents 'The LRL is calculated based on the C4 dataset' as a quote (the paper's sentence has a \\cite inside it) and paraphrases it instead."
+  ]
+ }
+}

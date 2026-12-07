@@ -1,0 +1,15 @@
+{
+ "problem": "$\\min_{s_1,\\dots,s_{n_b}} \\max_b o_b - \\min_b o_b$ s.t. $\\tfrac1{n_b}\\sum_b s_b = s$, $o_b$ after Wanda at $s_b$",
+ "inputs": "$W$; $\\|X_j\\|_2$; outlier factor; $s$",
+ "output": "$s_b$",
+ "assembly": "$M_b$ = Wanda at $s_b$; $\\hat W_b = M_b\\odot W_b$",
+ "kind": "mask only",
+ "base_pruner": "Wanda",
+ "same_problem_as": null,
+ "score": "$\\max_b o_b - \\min_b o_b$, $o_b$ = non-outlier share of $|\\hat W_{ij}|\\,\\|X_j\\|_2$ in block $b$",
+ "score_variables": "$s_1,\\dots,s_{n_b}$ per block; $M_b$ = Wanda at $s_b$",
+ "score_constraints": "$\\tfrac1{n_b}\\sum_b s_b = s$",
+ "removed": null,
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

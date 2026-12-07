@@ -1,0 +1,20 @@
+{
+ "id": "C21",
+ "short": "DLP",
+ "competes": [
+  "across layers",
+  "per row"
+ ],
+ "optimiser": [
+  "score + top-k",
+  "allocation search"
+ ],
+ "output": "mask only",
+ "how": "Layers get different sparsities; inside a layer, every output row loses the same fraction: in each row its lowest-ranked weights are zeroed. The kept weights keep their dense values.",
+ "notes": {
+  "competes": "",
+  "solver_class": "sparsity allocation + closed-form score + top-k"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

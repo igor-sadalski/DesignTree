@@ -1,0 +1,58 @@
+{
+ "id": "C2",
+ "short": "Wanda",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "no gradient-based training: closed-form score $|W_{ij}|\\,\\|X_j\\|_2$ plus a per-row top-k, no weight update; the LoRA (1 GPU, 12 h) and full-parameter (4 GPUs, 3 days) fine-tuning on C4 in the paper's analysis section is an optional post-hoc recovery study with the mask fixed, not part of the method.",
+  "evidence": "can find efficient sparse networks from pretrained LLMs, without any retraining or weight update"
+ },
+ "quantities": [
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Decoder blocks are pruned in forward order and the calibration windows are pushed through the already pruned blocks before the next block is scored (paper: inputs refreshed after every pruned linear layer; our code and the official repo: once per decoder block, all linears of block $b$ scored on inputs from the dense block $b$, then the windows re-run through the pruned block). One pass over the model, no extra passes.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "After pruning a preceding layer, the subsequent layer receives updated input activations"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "A single calibration forward pass (128 random 2048-token C4 train windows, seed 0) with a hook on every nn.Linear that captures its input $X\\in\\mathbb R^{NL\\times C_{in}}$; the activations are consumed on the fly for the channel norms and never stored (code: harness Stats feeds WrappedGPT.add_batch with the hook input). The implicit formulation's objective $\\|WX^\\top-(M\\odot W)X^\\top\\|_F^2$ is defined on this $X$ itself; neither the paper nor our port forms the Gram $X^\\top X$.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Wanda can be implemented and integrated seamlessly within a single forward pass of the LLM model, where feature norm statistics $\\|\\mathbf{X}_{j}\\|_{2}$ are estimated with a set of calibration data."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Per input channel $j$ the squared $\\ell_2$ norm $\\|X_j\\|_2^2$ over all $N\\times L$ calibration tokens, one fp32 vector of length $C_{in}$ per linear layer (code: stats['sqnorm'] = WrappedGPT.scaler_row, the mean over windows of the sum over tokens of $x_j^2$, a constant rescaling that leaves per-row rankings unchanged); the score is then the elementwise product $|W_{ij}|\\,\\|X_j\\|_2$ followed by a stable per-row sort (or per-group topk for N:M).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$\\|\\mathbf{X}_{j}\\|_{2}$ evaluates the $\\ell_{2}$ norm of $j$th features aggregated across $N\\times L$ different tokens"
+  }
+ ],
+ "data": {
+  "calibration": "128 sequences of context-length size (2048 tokens for LLaMA) sampled from the C4 training set, the exact same set as SparseGPT (paper) / our chain: 128 random 2048-token C4 train windows, seed 0",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A harness only needs one hooked calibration forward pass over the model in block order on the already pruned stream, accumulating one fp32 vector of per-input-channel squared l2 norms per linear layer, then a per-row (or per-N:M-group) top-k of |W_ij| * ||X_j||_2; no Gram, Hessian inverse, gradient, SVD, search or training.",
+ "review": {
+  "dropped": [
+   "gram-hessian — not required: the paper cites $X^\\top X+\\lambda I$ only to show Wanda is its $\\lambda=0$ diagonal reduction, 'eliminating the need for computing any matrix inverses', and code.py has NEEDS = (\"sqnorm\",) so prune_core.Stats never allocates the C_in x C_in gram; the implicit objective is evaluable from the layer inputs X already listed under forward-activations (where: both), so a Gram row would make a harness provision quadratic accumulators the design never uses."
+  ],
+  "added": [],
+  "changed": [
+   "activation-norms — where both -> solution: the record's formulation (exact output change) contains no channel norms; $\\|X_j\\|_2$ enters only through the solution's diagonal surrogate (chain step 2.1, Q6) and Eq. 4.",
+   "training — evidence replaced: the draft sentence 'Notably, Wanda requires no retraining or weight update, and the pruned LLM can be used as is.' is not in arxiv_text.tex (greps empty); now the verbatim line-25 fragment 'without any retraining or weight update'. Level none and the 'what' sentence kept (fine-tuning at lines 312/339/341 keeps the mask fixed).",
+   "sequential-propagation — evidence trimmed to the single-line fragment of line 103 (the full sentence wraps onto line 104 and fails a line grep); tag, cost and scope kept.",
+   "forward-activations — kept; detail now notes the implicit objective is defined on X itself and that neither paper nor port forms X^T X (absorbs the dropped gram-hessian row).",
+   "data.calibration — the paper says '128 sequences with context length size sampled from C4 training set' (line 175), not 2048 explicitly; reworded to context-length size (2048 for LLaMA)."
+  ]
+ }
+}

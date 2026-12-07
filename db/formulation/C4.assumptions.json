@@ -1,0 +1,126 @@
+{
+  "id": "C4",
+  "short": "ALPS",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer-wise reconstruction stands in for loss",
+      "text": "The full-model compression problem is split into one independent subproblem per linear layer, and a lower output reconstruction error of each layer is taken to mean a better pruned model. ALPS never measures or bounds how per-layer errors combine into the model loss.",
+      "kind": "explicit",
+      "evidence": "our method's superior ability to approximate the dense model's output at each layer translates to much better performance in the pruned model",
+      "consequence": "If layer errors interact or compound, the support with the lowest layer error is not the one with the lowest perplexity, and the 20-40 % lower layer error ALPS reports need not carry over to the model.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Squared output error is the right metric",
+      "text": "Layer quality is the plain Frobenius distance $\\|X\\widehat W - XW\\|_F^2$ between dense and pruned outputs on the calibration inputs, so every output coordinate and every token count equally (an isotropic curvature in the layer outputs).",
+      "kind": "explicit",
+      "evidence": "The quality of the solution for each subproblem is assessed by measuring the $\\ell_2$ error between the output of the dense layer and that of the pruned one, given a set of input activations.",
+      "consequence": "Output directions the downstream loss is sensitive to get the same weight as irrelevant ones, so the sparsity budget is spent reconstructing components that do not matter for perplexity.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Calibration windows match test statistics",
+      "text": "The kept weights are refit by least squares to the Gram matrix $X^\\top X$ of 128 random 2048-token windows from the first C4 shard, which presumes this Gram matrix reproduces the input statistics every layer sees at test time (WikiText2, PTB and C4 validation text).",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. (1) minimises $\\|X\\widehat W - XW\\|_F^2$ with $X$ built from 128 random C4 segments (Sec. 4, 'Models and datasets') and refits all kept weights to it, which presumes the calibration Gram matrix matches the test-time one; the paper never states that these segments are representative.",
+      "consequence": "The refit weights fit the calibration Gram rather than the test one; on text with different activation statistics the pruned layer's error exceeds what the objective reported, most at 70-90 % sparsity where the refit moves weights furthest.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Same sparsity for every layer",
+      "text": "The $\\ell_0$ budget $k$ of every layer is the same fraction of its entries, fixed from the global sparsity $s$; no layer is allowed to keep more weights than another in exchange for a sparser one elsewhere.",
+      "kind": "explicit",
+      "evidence": "For a given sparsity $s$, we set the $\\ell_0$ constraint $k$ in the pruning problem \\eqref{eq:admm1} to $\\lfloor N_{in}N_{out}s\\rfloor$.",
+      "consequence": "Sensitive layers are over-pruned and robust ones under-pruned, so at the same global sparsity the model loses more perplexity than a non-uniform allocation would.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Ridge toward dense weights is benign",
+      "text": "Problem (1) adds $\\tfrac{\\lambda_2}{2}\\|\\widehat W - W\\|_F^2$ to keep the pruned weights near the dense ones, assuming this does not move the solution materially from the minimiser of the pure reconstruction error ALPS is judged on (Table 1 reports only $\\|X\\widehat W - XW\\|_F^2/\\|X\\widehat W\\|_F^2$). The paper's $\\lambda_2 = 0.01\\operatorname{Tr}(X^\\top X)$ is $N_{in}$ times the code's $0.01\\times$ mean diagonal that the chain uses.",
+      "kind": "explicit",
+      "evidence": "we add a ridge term that penalizes the distance between $\\mathbf{W}$ and $\\widehat{\\mathbf{W}}$, preventing $\\mathbf{W}$ from diverging too far from the original weights.",
+      "consequence": "A large ridge (the paper's value is about $40\\times$ the mean Gram diagonal at $N_{in}=4096$) pulls the kept weights back toward their dense values and limits how much they can compensate for removed ones, so the solver minimises a different objective than the reconstruction error it is judged on.",
+      "tree_id": "R2"
+    }
+  ],
+  "solution": [
+    {
+      "label": "ADMM finds a near-optimal support",
+      "text": "Alternating the ridge W-step with the top-$k$ projection $P_k$ on the nonconvex $\\ell_0$ problem, started in the chain from $D = P_k$ of the scaled dense weights (a matrix-wide Wanda-like support; the paper starts from $D^{(0)} = \\widehat W$), is trusted to land on a support close to the best one. Theorem 1 only shows that $W^{(t)}, D^{(t)}$ converge to a common limit, not that this limit is a good solution of problem (1).",
+      "kind": "explicit",
+      "evidence": "Algorithm~\\ref{alg:admm} obtains a high-quality support by directly optimizing for an optimal subset of weights that contribute the most to recovering the dense model's output",
+      "consequence": "ADMM settles on a locally stable but globally poor support near its starting point, PCG then fits that support optimally, and the reconstruction error stays high with no bound on the gap to the $\\ell_0$ optimum.",
+      "tree_id": "Q9"
+    },
+    {
+      "label": "Support-driven rho schedule balances quality, speed",
+      "text": "Starting from $\\rho_0 = 0.1$ and multiplying $\\rho$ by 1.3, 1.2 or 1.1 every three iterations according to how many support entries flipped (the chain also divides $\\rho$ by 5, with a reset, until the flip rate first exceeds $0.005k$) is assumed to let ADMM explore supports while $\\rho$ is small and settle on a good one as $\\rho$ grows.",
+      "kind": "explicit",
+      "evidence": "This scheme allows our algorithm to explore and find a good support when $\\rho$ is small and to converge rapidly as $\\rho$ grows",
+      "consequence": "Growing $\\rho$ too fast freezes the support near the initial projection; growing it too slowly leaves the support flipping, as in the fixed $\\rho = 0.3$ run of App. B.2.1 that never converges.",
+      "tree_id": "Q11"
+    },
+    {
+      "label": "Support frozen, then weights refit",
+      "text": "Once ADMM stops, the support $\\mathcal S$ is read off the thresholded primal iterate (chain: $B = P_k(B)$) and never revisited; refitting the kept weights by least squares on $\\mathcal S$ is assumed to only improve on the ADMM iterate, although $\\mathcal S$ was chosen under the penalty with $W^{(t)} \\neq D^{(t)}$.",
+      "kind": "explicit",
+      "evidence": "The PCG method in Algorithm \\ref{alg:pcg} efficiently solves the reconstruction problem on a fixed support, further reducing the reconstruction error.",
+      "consequence": "If the support chosen under the penalty is not the right one for freely refit weights, the refinement only polishes a bad support; the error floor is set by ADMM and the two stages cannot correct each other.",
+      "tree_id": "Q12"
+    },
+    {
+      "label": "Inputs from already-pruned prefix",
+      "text": "The calibration input $X$ of a layer is the output of the already pruned prefix, and the target is the dense layer's output $X\\widehat W$ on that drifted input rather than the dense model's original output. The paper says the previous $\\ell-1$ pruned layers; the chain feeds all seven linears of block $b$ from pruned blocks $1,\\dots,b-1$ while block $b$ is still dense, so o_proj sees dense q/k/v outputs and down_proj dense up/gate outputs.",
+      "kind": "explicit",
+      "evidence": "For layer $\\ell$, the input activation matrix $\\mathbf{X}$ in \\eqref{eq:admm1} is set as the output of the previous $\\ell-1$ pruned layers on $N$ calibration samples.",
+      "consequence": "Errors made in earlier layers are baked into every later layer's target and never corrected, so the pruned model's outputs drift from the dense model's as depth grows while each layer's reported error stays small.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Diagonal rescaling equalises channel curvature",
+      "text": "ADMM runs on the equivalent problem in $W' = E^{-1}W$ with $E = \\operatorname{Diag}(X^\\top X + \\lambda_2 I)^{-1/2}$, which the paper says only gives better scaling and convergence. In these coordinates the isotropic penalty and $P_k$ rank entries by $|W_{ij}|\\sqrt{H_{ii}}$ (weight times input-channel norm), so the diagonal of $H$ is trusted to stand for each channel's curvature.",
+      "kind": "explicit",
+      "evidence": "It only modifies the updates within Algorithm \\ref{alg:admm} and can lead to a better convergence rate in practice.",
+      "consequence": "If the diagonal does not capture the curvature (strongly correlated or outlier input channels), the scaled top-$k$ keeps favouring weights of high-norm channels, so ADMM starts from and stays near a Wanda-like support biased toward them, or converges slowly.",
+      "tree_id": "Q10"
+    },
+    {
+      "label": "No flips for three iterations means converged",
+      "text": "ADMM stops once $\\operatorname{Supp}(D)$ has not changed over three iterations ($s_t = 0$) and treats that support as final; the chain applies this rule only after the flip rate has once exceeded $0.005k$ and also stops at $t \\ge 30$ with flip rate below $3\\times 10^{-4}$ or at 300 iterations. Theorem 1 is the only backing and needs a non-decreasing $\\rho_t$ (Lemma 2) with $\\sum_t 1/\\rho_t < \\infty$, which the paper's schedule meets but the chain's divide-by-5 steps and $10^6$ cap do not.",
+      "kind": "explicit",
+      "evidence": "If $s_t=0$, it indicates that $\\rho$ is sufficiently large and the support has stabilized.",
+      "consequence": "A transient freeze or the iteration cut-off ends ADMM on a support that would still have changed, and PCG then refines that unconverged support."
+    },
+    {
+      "label": "Ten PCG iterations reach the optimum",
+      "text": "Ten conjugate-gradient iterations with masked residuals (preconditioner $\\operatorname{Diag}(H)$, which is the identity in the chain's rescaled coordinates; early stop at relative residual $10^{-4}$) are assumed to get within a negligible margin of the exact least-squares weights on $\\mathcal S$ for every column, despite correlated input channels.",
+      "kind": "explicit",
+      "evidence": "our PCG method achieves errors comparable to the optimal solution but is 20x-200x faster",
+      "consequence": "Under-converged CG leaves residual error on the support, worst when $H$ restricted to the support is ill conditioned, so the kept weights are not the least-squares optimum the formulation calls for (1.24e-2 vs 1.10e-2 backsolve at 50 % in Table 1).",
+      "tree_id": "Q13"
+    },
+    {
+      "label": "Hyper-parameters transfer across models, sparsities",
+      "text": "$\\rho_0 = 0.1$, the flip thresholds $0.1k$ and $0.005k$, the factors 1.3/1.2/1.1, the ridge $\\lambda_2 = 0.01\\operatorname{Tr}(X^\\top X)$ and 10 PCG iterations are set once and used unchanged for OPT-1.3B to 30B, LLaMA2 and LLaMA3 at 40-90 % and N:M sparsity.",
+      "kind": "implicit",
+      "evidence": "implicit: App. B.1 ('Hyperparamter choice') fixes one $\\rho_0$, one step function for $\\rho$, one $\\lambda_2$ and one PCG iteration count for every experiment, with no per-model or per-sparsity tuning reported beyond the fixed-$\\rho$ comparison of App. B.2.1.",
+      "consequence": "On a model whose activation scale or Gram spectrum differs, the schedule freezes the support too early or never meets the stop rule within the iteration budget, and 10 PCG steps leave a larger residual."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [],
+    "relabelled": [
+      "Summable 1/rho_t makes iterates converge -> No flips for three iterations means converged — skeptic right: the solver relies on the stop rule, stated verbatim in App. B.1 ('If $s_t=0$, it indicates that $\\rho$ is sufficiently large and the support has stabilized.'); Lemma 2 (used in Theorem 1's proof) needs a non-decreasing $\\rho_t$, which the chain's divide-by-5 (paper_vs_code, code.py) breaks. Noted that the paper's own schedule does satisfy Theorem 1; the asymptotic theorem is kept only as the backing.",
+      "Ridge toward dense weights is benign — text reworded: grep finds no invertibility or 'harmless' claim in the paper, only the anti-divergence purpose; the paper's $\\lambda_2 = 0.01\\operatorname{Tr}(X^\\top X)$ is $N_{in}$ times the code's 0.01 x mean diagonal (code.py line 151), about 40x the mean diagonal at $N_{in}=4096$. Evidence, R2 and consequence kept.",
+      "Diagonal rescaling equalises channel curvature — text and consequence reworded: the paper only claims 'better scaling' and 'a better convergence rate in practice'; the curvature reading is the chain's Q10. Draft consequence had the direction backwards: unscaled $P_k$ ranks by raw $|W|$, the scaled one by $|W_{ij}|\\sqrt{H_{ii}}$ and so favours high-norm channels. Label, evidence and Q10 kept.",
+      "Inputs from already-pruned prefix — moved from formulation to solution: the brief lists 'early layers' outputs feed later layers' as a solution assumption and it is how the sequential pass of App. B.1 builds $X$, not part of Eq. (1); added the chain detail (I4, code.py driver) that block $b$'s seven linears get inputs from pruned blocks $1..b-1$ while block $b$ is still dense.",
+      "Calibration windows match test statistics — trimmed the 'does not overfit' clause (sample sufficiency is a solver-side matter); evaluation sets checked against Sec. 4 (WikiText2, PTB, C4 validation).",
+      "Support-driven rho schedule balances quality, speed — evidence switched to the more direct verbatim Sec. 3.2 fragment 'This scheme allows our algorithm to explore and find a good support when $\\rho$ is small and to converge rapidly as $\\rho$ grows'; text notes the chain's divide-by-5 reset before the first flip rate above $0.005k$.",
+      "ADMM finds a near-optimal support — text notes the chain's start $D = P_k$(scaled $\\widehat W$), a Wanda-like support, versus the paper's $D^{(0)} = \\widehat W$ (Algorithm 1).",
+      "Ten PCG iterations reach the optimum — text notes the preconditioner $\\operatorname{Diag}(H)$ is the identity in the chain's rescaled coordinates (unit-diagonal Gram) and the early stop at relative residual $10^{-4}$; Table 1 numbers 1.24e-2 vs 1.10e-2 re-checked."
+    ]
+  }
+}

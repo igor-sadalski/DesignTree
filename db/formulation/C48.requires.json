@@ -1,0 +1,94 @@
+{
+  "id": "C48",
+  "short": "MRP",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: a greedy loop of closed-form block outlier ratios and Wanda per-row top-k on the current sparse model. The paper's LoRA recovery (30,000 C4 training tokens on the 'MRP + Wanda' LLaMA2-13B model, Sec. 5.3 'Scratch Training vs. Pruning') is a separate post-pruning experiment, not part of Algorithm 1 and not ported.",
+    "evidence": "This iterative process is repeated until the global sparsity reaches the target. ... $\\hat{M} = P(\\hat{M},\\mathbf{R})$ ... The sparse model was fine-tuned using just 30,000 tokens from the C4 training dataset. As shown in Table \\ref{tab:dense}, the model pruned by ``MRP + Wanda\" achieved performance comparable to LLMs from scratch training and even slightly outperformed it after LoRA fine-tuning"
+  },
+  "quantities": [
+    {
+      "tag": "search",
+      "where": "solution",
+      "detail": "Greedy (not evolutionary) allocation loop over the per-block sparsity vector: after a dense threshold pass and a uniform sequential pre-prune at $r_0 = s - 0.2$, each iteration pushes the 128 calibration windows through the whole current sparse model, computes one outlier ratio per decoder block, picks $b^* = \\arg\\min_b o_b$ among blocks below $s_{\\max} = 0.75$, raises $s_{b^*}$ by $\\max(s_0\\alpha^t, s_{\\min})$ ($s_0 = 0.20$, $s_{\\min} = 0.05$, $\\alpha = 0.95$) and re-prunes that block with Wanda; about 100 iterations on LLaMA-7B at 50 % (code docstring, DEVIATIONS 5), 16.6 min of LRL time on A100s for LLaMA2-7B in the paper (tab:time), against a single calibration pass for one Wanda run; no loss or perplexity is evaluated inside the loop.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "MRP iteratively prunes in the most redundant layers, thereby making the layerwise redundancy as uniform as possible. Specifically, at each iteration, we calculate the Layerwise Redundancy Level (LRL) based on the C4 dataset ... Then we prune at the layers with the highest redundancy level. This iterative process is repeated until the global sparsity reaches the target. ... we measured the accumulated time spent per iteration on LRL computation using NVIDIA A100 GPUs. The results indicate that the maximum computation time can reach approximately one hours."
+    },
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "MRP w. SparseGPT variant only (not ported): at each iteration, after the measuring pass (which scores outliers with the Wanda metric $|W_{ij}|\\,\\|X_j\\|_2$ even in this branch), the released code re-runs the model block by block up to the picked block $b^*$ and re-applies SparseGPT's OBS prune-and-update with the Cholesky-factored inverse of $H$ (lib/sparsegpt.py fasterprune: cholesky, cholesky_inverse) to every linear in blocks $1..b^*$ (wanda.py prune_sparsegpt_outlier_srp: 'if i > prune_index and it !=0: break', then fasterprune per block), not only to the picked block; that is $b^*$ blocks per iteration, so a full Algorithm 1 run costs many full SparseGPT passes. Our Wanda chain never forms or inverts $H$.",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "we incorporate MRP directly into three metrics, including Magnitude, Wanda, and SparseGPT. The only distinction between these variants lies in their layerwise sparsity ratios. ... Since different pruning metrics affect the non-outlier ratio differently, the layerwise sparsity obtained by MRP varies across different pruning metrics. ... SparseGPT \\cite{frantar2023sparsegpt} introduces an effective Hessian matrix estimation technique in large-scale models."
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Full-model calibration forward passes over 128 x 2048-token C4 windows capturing the inputs $X$ of the 7 linears of every decoder block: (a) one dense pass to freeze the block thresholds $\\tau_b = M\\bar A$, (b) one sequential pre-pruning pass, (c) one pass through the CURRENT sparse model per greedy iteration (about 100 on LLaMA-7B) for the outlier ratios and the re-prune scores; the formulation's $D_b$ is itself defined on the sparse model's inputs. The chain keeps the calibration activations on the GPU next to the weights (2 x 2.1 GB) because of the many passes (code: measure, _run_with_stats, core.capture_inputs). About 100 full-model calibration passes is two orders of magnitude above one Wanda run and is the cost driver behind the paper's LRL time.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "For a layer with input $\\mathbf{X} \\in \\mathbb{R}^{N \\times C_{in}}$ and weight $\\mathbf{W}\\in \\mathbb{R}^{C_{out} \\times C_{in}}$, its redundancy level is ... In this algorithm, the layerwise redundancy is recalculated at each iteration, with redundancy quantified using the non-outlier ratio. This design accounts for the impact of previous pruning operations on the non-outlier. ... Total Time & 9.51 & 16.6 & 20.93 & 53.04 ... Although the iterative computation of LRL is time-consuming, it is a one-time process"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "solution",
+      "detail": "MRP w. SparseGPT variant only: $H = XX^\\top$ per linear layer, accumulated over the 128 calibration windows on the current sparse model; at each iteration the released code accumulates it for every block up to and including the picked block $b^*$ (wanda.py prune_sparsegpt_outlier_srp, SparseGPT.add_batch hooks), not only for the re-pruned block. Our Wanda-based chain does not compute it.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "implicit: 'SparseGPT prunes unimportant weights and reconstructs layerwise outputs' and 'we incorporate MRP directly into three metrics, including Magnitude, Wanda, and SparseGPT'; the paper never writes $H$ itself."
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "Per-input-channel $\\ell_2$ norms $\\|X_j\\|_2$ of every linear layer's input (code: squared norms 'sqnorm' accumulated in fp32 as the mean over windows of the token-summed squares), recomputed on the current sparse model at every pass: on the dense model for the thresholds $\\tau_b$, on the pruned prefix for the pre-prune scores, and each iteration for both the outlier scores $A_{ij} = \\|X_j\\|_2 |W_{ij}|$ and the Wanda re-prune scores of the picked block; cheap per pass, the pass count is costed under forward-activations.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "$\\mathbf{A}_{i j}=$ $\\left\\|\\mathbf{X}_j\\right\\|_2 \\cdot\\left|\\mathbf{W}_{i j}\\right|$ is the outlier score of weight $\\mathbf{W}_{ij}$, $\\mathbb{I}(\\cdot)$ is the indicator function, and M=5(original settings)."
+    },
+    {
+      "tag": "other",
+      "where": "both",
+      "detail": "Block redundancy / outlier ratio: per decoder block, the count of Wanda scores $A_{ij}$ above $M \\bar A$ ($M = 5$) over the 7 linears, recomputed at every iteration; the formulation's objective is the max-min gap of the resulting $D_b = 1 - \\#\\{A_{ij} > M\\bar A\\}/n$ and the solution takes its arg max. Our port follows the released code: the threshold $\\tau_b$ is frozen on the dense model (accumulated in fp64), the count is divided by the surviving weights $(1-s_b)n_{\\text{blk}}$ (Eq. 1 divides by all weights) and scaled by 100, and the block with the lowest ratio is picked (code: measure, _metric).",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "$D=1-\\frac{\\sum_{i=1}^{C_{\\text {out }}} \\sum_{j=1}^{C_{in }} \\mathbb{I}\\left(\\mathbf{A}_{ij}>\\mathbf{M} \\cdot \\overline{\\mathbf{A}}\\right)}{C_{in} C_{out }}$ ... We quantify the non-uniformity of layerwise redundancy level as the gap between the maximum and minimum redundancy levels (Max-Min). ... Note that we assign a distinct sparsity ratio for each Transformer block instead of each layer, which follows OWL."
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "both",
+      "detail": "The pre-pruning pass is ordinary sequential Wanda: block $b$'s inputs come from the calibration windows pushed through the already-pruned blocks $1..b-1$ (block $b$ still dense, harness seq_loop). Every later measuring pass likewise runs block by block through the current sparse model, so block $b$'s norms and outlier ratio reflect all earlier pruning, and the picked block is re-pruned on those same inputs (code: T['seq_loop'], measure).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "The layerwise redundancy level in the sparse model should be as uniform as possible. ... This design accounts for the impact of previous pruning operations on the non-outlier. Since different pruning metrics affect the non-outlier ratio differently, the layerwise sparsity obtained by MRP varies across different pruning metrics."
+    }
+  ],
+  "data": {
+    "calibration": "C4 (paper: 'The LRL is calculated based on the C4 dataset'; window count not stated in the paper; released code default --nsamples 128 with seqlen=2048 in get_loaders); our chain: N = 128 random 2048-token C4 train windows (seed 0), the same windows reused for the dense threshold pass, the sequential pre-prune pass and every iteration's measuring pass",
+    "beyond_calibration": null
+  },
+  "harness_summary": "MRP w. Wanda needs Wanda's machinery inside a greedy loop: one dense calibration pass to freeze per-block outlier thresholds, one sequential Wanda pre-prune pass, then roughly 100 iterations that each push the 128 calibration windows through the whole current sparse model to refresh per-channel input norms, count per-block outliers to pick the most redundant block, and re-prune that block with Wanda; no Hessian, no gradients and no training, with the Hessian entries belonging only to the unported MRP w. SparseGPT variant.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "training.evidence — accepted: 'All models were pruned without fine-tuning using Wanda' is from the vision/multimodal paragraph (ConvNeXt, DeiT, LLaVA), so it is replaced by Sec. 4.1 / Alg. 1 text ('This iterative process is repeated until the global sparsity reaches the target.', '$\\hat{M} = P(\\hat{M},\\mathbf{R})$'); the 30,000-token LoRA fragment stays to show the fine-tuning is a separate Sec. 5.3 experiment; level stays none.",
+      "search — kept; only the unsourced 'well under a minute for one Wanda run' is replaced by 'a single calibration pass for one Wanda run' and the 16.6 min is tied to tab:time.",
+      "hessian-inverse — accepted after checking papers/MRP/code/wanda.py 911-965: the loop breaks only when i > prune_index and calls fasterprune for every block i <= prune_index, so OBS with the Cholesky inverse (lib/sparsegpt.py 64-66) is re-solved for blocks 1..b* each iteration, not only for the picked block; detail rewritten (hedged to 'b* blocks per iteration' instead of 'about L/2' since b* depends on which block is picked); evidence gains the Sec. 4.2 'pruning metrics affect the non-outlier ratio differently' sentence; the related-work Hessian sentence is kept because it is the paper's only link between SparseGPT and the Hessian. Cost expensive, per layer, chain_uses false unchanged.",
+      "gram-hessian — accepted: SparseGPT.add_batch hooks are registered for every block up to and including prune_index in each iteration (wanda.py 911, 940-949), so H is re-accumulated for blocks 1..b*, not only the re-pruned block; detail rewritten, other fields kept.",
+      "forward-activations — accepted: cost moderate -> expensive (about 100 full-model calibration passes, the 16.6 min LRL time in tab:time for LLaMA2-7B), tab:time and 'time-consuming ... one-time process' fragments added; placed third, after hessian-inverse rather than second as the critique suggested, because the unported SparseGPT variant re-solves OBS for b* blocks per iteration on top of the same passes and so costs more; both are expensive.",
+      "sequential-propagation — accepted: where solution -> both, since the formulation's $D_b$ is the redundancy of block b in the sparse model and needs inputs propagated through the already-pruned blocks; Principle 3 fragment added.",
+      "data.calibration — added the released-code default (main.py --nsamples 128, seqlen=2048) next to the paper's unstated window count."
+    ]
+  }
+}

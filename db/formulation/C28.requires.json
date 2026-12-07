@@ -1,0 +1,95 @@
+{
+ "id": "C28",
+ "short": "LoSA",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "global",
+  "what": "Five rounds of LoRA fine-tuning of support-masked low-rank adapters $(A_k, B_k)$ on every decoder linear layer, base weights frozen, with (Paged) AdamW at lr $2\\times10^{-4}$, linear schedule with 30 % warm-up, gradient clip 0.3 and dropout 0.1, on a random 10K subset of Alpaca-GPT4 in the paper (1,000 samples in rounds 1-4 and 6,000 in round 5, 1,250 optimiser steps of 4 x 2 sequences; about 45 min on one A100 for Wanda masks) and, in our chain, on the 128 C4 calibration windows cut into 1,024 chunks of 256 tokens; the causal LM loss is back-propagated through the whole model, and our port's whole run takes 2,051 s end to end on one H100 with a peak of 16.8 GB GPU (against 85 s for our Wanda port, C2).",
+  "evidence": "During the fine-tuning process, we employed the Paged AdamW optimizer \\citep{dettmers2024qlora}, setting a maximum gradient norm of 0.3. The learning rate followed a linear learning rate schedule and set the learning rate to be $2\\times 10^{-4}$. | We set the fine-tuning steps $T=5$ and initial average rank $\\Omega^{1}=6$."
+ },
+ "quantities": [
+  {
+   "tag": "global-training",
+   "where": "solution",
+   "detail": "Five rounds ($T = 5$) of end-to-end LoRA fine-tuning of the whole LLaMA-7B: every decoder linear carries factors $B_k \\in \\mathbb R^{d_{out}\\times 8}$, $A_k \\in \\mathbb R^{8\\times d_{in}}$ whose product (first $r_b$ columns) is masked to the current sparse support and scaled by $\\alpha/R = 2$; the causal LM loss is minimised by AdamW (lr $2\\times10^{-4}$, wd $10^{-3}$, 30 % warm-up then linear decay, batch 4 x 2 accumulation, fresh optimiser each round) for 1,000 samples in rounds 1-4 and 6,000 in round 5, i.e. 1,250 optimiser steps (2,500 micro-steps) over 10,000 samples (about 2.56M tokens of 256-token chunks in our chain, about 10x the 262K calibration tokens; 10K Alpaca-GPT4 samples of up to 1,024 tokens in the paper). Only the LoRA factors are updated (about 20 M dense parameters at width 8, 7 linears x 32 blocks; the paper counts $20.28\\times(1-s)$ M effective ones after masking): the backward pass yields gradients w.r.t. the adapters only (base weights frozen, no gradient w.r.t. weights, masks or inputs is kept, and none feeds a mask, rate or rank), the global gradient norm over the adapter parameters is clipped at 0.3, and with whole-block gradient checkpointing under bf16 autocast every micro-step is a forward, a recomputed forward and a backward through all 32 blocks (roughly 40 calibration-forward equivalents over the five rounds). The paper reports 45.34 min and 53.92 GB on one A100 80GB with Wanda masks (73.91 min with SparseGPT masks); our port takes 2,051 s end to end on one H100 with a peak of 16.8 GB GPU, against 85 s for our Wanda port (C2). The adapters are merged into the sparse weights before each round's pruning, unmerged for training, and merged for good at the end.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "requiring only \\textbf{45 minutes} of fine-tuning on \\textbf{a single} NVIDIA A100 80GB GPU | since LoSA performs $T=5$ rounds of sparsification and calculates layer-wise sparsity rates and rank allocation, it takes more time for fine-tuning | setting a maximum gradient norm of 0.3 | Sparse low-rank adaptation is merged into sparse LLM weight to obtain the final sparse LLM. | code: finetune (loss.backward under gradient checkpointing, clip_grad_norm_ over the LoRA parameters)"
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "Outputs $D_b$ of every dense decoder block on all 128 x 2048 calibration tokens, computed once at the start (adapters are zero, so the merged model is the dense model) and kept in host memory in fp16 (32 x 128 x 2048 x 4096 x 2 B, about 69 GB for LLaMA-7B) together with their per-hidden-channel column norms $\\|D_{b,:,c}\\|_2$ floored at $10^{-12}$; in every round and for every block the pruned block's output $O_b^{(t)}$ is compared with $D_b$ to give the relative reconstruction error $\\mathcal E_b = \\frac1d\\sum_c \\|D_{b,:,c}-O_{b,:,c}^{(t)}\\|_2^2/\\|D_{b,:,c}\\|_2^2$ that sets the rank $r_b^{(t)}$. The formulation's objective is the same dense-vs-sparse output discrepancy stated per linear layer. The paper reports 46 s for the reconstruction errors on LLaMA-2-7B: the compute is one dense forward, the cost is the memory.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "Our objective is to minimize the difference in output between each layer of a sparse LLM and its corresponding dense counterpart. | The notation $(\\mathcal{L}_{1}, \\mathcal{L}_{2}, \\ldots, \\mathcal{L}_{n})$ denotes the reconstruction errors for $n$ layers | computing the reconstruction error takes only 46 seconds on an NVIDIA A100 80GB GPU"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "In each of the $T = 5$ rounds the 128 calibration windows are pushed block by block through the already-pruned prefix of the merged model $W + \\Delta W$: block $b$ runs once with hooks to collect the Wanda input norms of its 7 linears, is pruned to rate $s_b^{(t)}$, then runs again to produce $O_b^{(t)}$ (for $\\mathcal E_b$) and the next block's inputs; weights zeroed in an earlier round stay zero. In all this is about 11 block-by-block sweeps (one dense, then per round a 64-window CKA sweep and a 128-window prune sweep with two runs per block), about 7 Wanda-run equivalents, none of which can be parallelised across blocks. The paper does not state the processing order; it follows from the Wanda/SparseGPT procedure the masks come from.",
+   "cost": "moderate",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: prune_pass (pruned-stream inputs, inps/outs swapped after each pruned block; official lib/prune.py prune_wanda 347-417)"
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Representation mutual information between every pair of decoder blocks as linear CKA (normalised HSIC) of the block inputs, recomputed in every round on the merged model: per block the $N_c \\times N_c$ sample Gram $G_b = F_b F_b^\\top$ of the flattened inputs $F_b \\in \\mathbb R^{64 \\times (2048 \\cdot 4096)}$ over the first 64 windows (one $64 \\times 8.4\\mathrm{M} \\times 64$ fp32 product per block, no layer inputs stored), double-centred, then the 32 x 32 matrix $\\operatorname{tr}(\\tilde G_b \\tilde G_l)/(\\|\\tilde G_b\\|_F\\|\\tilde G_l\\|_F)$, off-diagonal row sums $\\tau_b$ normalised to sum 1 and importances $p_b = e^{-\\beta\\tau_b}$; then the linear program $\\min_s p^\\top s$ s.t. mean $s = \\Theta^t$ with box $|s_b - \\Theta^t| \\le \\delta_t$ (solved exactly by lowering the largest-$p_b$ blocks to the lower bound; the official code calls scipy SLSQP), and the rank allocation $r_b = \\operatorname{round}(\\mathcal E_b L \\bar r_t / \\sum_l \\mathcal E_l)$ clipped to $[1, 16]$, corrected by $\\pm 1$ to the exact budget, and then capped at the LoRA width $R = 8$ ($\\min(r, R)$ in prune_model). The formulation states $p_i = e^{-\\sum_{j \\ne i} I(X_i, X_j)}$ and the LP as its constraint on $s$. The paper measures 48 s (LSR) and 46 s (SRA) on LLaMA-2-7B and 332 s / 321 s on 70B.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "The end-to-end time to compute the layer-wise sparsity of LLaMA-2-7B \\citep{touvron2023llama2} is only 48 seconds using one NVIDIA A100 80GB GPU | determining the layer-wise sparsity rate is transformed into a linear programming problem | LSR &48&34&74&140&332 | SRA & 46&32&71&132&321"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Wanda statistics per linear layer and per round: the per-input-channel sum of squares of the layer's inputs on the pruned-prefix stream, accumulated by forward hooks over all 128 x 2048 tokens, divided by the 128 windows and square-rooted (the Wanda official scaler_row convention, a constant factor away from the RMS; same per-row ranking) and multiplied by $|w_{ij}|$ of the merged weight $W + \\Delta W$; the $\\lfloor s_b^{(t)} d_{in} \\rfloor$ smallest scores per row are zeroed (stable fp32 sort), so the mask is the Wanda mask of the adapted weight at the block's LP rate. The paper's alternative SparseGPT branch would replace these norms by the layer Gram $H = XX^\\top$ and its Cholesky inverse (not ported).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Get sparse mask $\\boldsymbol{M}^t$ of $\\boldsymbol{W^{t}+B^{t}A^{t}}$ through SparseGPT or Wanda; | code: prune_pass (W.abs() * sqrt(sq / len(inps)))"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Calibration forward passes over 128 random 2048-token C4 training windows (official seed 4, ours seed 0), captured at decoder block 0 and run block by block: once dense for the targets $D_b$, and in every round a 64-window pass for the CKA Grams and a 128-window pass whose per-linear forward hooks deliver the inputs $X$ for the Wanda norms (consumed on the fly, never stored); the formulation's objective $\\|W_i X_i - (M_i \\odot (W_i + B_i A_i)) X_i\\|_2^2$ is stated on the same inputs. About 11 block-by-block sweeps in all (one dense, then per round a 64-window CKA sweep and a 128-window prune sweep with two runs per block), about 7 Wanda-run equivalents.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "We utilized the same calibration dataset as SparseGPT \\citep{frantar2023sparsegpt} and Wanda \\citep{sun2023simple}, which consists of 128 sequences sampled from the C4 training set \\citep{raffel2020exploring} for sparsification."
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "The paper fine-tunes on a random 10K-sample subset of the Alpaca-GPT4 instruction dataset (tokenised with BOS/EOS, padded, grouped by length, max 1,024 tokens; 1,000 samples per round in rounds 1-4 and 6,000 in round 5 in the official code): training data beyond the 128 C4 calibration windows. Our chain uses no extra data and instead cuts the 128 windows into 1,024 chunks of 256 tokens, reshuffled when exhausted (each token seen about 10 times), so the paper's zero-shot instruction-following claims are out of scope.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "We randomly sampled a 10K subset from the Alpaca-GPT4 \\citep{peng2023instruction} to construct our fine-tuning dataset. | All experiments are conducted with a fixed set of 10K fine-tuning samples."
+  }
+ ],
+ "data": {
+  "calibration": "Paper: the SparseGPT/Wanda set of 128 sequences sampled from the C4 training set, used for the masks, the reconstruction errors and (first 64 windows in the official code) the CKA feature maps; our chain: 128 x 2048-token C4 train windows, seed 0, dense targets and Wanda norms on all 128, CKA on the first 64.",
+  "beyond_calibration": "Paper: a random 10K subset of Alpaca-GPT4 (instruction data) for the five rounds of LoRA fine-tuning; our chain: none, the 128 C4 windows cut into 256-token chunks serve as the fine-tuning stream."
+ },
+ "harness_summary": "A harness must afford end-to-end LoRA fine-tuning of the whole model (five rounds of AdamW on support-masked adapters of every decoder linear, each step a full forward + backward with gradient checkpointing, 10K samples, about 45 min on an A100 for 7B in the paper, 2,051 s on one H100 for our port) and, per round, a sequential 128-window Wanda pass on the merged weights with per-channel input norms, a 64-window CKA pass over block inputs feeding an exact linear program for the block sparsity rates, and the relative reconstruction error of every pruned block against dense block outputs stored once (about 69 GB of host memory for 7B); no Hessian or inverse unless the paper's SparseGPT mask branch is chosen, no search, no teacher logits, and in the paper 10K instruction samples beyond calibration.",
+ "review": {
+  "dropped": [
+   "gradients — skeptic right: the only backward pass is the optimiser step of the end-to-end LoRA fine-tuning already tagged global-training (whose definition includes gradients through the whole model); no gradient is a pruning score, mask, rate or rank signal (masks from Wanda, rates from CKA + LP, ranks from reconstruction error), and the brief tags each quantity once. Its facts (adapter-only gradients, clip 0.3, whole-block checkpointing) moved into global-training; its cost estimate was also off (2.56M tokens is about 10x the 262K calibration tokens, roughly 40 forward-equivalents with checkpointing, not 20x)."
+  ],
+  "added": [],
+  "changed": [
+   "global-training — removed '214 s for a plain Wanda run' (grep finds no 214 in the paper; our Wanda port C2 takes 85 s on the H100, results/Wanda__llama-7b__unstructured__sp50__seed0.json) and added our measured cost (2,051 s end to end, peak 16.8 GB, results/LoSA__llama-7b__unstructured__sp50__seed0.json); replaced 'about 20 M x (1-s) parameters' by about 20 M dense parameters (code: A and B are dense nn.Parameters, 7 x 32 x rank 8 = 19.99 M) with the paper's $20.28\\times(1-s)$ M effective count noted; folded in the backward-pass facts from the dropped gradients entry. Tag, cost, scope, where and chain_uses unchanged.",
+   "sequential-propagation — skeptic right: 'conceptualize ... as a layer-wise reconstruction problem' states a per-layer objective and 'We perform $T$ steps of sparsity and fine-tuning' the round count, neither the order; evidence is now code: prune_pass only. Dropped the unsupported '214 s on an A100' and restated the count as about 11 sweeps, about 7 Wanda-run equivalents (0.5 dense + 5 x (0.25 CKA + 1 prune) = 6.75).",
+   "activation-norms — normaliser corrected: code divides the per-channel sum of squares by len(inps) = 128 windows (official scaler_row), not the token count N; constant factor, same per-row ranking and mask. Code evidence string updated to match.",
+   "other — added the cap of allocated ranks at the LoRA width R = 8 (min(r, R) in prune_model), as the skeptic suggested; tag, cost and evidence unchanged.",
+   "forward-activations — pass count reworded to match sequential-propagation (about 11 sweeps, about 7 Wanda-run equivalents); otherwise kept as the skeptic advised.",
+   "training — added our measured cost (2,051 s on one H100, peak 16.8 GB, against 85 s for our Wanda port) to 'what'; level stays global as the skeptic confirmed."
+  ]
+ }
+}

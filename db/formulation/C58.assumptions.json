@@ -1,0 +1,148 @@
+{
+ "id": "C58",
+ "short": "TRIM",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Layer output cosine tracks model loss",
+   "text": "Each linear layer's row allocation is scored by the flattened cosine $\\cos(WX,\\hat W(S)X)$ between dense and pruned outputs on calibration inputs, so a higher layer cosine is taken to mean a better pruned model; the cosine ignores output scale and weights rows by their dense squared norm.",
+   "kind": "explicit",
+   "evidence": "both Cosine metrics offer a robust balance between accuracy and reliability across diverse pruning scenarios",
+   "consequence": "Where cosine and loss disagree the allocation optimises the wrong target: with MSE as the layer metric the paper gets 142.81 instead of 162.33 perplexity on LLaMA-2-13B at 80 % and 29.62 instead of 32.51 on OPT-6.7B at 70 %."
+  },
+  {
+   "label": "Row ratios average to layer target",
+   "text": "The only freedom is a per-row ratio vector $S\\in[0,1]^D$ with $\\frac1D\\sum_i S_i=T$ (Eq. 1): rows trade sparsity inside one layer, while the layer total stays at the target $T$ handed down by the layer-wise allocator.",
+   "kind": "explicit",
+   "evidence": "While the individual sparsity ratios \\(S_i\\) can vary, they must collectively satisfy the target sparsity \\(T\\) for the layer.",
+   "consequence": "A layer whose target $T$ is too high stays too sparse in total and TRIM can only move that damage between its rows: on LLaMA-2-7B at 80 % AlphaPruning's layer targets give 1558.41 perplexity and 1527.01 with TRIM, against 406.20 with OWL's targets alone.",
+   "tree_id": "Q995"
+  },
+  {
+   "label": "Wanda picks weights; kept weights frozen",
+   "text": "For a given $S_i$, row $i$ loses its $\\lfloor S_iN\\rfloor$ lowest Wanda scores $|W_{ij}|\\,\\|X_{j,:}\\|_2$ and the surviving weights keep their dense values, so the pruned layer $\\hat W(S)$ is a fixed function of $S$ and no reconstruction step is part of the problem.",
+   "kind": "explicit",
+   "evidence": "the original mechanism for selecting which weights to prune within that dimension (up to its assigned ratio) remains the same as the existing algorithm TRIM adapts.",
+   "consequence": "Error that an update of the kept weights could absorb stays in every layer, the per-output weakness against SparseGPT at high sparsity that the paper itself notes for Wanda."
+  },
+  {
+   "label": "OWL outlier ratio sets layer target",
+   "text": "The target $T$ of all seven linear layers of block $b$ is OWL's $s_b$, which falls as the block's share of Wanda scores above $M$ times the block mean rises; the formulation takes this outlier ratio as the measure of how much a block can lose.",
+   "kind": "explicit",
+   "evidence": "By assigning unique sparsity ratios to each layer, OWL avoids pruning layers that contain many \\textit{outlier positions}.",
+   "consequence": "A block whose fragility does not show in its outlier share gets too high a $T$ for all seven of its linear layers, and a block whose outliers overstate its fragility keeps budget that other blocks need.",
+   "tree_id": "Q17"
+  },
+  {
+   "label": "Layers' output errors do not interact",
+   "text": "Algorithm 1 takes one layer's $W$, $X$ and $T$ and maximises only that layer's own output cosine, block after block, and the paper takes these layer-local gains to carry over to the whole model; how a row's error passes through attention, the MLP nonlinearity and the residual stream into later layers and the logits is outside the problem.",
+   "kind": "explicit",
+   "evidence": "This targeted distribution of the available sparsity budget improves local (and global) pruning quality.",
+   "consequence": "Per-layer cosine gains need not lower perplexity: on LLaMA-2-7B at 80 % OWL+TRIM reaches 437.88 against 406.20 for OWL, although each layer's chosen $S$ is never worse than uniform on its own cosine.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Input channels uncorrelated (diagonal Gram)",
+   "text": "Keeping the largest $|W_{ij}|\\,\\|X_{j,:}\\|_2$ in a row minimises that row's output error $\\|(w_i-\\hat w_i)X\\|_2^2$ at ratio $S_i$ only if $XX^\\top$ is diagonal; the objective's cosine depends on the full Gram $XX^\\top$, off-diagonal entries included, so the Wanda row masks are presumed near-optimal for the cosine being maximised.",
+   "kind": "implicit",
+   "evidence": "implicit: Prune() in Alg. 1 ranks weights by the Wanda score, which ignores the off-diagonal entries of $XX^\\top$ that do enter $\\hat Y=W_{pruned}X$ and hence the cosine.",
+   "consequence": "With correlated channels the Wanda mask is not the best mask at any $S_i$: under the same per-output TRIM with OWL ratios the Hessian-aware SparseGPT score reaches 14.11 against 14.39 for Wanda on LLaMA-2-13B at 70 %.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Last-token outputs represent every position",
+   "text": "In the chain $Y=WX$ and $\\hat Y$ use only the final token (position 2047) of each 2048-token calibration window, so the objective presumes that preserving a layer's output at that one late position preserves it at every position, the first tokens included.",
+   "kind": "implicit",
+   "evidence": "implicit: I58 and the released code (layerwrapper.py line 43, inp[:, -1]) build the objective's $X$ from the last token of each window, while the paper speaks only of $L$ 'sample input activations' $X\\in\\mathbb R^{N\\times L}$; no other position enters $q$ or $c_i$.",
+   "consequence": "Rows whose damage shows mainly at other positions, such as the first (attention-sink) token, look intact in $c_i$ and receive extra sparsity, damage that the 128-column objective cannot see."
+  },
+  {
+   "label": "C4 calibration outputs represent test use",
+   "text": "Both $Y=WX$ and $\\hat Y$ are evaluated on C4 calibration windows, so preserving layer outputs on these inputs is presumed to preserve them on WikiText and on the zero-shot tasks.",
+   "kind": "implicit",
+   "evidence": "implicit: $X$ in Alg. 1 is built from the C4 calibration windows (Sec. 4, Baselines) and no evaluation text ever enters the objective.",
+   "consequence": "An allocation fitted to C4 can miss what the tasks need: at 80 % TRIM lowers the WikiText perplexity of Qwen2.5-3B (768.69 to 504.89) yet lowers its mean zero-shot accuracy (35.42 to 34.82).",
+   "tree_id": "P1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Equalising row cosines raises layer cosine",
+   "text": "Each iteration moves sparsity toward rows with high normalised cosine $c'_i$ and away from badly preserved rows, then re-centres to $T$ (Alg. 1 overwrites $S_i=\\alpha c'_i-\\overline{\\alpha c'}+T$; the chain accumulates $2\\alpha(c'_i-\\bar c')$), presuming that lower variance of the row cosines raises the flattened layer cosine.",
+   "kind": "explicit",
+   "evidence": "First, reducing the variance in post-pruning quality degradation across dimensions is beneficial for overall layer performance.",
+   "consequence": "The rule has no descent guarantee and ignores how fast each row's cosine falls with sparsity, so it can overshoot or strip budget from critical outlier-dense rows, which is why LLaMA layers fall back to a negative step about 40 % of the time.",
+   "tree_id": "Q1356"
+  },
+  {
+   "label": "Row cosine signals each row's damage",
+   "text": "The update ranks rows only by their own output cosine $c_i=\\cos(Y_{i,:},\\hat Y_{i,:})$, presuming it measures how much pruning hurts row $i$; the signal is blind to output scale and norm, so a row whose pruned output shrinks but keeps its direction counts as undamaged and gets more sparsity, and a low-norm row weighs as much as a high-norm one.",
+   "kind": "explicit",
+   "evidence": "Cosine Similarity generally demonstrates greater reliability",
+   "consequence": "A row signal that misjudges damage moves budget the wrong way: with row MSE instead of row cosine TRIM reaches 137.57 instead of 162.34 perplexity on LLaMA-2-13B at 80 %, and the paper finds the row metric matters more than the layer metric and that MSE can win 'for LLaMA models', the family the chain prunes."
+  },
+  {
+   "label": "Unimodal step-size sweep picks the sign",
+   "text": "Positive step sizes are tried in increasing order (chain: 0.01 to 0.16) and the sweep stops at the first one that does not improve $q_{best}$; negative steps (chain: $-0.01$ to $-0.04$) are tried only if no positive step beats uniform, so $q_{best}(\\alpha)$ is presumed unimodal on the grid and the sign settled by that one comparison.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3 stops the positive sweep at the first $\\alpha$ that does not improve $q_{best}$ and tries $\\alpha<0$ only when no positive $\\alpha$ beats uniform, which presumes $q_{best}(\\alpha)$ is unimodal on the grid and that one comparison settles the sign; the paper only claims this 'allows for better generalization across different model activation spaces', and its Limitations say the flexible learning rate addresses the tension 'but do not eliminate it'.",
+   "consequence": "A non-unimodal $q_{best}(\\alpha)$ ends the sweep at a local peak, and a layer that a negative step would serve better never tries one once any positive step barely beats uniform.",
+   "tree_id": "Q1357"
+  },
+  {
+   "label": "Ten iterations and best iterate suffice",
+   "text": "Every layer runs a fixed $K=10$ reallocation steps per step size and keeps the best visited iterate (uniform included), presuming the iterates pass near a good allocation within ten steps for every model, layer and sparsity. Min-max normalisation rescales $c'$ to $[0,1]$ at every step, so the step does not shrink as row cosines equalise and the iterates never settle: $K$ and best-iterate tracking, not convergence, decide the result.",
+   "kind": "explicit",
+   "evidence": "the iterative process is key, with performance improving significantly as k approaches our default of 10 before stabilizing.",
+   "consequence": "Too few steps stop short of a good allocation (Qwen2.5-14B at 70 %: 99.46 at $k=3$ and 66.70 at $k=6$ against 56.67 at $k=10$), while the mild rise past ten steps (59.98 at $k=25$) is no convergence failure, since best-iterate tracking cannot lower any one step size's best layer cosine, and rather points to the calibration cosine not tracking perplexity."
+  },
+  {
+   "label": "128 last tokens give reliable cosines",
+   "text": "Every row cosine $c_i$ and the layer cosine $q$ are computed from few output vectors (in the chain 128 columns per layer, one per calibration window), presuming these suffice to rank the sensitivities of thousands of rows and to compare candidate allocations.",
+   "kind": "implicit",
+   "evidence": "implicit: Lines 10-16 of Alg. 1 compute $q_k$ and $c_i$ from the $L$ columns of $X$ ($L=128$ in the chain); the paper only warns that per-dimension feedback 'might become less reliable or more noisy compared to layer-level aggregates'.",
+   "consequence": "Noisy $c_i$ move budget on sampling noise; Qwen2.5-14B's WikiText perplexity moves non-monotonically with calibration size (34.70, 33.06, 33.49, 32.72, 33.21 for 32 to 512 samples)."
+  },
+  {
+   "label": "95 % row cap stops calibration overfitting",
+   "text": "Row ratios are capped at 95 % (in code: clip to $[0,0.95]$, then re-centre to $T$ at every step), presuming this cap stops calibration noise from driving a row to complete removal and that clipping rarely breaks the mean constraint.",
+   "kind": "explicit",
+   "evidence": "To prevent this overfitting from happening, we limit the sparsity that any dimension can experience to at most 95\\%.",
+   "consequence": "Rows can still be pushed to 95 % on noise, and re-centring after clipping can move entries back outside $[0,0.95]$, so the final re-projection $\\Pi(x^*)$ can differ from the allocation that was scored; this may contribute to TRIM's larger seed spread (std 0.52 to 0.61 on Qwen2.5-14B, 0.11 to 0.25 on LLaMA-2-7B)."
+  },
+  {
+   "label": "Stale within-block inputs barely matter",
+   "text": "Layer inputs come from calibration windows passed through the already pruned blocks $1,\\dots,b-1$, but within block $b$ all seven layers use inputs captured before any of them is pruned (input recalculation off, the code default), presuming the out-projection and MLP allocations change little once Q, K, V are pruned; even with recalculation on, the Wanda score itself is never refreshed.",
+   "kind": "explicit",
+   "evidence": "This recalculation makes pruning quality slightly better",
+   "consequence": "Out-projection and MLP rows are allocated for activations that no longer occur: the paper's own Tab. 1 Qwen2.5-14B OWL+TRIM entries (33.21 at 70 %, 180.67 at 80 %) are its with-recalculation numbers, while the chain's recalc-off setting corresponds to 33.85 and 186.32."
+  },
+  {
+   "label": "OWL settings transfer from 70 % sweep",
+   "text": "OWL's threshold $M$ and half-width $\\lambda$ were chosen per model by a sweep at 70 %, one seed, plain Wanda without TRIM, and are reused at every sparsity and under TRIM; the chain goes further and prunes LLaMA-1 7B with LLaMA-2-7B's $(5,0.20)$, a model the paper never ran or tuned.",
+   "kind": "explicit",
+   "evidence": "All sweeps were done at 70\\% sparsity with one seed and Wanda as the underlying",
+   "consequence": "Settings tuned without TRIM at 70 % on another model may be off at 80 %, under row reallocation or on LLaMA-1, and since $\\lambda=0.20$ is the top of the searched grid $\\{0.02,\\dots,0.2\\}$ (Qwen2.5-14B's $(3,20\\%)$ sits on two edges, $M=3$ being the bottom of $\\{3,5,7,10\\}$) the best setting may lie outside the grid."
+  }
+ ],
+ "review": {
+  "dropped": [],
+  "added": [
+   "Row cosine signals each row's damage (solution, explicit) — the per-row cosine is the solver's only damage signal and is scale-blind; App. Quality Metric says 'Cosine Similarity generally demonstrates greater reliability' (verbatim), and tab:quality_metrics_dimwise gives row MSE 137.57 vs row cosine 162.34 on LLaMA-2-13B at 80 %. The row-norm clause moves here from 'Equalising row cosines raises layer cosine' so the two items do not overlap.",
+   "Last-token outputs represent every position (formulation, implicit) — the paper never mentions last tokens, but I58 and layerwrapper.py line 43 (inp[:, -1]) build the objective's X from the final token of each window only. The parentheticals about last tokens in 'C4 calibration outputs represent test use' and '128 last tokens give reliable cosines' were cut so the three items stay distinct."
+  ],
+  "relabelled": [
+   "Layers' output errors do not interact — implicit -> explicit: the Fig. 1 caption ('improves local (and global) pruning quality', verbatim) claims layer-local gains carry to the model. The draft had wrongly used this sentence as evidence for 'Layer output cosine tracks model loss'. tree_id P4 kept.",
+   "Unimodal step-size sweep picks the sign — explicit -> implicit: the quoted Sec. 3 sentences describe the sweep but never claim unimodality. The paper only says the rule 'allows for better generalization' and, in Limitations, does 'not eliminate' the tension. Matches trim.py, which enters the negative grid only when best_learning_rate is None. Q1357 kept.",
+   "Layer output cosine tracks model loss — evidence replaced by 'both Cosine metrics offer a robust balance between accuracy and reliability across diverse pruning scenarios' (App. Quality Metric, 1 grep hit). Kept explicit with no tree_id, since P5 implies an MSE target.",
+   "Ten iterations and best iterate suffice — consequence rewritten and min-max mechanism added to the text (trim.py line 51 rescales c' to [0,1] each step, so the step never shrinks). The failure is too few steps (99.46 at k=3, 66.70 at k=6 vs 56.67 at k=10). I partly accept the skeptic: best-iterate tracking cannot lower any one step size's best cosine, but the stop-at-first-non-improvement sweep and the inputs refreshed between blocks can change the path. So the k=25 rise 'points to' calibration-cosine overfit; it does not prove it.",
+   "Stale within-block inputs barely matter — tree_id R1 removed. R1 is the between-block refresh, which the chain does apply; this item is the within-block staleness, which the chain keeps. Consequence sharpened: Tab. 1's Qwen2.5-14B OWL+TRIM entries (33.21 / 180.67) equal the 'With Recalc' column of tab:recalc_effect, while the chain's recalc-off setting corresponds to 33.85 / 186.32. Added that the Wanda score is never refreshed ('does not include the Wanda metric itself').",
+   "OWL settings transfer from 70 % sweep — tree_id Q18 removed, since Q18 is about the shape of OWL's affine band, not about hyper-parameter transfer. Added the cross-model transfer (code.py DEVIATIONS 2: LLaMA-1 7B run with LLaMA-2-7B's (5, 0.20)) and the grid edges: lambda = 0.20 is the top of {0.02,...,0.2}, and Qwen2.5-14B's (3, 20 %) sits on both edges.",
+   "Row ratios average to layer target — kept, consequence sharpened with Tab. 1 LLaMA-2-7B at 80 % (Alpha 1558.41, +TRIM 1527.01 vs OWL 406.20): row reallocation cannot repair a bad T.",
+   "OWL outlier ratio sets layer target — kept; removed the clause that repeated the consequence of 'Row ratios average to layer target'.",
+   "Input channels uncorrelated (diagonal Gram) — kept; 'the full X' reworded to 'the full Gram XX^T', because in the chain the Wanda norms use all tokens while the objective's X holds the last token only.",
+   "95 % row cap stops calibration overfitting — kept; the link to the larger seed spread is softened to 'may contribute' (the paper only says TRIM 'slightly increases the standard deviation'). Also noted that the final Pi(x*) can differ from the scored allocation (prune.py lines 265-267)."
+  ]
+ }
+}

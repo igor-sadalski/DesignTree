@@ -1,0 +1,48 @@
+{
+ "id": "C8",
+ "short": "E-Sparse",
+ "author": "claude-harness",
+ "source": "papers/E-Sparse/arxiv_text.tex, Sec. 3.2 (Eq. 1-3) and Sec. 3.3 (Eq. 4-5)",
+ "formulation": {
+  "stated": "none",
+  "summary": "Our reading: the paper presents a new pruning metric, not a problem. The score $|w|(\\mathrm{IR}_c+\\alpha\\,\\mathrm{AM}_c)$ comes from observations on channel entropy; its only explicit problem concerns channel order for N:M.",
+  "quote": "Therefore, we introduce entropy to evaluate the channel information of activation for augmenting the standard weight magnitude and channel norm as a novel pruning metric.",
+  "problem": "$\\max_{M} \\sum_{c,j} M_{cj}\\,\\xi_{cj}$ with $\\xi_{cj}=|w_{cj}|(\\mathrm{IR}_c+\\alpha\\,\\mathrm{AM}_c)$, per-row budget (the retained-score surrogate of the paper's Eq. 5)",
+  "variables": "binary mask $M$ only; kept weights are not updated",
+  "objective": "total retained entropy-augmented score; the paper uses this retained score (Eq. 5) as its cheap stand-in for layer output error",
+  "constraints": "paper: N:M (2:4, 4:8); our design: per-output-row unstructured at sparsity $s$",
+  "scope": "per row",
+  "problem_class": "importance score (no explicit problem)",
+  "symbols": "$\\mathrm{IR}_c$: Shannon entropy of input channel $c$ over $K=100$ histogram bins; $\\mathrm{AM}_c=\\|X_c\\|_2$: channel L2 norm; $\\alpha$: mixing weight; $\\xi_{cj}$: score of weight $w_{cj}$",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. 5 (\\label{o2}, Sec. 3.3 Information Reorder); score from Eq. 3 (\\label{metric}, Sec. 3.2)",
+   "paper_latex": "\\mathcal{\\acute{O}}=\\mathop{\\max}_{\\theta}\\sum_{c=1}^{C}(\\xi_{cj})_{N:M}^{\\theta }\n\\label{o2}",
+   "renamed": "\\mathcal{\\acute{O}} -> (objective left unnamed), \\mathcal{\\xi}_{cj} -> \\xi_{cj}, \\mathcal{IR}_{c} -> \\mathrm{IR}_c, \\mathcal{AM}_{c} -> \\mathrm{AM}_c, \\alpha\\cdot -> \\alpha\\,",
+   "differences": "Put together from two equations and our own constraint. (1) Objective from Eq. 5 (\\label{o2}): the paper maximises the retained score over the channel permutation \\theta, with the N:M pattern applied inside (\\xi_{cj})_{N:M}^{\\theta}, and sums over channels c only (j left free); ours maximises over an explicit binary mask M, writes the retained score as \\sum_{c,j} M_{cj} \\xi_{cj}, and drops the permutation. (2) Score inlined from Eq. 3 (\\label{metric}), verbatim ' \\mathcal{\\xi} _{cj}=\\left| w_{cj}\\right|\\cdot \\left ( \\mathcal{IR}_{c}+\\alpha\\cdot \\mathcal{AM}_{c} \\right )'; the paper keeps the score and the objective as separate equations. (3) Constraint is ours: the paper's N:M (2:4, 4:8) structure is replaced by a per-output-row budget at sparsity s, which the paper never writes (Sec. 3.1 only says the metric is adopted 'to sparse the weights of a layer at once').",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Compute the entropy and the L2 norm of every input channel on calibration activations, score each weight, and zero the lowest-score weights (N:M in the paper, per row here) without updating the remaining weights.",
+  "quote": "augments the parameter weights with the information richness and the amplitude of the feature as an evaluation metric, and then adopts it to sparse the weights of a layer at once.",
+  "solver_class": "closed-form score + top-k",
+  "steps": [
+   "Bin each input channel's activations into $K$ bins; $\\mathrm{IR}_c=-\\sum_k p_k^c\\log p_k^c$",
+   "$\\mathrm{AM}_c=\\|X_c\\|_2$, the Wanda activation norm",
+   "Score $\\xi_{cj}=|w_{cj}|(\\mathrm{IR}_c+\\alpha\\,\\mathrm{AM}_c)$",
+   "Zero the lowest-score weights, kept weights unchanged (paper: N of every M consecutive weights in a row; code: the $\\lfloor s\\,d_{in}\\rfloor$ lowest per output row)"
+  ],
+  "exactness": "heuristic",
+  "gap": "Nothing is optimised: top-k of a hand-designed score maximises retained score, which tracks layer output error only loosely."
+ },
+ "note": "The paper targets N:M and adds channel shuffling (global naive shuffle + local greedy block shuffle) for its explicit problem $\\min_\\theta \\frac12\\|Y-W^{\\theta}_{N:M}X\\|_F^2$ over channel order; our chain ports only the score, per-row unstructured, with $\\alpha=70$ from arXiv v1.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "step 4 and solution summary: per-row unstructured top-k is the code's choice, paper prunes N:M; marked"
+  ]
+ }
+}

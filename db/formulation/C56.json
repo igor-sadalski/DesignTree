@@ -1,0 +1,48 @@
+{
+  "id": "C56",
+  "short": "STADE",
+  "author": "claude-harness",
+  "source": "papers/STADE/arxiv_text.tex, Sec. 3.1-3.3 (Eq. 2-5), Table 1",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "STADE poses pruning of one output neuron as removing a single input weight, with the bias free to compensate, so that the expected squared change of that neuron's output over the input distribution is minimal.",
+    "quote": "the pruning problem aims to find the optimal $W^* \\in \\mathbb{R}^M$ and $B^* \\in \\mathbb{R}$",
+    "problem": "$\\min_{j, B^*} \\mathbb{E}\\big[\\big((B + \\sum_i X_i W_i) - (B^* + \\sum_i X_i W^*_i)\\big)^2\\big] \\;\\text{s.t.}\\; W^*_j = 0,\\ W^*_i = W_i\\ (i \\ne j)$",
+    "variables": "index $j$ of the removed weight in one output neuron and that neuron's bias $B^*$; other weights fixed",
+    "objective": "expected squared change of one neuron's pre-activation output over the input distribution",
+    "constraints": "exactly one weight removed per problem; remaining weights unchanged; applied per output row at uniform per-row sparsity",
+    "scope": "per row",
+    "problem_class": "single-weight removal with bias compensation",
+    "symbols": "$X_i$: $i$-th input feature (random); $\\mu_j, \\sigma_j^2$: mean and variance of input $j$; $W$: one neuron's weights; $B, B^*$: dense and updated bias",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 2 (\\label{eq:problem_definition}, Sec. 3.1 Problem definition)",
+      "paper_latex": "    \\begin{split}\n        \\min_{W^*,B^*} \\mathbb{E}[\\left( (B + \\sum_{i=1}^M X_i W_i) - (B^* + \\sum_{i=1}^M X_i W^*_i)\\right)^2]\\\\\n        \\text{ s.t. } \\forall i \\in \\{1,...,M\\} \\backslash \\{j\\}, W^*_i = W_i, W_j^*=0\n    \\end{split}",
+      "renamed": "\\sum_{i=1}^M -> \\sum_i; \\left( ... \\right) -> \\big( ... \\big); \\text{ s.t. } \\forall i \\in \\{1,...,M\\} \\backslash \\{j\\}, W^*_i = W_i, W_j^*=0 -> \\text{s.t.} W^*_j = 0, W^*_i = W_i (i \\ne j) (same two constraints, order swapped, quantifier written as i \\ne j); split line break dropped",
+      "differences": "One equation (Eq. 2) except for the minimisation index: Eq. 2 writes \\min_{W^*,B^*} with j a free index in the constraint; our one-liner writes \\min_{j, B^*}, the form the paper itself uses in the second line of Eq. 4 (\\min_{j,B^*}) and in the text after Eq. 2 ('the objective is to select the pruning weight W_j ... while allowing the bias term to be updated'). Objective and constraint are those of Eq. 2, nothing added or dropped.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Solving the single-weight problem in closed form gives bias $B^* = B + \\mu_j W_j$ and loss $\\sigma_j^2 W_j^2$; STADE ranks weights by $|W_{ij}|$ times the centred input-channel norm and zeroes the lowest per row.",
+    "quote": "Since the our goal is to find the optimal $j$ that minimizes the loss ($arg\\min_j$), the factor $\\frac{1}{N-1}$ and the squaring operation can be omitted.",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Minimise over $B^*$: $B^* = B + \\mu_j W_j$, leaving loss $\\sigma_j^2 W_j^2$ (Wanda when inputs are centred, $\\mu_j = 0$).",
+      "Estimate $\\sigma_j$ by the centred norm $\\|X_{:,j} - \\bar X_{:,j}\\|_2$ on calibration tokens.",
+      "Score $S_{ij} = \\|X_{:,j} - \\bar X_{:,j}\\|_2 |W_{ij}|$ and zero the lowest $s$ fraction in each output row.",
+      "Optionally shift each row's bias by $\\sum_{j \\in P_i} \\mu_j W_{ij}$ (Eq. 4); layers are pruned sequentially on inputs from already-pruned layers (code)."
+    ],
+    "exactness": "approximate",
+    "gap": "The closed form is exact only for removing one weight; pruning many weights per row by ranking single-weight losses ignores covariances between pruned inputs."
+  },
+  "note": "Our chain (as the official code) leaves biases unchanged, matching the paper's no-bias ablation, and is plain STADE, not the layer-switching STADE-W variant.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "solution.steps[4]: sequential layer-by-layer propagation marked (code); the paper states no pruning order"
+    ]
+  }
+}

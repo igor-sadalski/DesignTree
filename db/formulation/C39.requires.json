@@ -1,0 +1,83 @@
+{
+ "id": "C39",
+ "short": "ADMM-Grad",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: one-shot, layer-wise; each linear layer gets $k=20$ closed-form ADMM steps (ridge W-step with one cached inverse, masked projection, dual update) with the mask re-selected in the first $k_s=15$, the rest of the model frozen and no fine-tuning afterwards.",
+  "evidence": "LLM during one forward pass (one-shot pruning) and split pruning into multiple layer-wise subproblems | We do not need many gradient descent iterations, nor do we need any heuristic approximation for calculating the weight update."
+ },
+ "quantities": [
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "$XX=X^\\top X$ per linear layer in fp32 (tf32 off), accumulated over all $128\\times2048$ calibration tokens of that linear's own inputs (the 7 linears of a block are fed by one dense forward), then rescaled to unit diagonal by the channel norms and damped by $\\lambda I$ with $\\lambda=0.1$ (code and our port: $0.1\\cdot\\operatorname{mean}\\operatorname{diag}$ of the normalised Gram). Seven separate fp32 Grams per block, built by forward hooks (official AdmmPruner.add_batch, our Stats.add): $2Nm^2$ flops each with $N=262144$ tokens, so about $1.2\\times10^{14}$ flops per block and $3.7\\times10^{15}$ for LLaMA-7B, about 2.5x the 20-iteration ADMM loop and the largest flop item of the design ($2.9\\times10^{15}$ if a harness shares the q/k/v and gate/up Grams, which see identical inputs); about 0.9 GB of fp32 Grams resident per block ($6\\times67$ MB plus 485 MB for down_proj). The formulation's objective $\\|XW-X\\hat W\\|_2^2$ is a quadratic in $X^\\top X$; the solution needs it for the precomputed target $XXW$ and for the inverse.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$XX \\leftarrow X^TX + \\lambda I$ | Note that after the preconditioning, selecting the mask by weight magnitude is equivalent to the Wanda algorithm and that the diagonal of $X^TX$ contains only ones. | code: AdmmPruner.add_batch / Stats.add"
+  },
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "Per linear layer a fixed-penalty ADMM loop of $k=20$ iterations: $Z\\leftarrow(W+U)\\odot M$, $U\\leftarrow U+W-Z$, $W\\leftarrow XX^{-1}(XXW+\\rho(Z-U))$ with $\\rho=1$, i.e. one cached $m\\times m$ by $m\\times n$ fp32 matmul ($2m^2n$ flops) per iteration, plus in the first $k_s=15$ iterations a whole-matrix top-k over the $mn$ values of $|W+U|$ that re-selects the mask (paper: at the cubic schedule $s_t=s_f(t/k_s)^3$; released code and our port: at the final sparsity $s$ every time). About $20\\cdot 2m^2n$ flops per layer, roughly $1.5\\times10^{15}$ fp32 flops for LLaMA-7B, all on dense $m\\times n$ matrices; the paper reports 869 s total vs 245 s for Wanda and 850 s for SparseGPT. The 2:4 variant (keep the two largest of every four, then prune $2s_t$ of the rest) is the same loop with a different projection and is not ported.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Unless stated otherwise, we prune for $k = 20$ iterations, using $k_s = 15$ sparsification steps, and set the dampening factor to $\\lambda = 0.1$ and ADMM penalty factor $\\rho = 1$. | In each step, we set $s_t$ weights to zero and then proceed with the ADMM update. Note, that only overhead of gradual pruning is just a mask selection added into each step. | Our main limitation is that our update rule runs over dense matrices, and thus, during update computation, we have no time or space savings from potential sparsity. | ADMM-Grad & 869 | Wanda      & 245"
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "One explicit fp32 inverse $XX^{-1}=(XX+\\rho I)^{-1}$ of the rescaled, damped $m\\times m$ Gram per linear layer ($O(m^3)$, $m$ up to 11008 for LLaMA-7B's down_proj, 485 MB in fp32), computed once because $\\rho$ is fixed, held in memory through the 20 ADMM iterations and applied by a dense matmul each iteration; no per-column or per-row solves. Also the one-off product $XXW=XX\\cdot W$ ($2m^2n$ flops). About $1.1\\times10^{14}$ flops for the 224 inverses ($\\approx2m^3$ each) plus $7\\times10^{13}$ for $XXW$, about $1.9\\times10^{14}$ in all for LLaMA-7B, roughly one eighth of the ADMM loop.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$XX^{-1} = (XX + \\rho I)^{-1}$ | We can precompute and cache $(X^TX + \\rho I )^{-1}$ and $X^TXW$, and then one update iteration has $O(m^2n)$ complexity, which is the same as the complexity of gradient descent. | it converges almost instantly after computing the initial $X^TX$ matrix inverse"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Decoder blocks are pruned in forward order; the inputs $X_\\ell$ of block $b$'s layers are the calibration set pushed through the already pruned blocks $1..b-1$, so every block is run twice (once dense to capture inputs and Grams, once pruned to produce the next block's inputs) and the blocks cannot be processed in parallel; only one block needs to be on the GPU, and the $128\\times2048\\times4096$ fp16 hidden states stay resident between blocks (pinned host memory in our port).",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "for each block in the model, we run a forward pass through it, capture inputs for each layer, prune and update weights, and then rerun a forward pass through the whole block to get outputs after pruning. | sequentially in order, we need only to load one layer to GPU memory at one time."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One calibration forward per decoder block (block still dense) to capture the inputs $X_\\ell\\in\\mathbb{R}^{NL\\times m}$ of each of its 7 linear layers, $N=128$ C4 windows of $L=2048$ tokens; both the official driver (prune_admm plus AdmmPruner.add_batch hooks) and our harness fold each window's layer input directly into that linear's fp32 Gram, so $X_\\ell$ is never stored, only the fp16 block inputs/outputs (about 2.1 GB each; on the GPU in the official code, in pinned host memory in our port).",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "During the forward pass, we capture the calibration inputs for each layer and then prune and update each layer accordingly. | we use 128 calibration samples from the C4 training dataset"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Per-input-channel norms $\\|X_j\\|_2=\\sqrt{\\operatorname{diag}(X^\\top X)}$ (plus $\\epsilon=10^{-8}$), read off the Gram diagonal and used as a preconditioner: $W\\leftarrow W\\cdot norm$, $X\\leftarrow X/norm$ before ADMM and $W/norm$ after, so the whole-layer magnitude top-k on $|W+U|$ ranks weights by the Wanda score $|W_{ij}|\\cdot\\|X_j\\|_2$ and the Gram has unit diagonal.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$norm \\leftarrow ||X||_2 + \\epsilon$ | we use the norm of inputs as preconditioning. | We multiply the weight matrix by feature norms and divide calibration inputs by their feature norms, run the ADMM algorithm, and then normalize the weight matrix back. | we select the top weights for the whole layer"
+  }
+ ],
+ "data": {
+  "calibration": "Paper: 128 calibration samples from the C4 training dataset, 2048 tokens each via the Wanda codebase loader; our chain: 128 random 2048-token C4 train windows, seed 0, folded into one fp32 Gram per linear layer.",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A harness must push the 128 x 2048 calibration windows block by block through the already pruned prefix, accumulate the fp32 Gram $X^\\top X$ of every linear layer (the largest flop item, about $3.7\\times10^{15}$ for LLaMA-7B), rescale it by the channel norms and damp it, invert the $m\\times m$ matrix $(XX+\\rho I)$ once per layer, and afford 20 ADMM iterations of one $m^2 n$ dense matmul plus, for 15 of them, a whole-matrix top-k on $|W+U|$ per layer; no gradients, no training, no search and no data beyond calibration.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "gram-hessian — moved to the top: rechecked AdmmPruner.add_batch (official, tf32 off) and Stats.add (our harness); both build seven separate fp32 Grams per block at $2Nm^2$ flops each, about $3.7\\times10^{15}$ for LLaMA-7B vs $1.46\\times10^{15}$ for the ADMM loop, so it is the largest flop item; detail now gives flops and resident memory (about 0.9 GB per block) and says each linear's own inputs, evidence adds 'code: AdmmPruner.add_batch / Stats.add'; cost stays moderate",
+   "forward-activations — corrected detail: prune_admm in lib/prune.py does not keep $X_\\ell$ either; its forward hooks fold each window into the per-linear fp32 Gram and only the fp16 inps/outs (128x2048x4096, about 2.1 GB each, on the GPU officially, pinned host memory in our port) are stored",
+   "hessian-inverse — kept as the skeptic said, but the flop estimate is refined from '~1e14, one tenth' to about $1.1\\times10^{14}$ (inverses) plus $7\\times10^{13}$ ($XXW$), about $1.9\\times10^{14}$ or one eighth of the ADMM loop",
+   "activation-norms — kept; added the verbatim Alg. 1 line '$norm \\leftarrow ||X||_2 + \\epsilon$' to the evidence",
+   "harness_summary — notes that the Gram accumulation is the largest flop item"
+  ]
+ }
+}

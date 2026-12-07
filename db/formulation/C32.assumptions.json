@@ -1,0 +1,125 @@
+{
+  "id": "C32",
+  "short": "OBR",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Output rows decouple: $G = I$",
+      "text": "The layer Hessian is taken as the Kronecker product $G \\otimes H$ with $H = 2XX^\\top$ and the output-side factor $G$ replaced by $I$, so the loss increase splits into $C_{out}$ independent row quadratics $\\tfrac12 \\Delta w_i H \\Delta w_i^\\top$ and the restoration of one row never sees another row. The paper's only empirical support, that 'the rotated weight matrix inherently exhibits strong row-wise independence', was observed on Hadamard-rotated weights, which chain C32 does not use.",
+      "kind": "explicit",
+      "evidence": "we propose to decouple the row-wise correlation of output channels in $\\mathbf{H}_\\mathrm{full}$ by approximating $\\mathbf{G}$ as an Identity matrix $\\mathbf{I}$",
+      "consequence": "If output channels are coupled in the loss (off-diagonal $G$), the row-wise minimisers are not the joint minimiser of $\\tfrac12\\mathrm{vec}(\\Delta W)(G\\otimes H)\\mathrm{vec}(\\Delta W)^\\top$, and row errors that are each small can reinforce one another downstream (through attention or the next layer's weights).",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Dense weights at a local minimum",
+      "text": "The gradient of the loss at the dense weights is taken as zero, so the first-order Taylor term vanishes and only the Hessian term of Eq. 3 is left to measure the effect of pruning and compensation.",
+      "kind": "explicit",
+      "evidence": "Assume that the model has been fully trained and reaches a local minima, so the $\\nabla_\\mathbf{W}\\mathcal{L}(\\mathbf{X,W}) \\approx 0$",
+      "consequence": "If the dense model is not at a stationary point of the calibration loss, the dropped linear term can dominate the quadratic one and the compensation that minimises Eq. 6 can move the loss in the wrong direction.",
+      "tree_id": "P3"
+    },
+    {
+      "label": "Second-order term captures loss change",
+      "text": "The loss increase from a weight perturbation $\\Delta W$ is approximated by its second-order Taylor term; cubic and higher terms are dropped even though the compensation $\\Delta w_R$ is unconstrained and, as the paper's own visualisation shows, comparable in magnitude to the original weights.",
+      "kind": "explicit",
+      "evidence": "Further ignoring the last high order terms",
+      "consequence": "At 50 % sparsity the perturbation is far from infinitesimal, so the quadratic surrogate can rank compensations differently from the true loss and the exact row minimiser need not be the lowest-perplexity choice.",
+      "tree_id": "P2"
+    },
+    {
+      "label": "Calibration activations represent the data",
+      "text": "The input activations $X$ of 128 windows of 2048 tokens (WikiText2 in the paper, C4 in our chain) stand in for the data distribution, so $H = 2XX^\\top$ built from them is the curvature that matters on the evaluation text and tasks.",
+      "kind": "explicit",
+      "evidence": "$\\mathbf{X} \\in \\mathbb{R}^{C_{in} \\times L}$ being the input activation representing the dataset's statistics",
+      "consequence": "Calibration text unlike the evaluation data fits the restoration to the wrong activations, and the damage depends on the metric: in the paper's C4 table, OBR_GPTQ on Llama2-7B goes from 8.40 to 10.40 WikiText2 perplexity (blamed on 'the train-test shift') while its zero-shot accuracy rises from 53.45 to 57.95.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Layers do not interact",
+      "text": "The objective is posed for one linear layer with its own layer-wise Hessian $H_{\\mathrm{full}}$, so the loss increase of the whole pruned model is treated as the sum of independent per-layer increases with no cross-layer curvature.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 2 and Eq. 3 are written for the weight matrix of one standard linear layer with $\\mathbf{H}_{\\mathrm{full}}$ called the layer-wise Hessian; nothing in the paper accounts for cross-layer terms, so the per-layer objectives are presumed to add up.",
+      "consequence": "If errors of consecutive layers interact or compound, each layer restored optimally on its own still lets the end-to-end loss grow faster than the per-layer objectives predict.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Pruning mask is a given input",
+      "text": "The eviction set $E_i$ of every row is fixed by an external pruner before compensation and is not a decision variable; the problem only chooses $\\Delta w_R$ for the retained entries, with the pruned entries' error $e_E = w_E$ held fixed.",
+      "kind": "explicit",
+      "evidence": "as our OBR treats pruning mask and quantizer as givens, it is potentially compatible with different pruning and quantization methods",
+      "consequence": "If the best support changes once compensation is allowed, a mask chosen without knowledge of the restoration leaves loss on the table that no amount of optimal $\\Delta w_R$ recovers."
+    },
+    {
+      "label": "Same sparsity in every row and layer",
+      "text": "Every linear layer is pruned to the same ratio $s$ and every output row gives up the same $\\lfloor s C_{in}\\rfloor$ columns. The per-row budget splits the $\\ell_0$ support choice across rows (chain node 32.1) and lets the code batch equal-size Cholesky solves; it is not what decouples the row quadratics, which $G=I$ and a fixed mask already do for any per-row counts.",
+      "kind": "implicit",
+      "evidence": "implicit: every experiment applies one ratio to all layers (50 %, the several uniform ratios of the pruning-only figure, 2:4 or 4:8); chain node 32.1 imposes $\\|\\hat w_i\\|_0=(1-s)d_{in}$ per row; the paper never discusses allocating sparsity across rows or layers.",
+      "consequence": "If some rows or layers are much more sensitive than others, forcing them to the same ratio wastes compensation capacity where it is cheap and loses accuracy where it is dear.",
+      "tree_id": "Q7"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Wanda score picks the support",
+      "text": "Each row's evicted set $E_i$ is the $\\lfloor s C_{in}\\rfloor$ columns with the smallest $|w_{ij}|\\,\\|X_{j,:}\\|_2$, a diagonal approximation of the Gram objective that the restoration then solves with the full $H$; this support, scored on the dense weights and never revisited, is assumed good enough that compensation makes the mask choice secondary, although the Limitations concede that learnable masks 'could lead to additional gains'.",
+      "kind": "explicit",
+      "evidence": "Thanks to the error compensation from OBR, even the naive magnitude metric can achieve satisfactory performance",
+      "consequence": "If the full-Gram restoration would favour a different support (e.g. correlated columns the diagonal score discards), the closed-form update is optimal only for a worse mask; the paper's mask ablation (8.40 to 9.28 perplexity, with the zero-shot ranking reversed) was run under W4A4KV4 with QuaRot rotation, so it does not bound the gap in C32's unrotated pruning-only setting.",
+      "tree_id": "Q605"
+    },
+    {
+      "label": "Kept columns absorb evicted information",
+      "text": "Transferring the pruned entries' error $w_E$ to the retained entries through $H_{RR}^{-1}H_{RE}$ is assumed to remove most of the loss; the paper even states that 'the error in set $E$ is theoretically zero', whereas the residual after the optimal update is $\\tfrac12 w_E (H_{EE} - H_{ER}H_{RR}^{-1}H_{RE}) w_E^\\top$, small only if the kept columns' activations linearly predict the pruned ones.",
+      "kind": "explicit",
+      "evidence": "Since the retain set $R$ is assumed to be robust against compression-related errors, the total error can be decreased through transferring information from $E$ to $R$",
+      "consequence": "When the pruned input channels carry information the kept channels cannot reproduce (a large Schur complement), the restoration recovers little and the pruned layer stays far from the dense one despite the exact solve."
+    },
+    {
+      "label": "Damped $H_{RR}$ is well conditioned",
+      "text": "The closed form inverts $H_{RR}$ for every row; the paper states no damping, the code sets dead channels to $H_{jj}=1$ (zeroing $W_{:,j}$) and adds $\\lambda = 0.01\\,\\mathrm{mean}(\\mathrm{diag}\\,H)$ to the diagonal, and this damped sub-matrix is assumed well conditioned without materially changing the minimiser.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 8 and Alg. 1 apply $\\mathbf{H}_{R_1R_1}^{-1}$ directly for each row and the paper never mentions damping; with $128\\times 2048 = 262{,}144$ tokens against $C_{in}\\le 11008$ the Gram matrix is generally full rank, so near-singularity comes from dead channels (zero diagonal) and strongly correlated or outlier channels, and the released code's per-row Cholesky relies on its 1 % damping to stay stable.",
+      "consequence": "Too little damping makes some row solves blow up (the code falls back to fp64 when the Cholesky fails) and produces huge compensations; too much biases the update toward leaving the kept weights unchanged, which is plain WANDA.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "128 windows estimate the Gram matrix",
+      "text": "The $C_{in}\\times C_{in}$ matrix $H = 2XX^\\top$ (up to $C_{in} = 11008$ for LLaMA-7B's down-projection in our chain, 28672 in the paper's 70B runs) is estimated from 128 windows of 2048 tokens and is assumed accurate enough for the row-wise solves, which use its full off-diagonal structure rather than only its diagonal.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 5 fixes 128 samples of length 2048 as 'standard practice' (WikiText2 in the paper, C4 windows in our chain) without varying the count; the restoration $\\Delta w_R = -H_{RR}^{-1}H_{RE}e_E$ uses the whole sub-matrix, so sampling noise in the off-diagonal entries enters the update directly.",
+      "consequence": "If the Gram estimate is noisy, the restoration fits spurious correlations in the calibration activations and the kept weights drift to values that do not generalise."
+    },
+    {
+      "label": "Pruned-block inputs for later layers",
+      "text": "Decoder blocks are processed in forward order and, inside a block, the groups (k,v,q), (o), (up,gate), (down) in turn, with $H$ rebuilt from inputs $\\tilde X$ that pass through the already pruned and restored layers; the row objective's target is then $W\\tilde X$, the dense weights on drifted inputs, not the dense model's $WX$.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 treats one weight matrix with a given $\\mathbf{H}$; the released code (chain I32) collects each group's inputs by running the partially pruned block on the calibration set, so the paper's objective is applied to activations that already carry upstream pruning error.",
+      "consequence": "Because restoration only matches $W\\tilde X$, it never corrects drift from upstream layers, so error can accumulate through depth instead of being absorbed.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Harmonic channel-norm sum ranks like norm",
+      "text": "The Wanda score needs $\\|X_{j,:}\\|_2$ over the calibration set; the released accumulator adds each window's squared channel norm divided by the window index without decaying the running sum, and this harmonic-weighted sum is assumed to rank columns like the true norm.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper writes the WANDA metric as $|\\mathbf{W}|\\cdot|\\mathbf{X}|$ and never details the accumulation; the mask in chain I32 uses $\\tilde s_j = \\sum_n \\|\\tilde X^{(n)}_{j,:}\\|_2^2 / n$, which over-weights early windows.",
+      "consequence": "If the early calibration windows are atypical, columns are mis-ranked relative to Wanda's mean norm and the restoration compensates a different, worse support.",
+      "tree_id": "R574"
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [],
+    "relabelled": [
+      "Output rows decouple: $G = I$ — consequence reworded (skeptic right): each row's mask is fixed, so a diagonal $G$ only rescales the row quadratic and leaves its minimiser unchanged; only off-diagonal $G$ changes the restoration. Text now notes that the paper's only support ('the rotated weight matrix inherently exhibits strong row-wise independence', App. More Visualization, grep-verified) comes from rotated weights, and C32 does not rotate (code.py DEVIATIONS 2). Label, explicit tag and P5 kept.",
+      "Calibration activations represent the data — text reworded: the paper calibrates on WikiText2 (Sec. 5) but chain I32 uses 128 C4 train windows (code.py DEVIATIONS 4). Consequence now gives the C4 table figures (Llama2-7B OBR_GPTQ 8.40 to 10.40 perplexity, 53.45 to 57.95 zero-shot, 'train-test shift'; all grep-verified) and notes that the metrics move in opposite directions.",
+      "Same sparsity in every row and layer — text and evidence reworded (skeptic right): equal per-row counts do not decouple the row quadratics ($G=I$ plus a fixed mask does). They split the $\\ell_0$ selection across rows (node 32.1) and allow batched Cholesky solves (DEVIATIONS 3). Alg. 1 only takes $\\mathbf{M}$ = prune($\\mathbf{W}$), never $|R_1|=(1-s)C_{in}$, and the paper never says WANDA works within rows, so those claims were removed from the evidence. Q7 kept.",
+      "Wanda score picks the support — evidence replaced with the stronger verbatim claim 'Thanks to the error compensation from OBR, even the naive magnitude metric can achieve satisfactory performance' (Sec. 5 ablation); the Limitations concession ('could lead to additional gains') was added to the text. The consequence now says that the 8.40-9.28 mask spread was measured under W4A4KV4 + QuaRot (table caption, grep-verified), not in C32's pruning-only setting, and that the zero-shot ranking reverses (magnitude 56.51, WANDA 53.45). Q605 kept.",
+      "Kept columns absorb evicted information — kept as the skeptic advised. Its evidence now uses the paper's direct premise 'Since the retain set $R$ is assumed to be robust ... from $E$ to $R$' (Sec. 4.2, grep-verified), and the 'theoretically zero' claim moved into the text.",
+      "Damped $H_{RR}$ is well conditioned — evidence reworded (skeptic right): 128x2048 = 262,144 tokens exceed $C_{in}\\le 11008$, so too few windows is not the cause. The causes are dead channels (code.py: H[dead,dead]=1, W[:,dead]=0) and correlated or outlier channels. grep finds no damping in the paper, so the implicit tag and R2 stay.",
+      "128 windows estimate the Gram matrix — kept, with the skeptic's minor note applied: the text now uses C32's own LLaMA-7B ($C_{in}\\le 11008$) with the paper's 70B figure in brackets, and the evidence names C4 as the chain's calibration source.",
+      "Pruned-block inputs for later layers — kept, with the skeptic's sharpening applied: the target is $W\\tilde X$ (dense weights on drifted inputs, from code.py's fresh per-group statistics), so restoration never corrects upstream drift. R1 kept."
+    ]
+  }
+}

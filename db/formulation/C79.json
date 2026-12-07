@@ -1,0 +1,49 @@
+{
+  "id": "C79",
+  "short": "Free-Lunch",
+  "author": "claude-harness",
+  "source": "papers/Free-Lunch/arxiv_text.tex, Sec. 1 (Eq. 1 per-matrix objective, Eq. 2 local reconstruction objective), Sec. 3 (setup, optimiser), App. Loss Function and Propagation Strategy (mixed propagation)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper splits the joint mask-and-weight problem into mask selection then reconstruction, and poses reconstruction locally: adapt one pruned submodel (here a decoder block) at a time to match the dense model's intermediate activations on calibration data.",
+    "quote": "we adapt one subset of the model parameters at a time on a calibration set, training it to match the corresponding intermediate activations of the dense model.",
+    "problem": "$\\min_{\\hat\\theta_b} \\|f_b(X;\\theta_b) - f_b(\\hat X; M_b\\odot\\hat\\theta_b)\\|_2^2$ for each decoder block $b$, mask $M_b$ fixed",
+    "variables": "remaining (unpruned) weights and norm parameters of one decoder block at a time; mask fixed",
+    "objective": "MSE between the dense block's output on dense-prefix inputs and the pruned block's output on pruned-prefix inputs",
+    "constraints": "mask fixed by Wanda (per-row unstructured $s$ or 2:4); pruned weights stay zero",
+    "scope": "per decoder block",
+    "problem_class": "block-wise reconstruction",
+    "symbols": "$f_b$: decoder block $b$; $\\theta_b$: its dense parameters; $\\hat\\theta_b$: adapted parameters; $X$, $\\hat X$: calibration activations entering block $b$ in the dense and pruned model; $M_b$: Wanda mask",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 2 (\\label{eq:functional_reconstruction_bg}, Sec. 1 Introduction, arxiv_text.tex lines 169-172) plus the unnumbered inline mixed-propagation objective in App. 'Loss Function and Propagation Strategy' (line 1409)",
+      "paper_latex": "  \\label{eq:functional_reconstruction_bg}\n  \\min_{\\hat\\theta}\\; \\bigl\\| f(X;\\theta) - f(X; M_\\theta \\odot \\hat\\theta) \\bigr\\|_2^2,",
+      "renamed": "f -> f_b, \\theta -> \\theta_b, \\hat\\theta -> \\hat\\theta_b, M_\\theta -> M_b (subscript b = decoder block); \\bigl\\| \\bigr\\| -> \\| \\|",
+      "differences": "Objective shape (min over the adapted parameters, dense target f(X;\\theta), masked parameters M\\odot\\hat\\theta, squared 2-norm) is Eq. 2 verbatim up to renaming. Two changes: (i) the input of the pruned term is \\hat X (activations of the pruned prefix) instead of the paper's X in Eq. 2; this comes from the mixed-propagation objective written inline in App. 'Loss Function and Propagation Strategy', $\\min_{\\hat{\\theta}}\\norm{f(\\mathbf{\\hat{X}};\\hat{\\theta}) - f(\\mathbf{X};\\theta)}_F^2$ (that inline form in turn omits the explicit mask product and writes a Frobenius norm; we keep Eq. 2's M_b\\odot and \\|.\\|_2^2). Sec. 3 (Experiments, setup, line 612) also states in prose that the main runs use pruned-prefix activations as inputs and dense activations as targets \"as in Eq. 2\", although Eq. 2 itself writes X in both terms. (ii) 'for each decoder block b, mask M_b fixed' specialises the paper's generic submodel f to block size 1 of its granularity sweep and makes explicit the text split '(ii) reconstruction adapts \\hat W while keeping M fixed' (Sec. 1); in Eq. 2 the mask M_\\theta is already not an optimisation variable.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Prune with Wanda, then reconstruct each block in order with a few epochs of Adam(W) under warmup and linear decay on the MSE to cached dense targets, keeping the mask, and pass pruned activations to the next block.",
+    "quote": "using AdamW with a linear learning rate schedule, a warmup period of 10\\% of the total optimization steps, and a batch size of 2.",
+    "solver_class": "closed-form score + top-k + gradient descent / Adam",
+    "steps": [
+      "Per block, Wanda mask: zero the $\\lfloor s\\,d_{in}\\rfloor$ lowest $|w_{ij}|\\,\\|\\hat X_j\\|_2$ in each row.",
+      "Cache dense targets $Y_b = f_b(X;\\theta_b)$ from the dense stream.",
+      "Minimise $\\mathrm{MSE}(f_b(\\hat X; M_b\\odot\\hat\\theta_b), Y_b)$ with AdamW (code: Adam), 10 % warmup + linear decay, a few epochs; re-apply the mask.",
+      "Set $\\hat X \\leftarrow f_b(\\hat X)$, $X \\leftarrow Y_b$ and move to the next block."
+    ],
+    "exactness": "approximate",
+    "gap": "Stochastic first-order fit of a nonconvex block objective with a fixed Wanda mask; blocks are fitted one at a time, not jointly end to end."
+  },
+  "note": "Chain C79 fixes lr $5\\cdot 10^{-5}$ and 5 epochs (the paper sweeps both on test perplexity) and uses Adam without clipping, with the paper's mixed propagation (pruned-prefix inputs, dense targets).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: equation numbers and the appendix defining mixed propagation added",
+      "solution.steps[3]: optimiser is AdamW in the paper; the chain's Adam marked (code)"
+    ]
+  }
+}

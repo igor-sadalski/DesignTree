@@ -1,0 +1,18 @@
+{
+ "id": "C40",
+ "short": "AST",
+ "competes": [
+  "2:4 groups"
+ ],
+ "optimiser": [
+  "gradient training"
+ ],
+ "output": "mask + updated weights",
+ "how": "In every row, 2 of each 4 consecutive weights are zeroed. The kept weights are then trained.",
+ "notes": {
+  "competes": "",
+  "solver_class": "gradient descent / Adam"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

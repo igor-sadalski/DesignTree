@@ -1,0 +1,130 @@
+{
+  "id": "C47",
+  "short": "LLM-Barber",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Sub-block output error stands for loss",
+      "text": "The quantity to minimise is the squared $\\ell_2$ error between the dense and masked outputs of one Self-Attention or MLP sub-block on calibration inputs, $E=\\|\\mathrm{Block}(W,X)-\\mathrm{Block}(W\\odot M,X)\\|_2^2$; a lower sub-block error is taken to mean lower perplexity, with every output position and channel weighted equally.",
+      "kind": "explicit",
+      "evidence": "allows us to achieve a globally optimal solution in Self-Attention and MLP blocks rather than layer-wise",
+      "consequence": "If the residual stream or later blocks amplify or cancel part of the sub-block error, the mask that minimises $E$ is not the one that keeps perplexity low.",
+      "tree_id": "Q1055"
+    },
+    {
+      "label": "Mask only; kept weights stay dense",
+      "text": "The only decision is the binary mask $M$: surviving weights keep their dense values and no reconstruction, fine-tuning or retraining compensates for the removed ones, because the authors judge mask selection to matter more than weight reconstruction in LLMs.",
+      "kind": "explicit",
+      "evidence": "we prioritize the rebuilding of the sparsity mask and strip the reconstruction of weights",
+      "consequence": "Error that a weight update would absorb (SparseGPT's residual correction) stays in every layer; the paper's own Table 1 shows SparseGPT with reconstruction beating its rebuilt mask on OPT."
+    },
+    {
+      "label": "Sub-block errors solved one at a time",
+      "text": "The whole-model problem is split into one reconstruction problem per Self-Attention or MLP sub-block (divide and conquer); no objective couples the sub-blocks, so minimising each sub-block's error in turn is assumed to keep the end-to-end error low.",
+      "kind": "explicit",
+      "evidence": "we adopt a block-aware reconstruction error and apply a divide-and-conquer strategy to mitigate errors and computational costs",
+      "consequence": "A mask that minimises its own sub-block's error but amplifies the error downstream is accepted, so errors still accumulate across the decoder blocks despite the 'global' framing."
+    },
+    {
+      "label": "Row budget of initial mask is kept",
+      "text": "Rebuilding only interchanges pruned and kept weights, so the number of zeros per comparison group is fixed by the initial mask; in the chain this is Wanda's budget of $\\lfloor s\\,d_{in}\\rfloor$ zeros in every row of every layer (output-wise granularity, which the paper reports best for a Wanda initialisation).",
+      "kind": "explicit",
+      "evidence": "representing the interchange within the sparsity mask",
+      "consequence": "Rows or layers that tolerate sparsity differently (attention vs. MLP, outlier channels) cannot trade budget, although the paper itself notes that in its block-aware setting 'output channel independence is no longer applicable', so the most sensitive row of each matrix sets the damage."
+    },
+    {
+      "label": "C4 calibration matches test inputs",
+      "text": "The inputs $X$ in the block error are 128 random C4 windows of 2048 tokens, taken to represent what the pruned model meets on WikiText-2, PTB and the zero-shot tasks.",
+      "kind": "implicit",
+      "evidence": "implicit: the block error and its gradients are computed only on the calibration windows ('we use 128 segments of 2048 tokens from the C4 dataset ... for mask rebuilding'), while results are reported on WikiText-2, PTB, C4 validation and six zero-shot tasks; the paper never argues that C4 stands for them.",
+      "consequence": "A weight that matters only on inputs absent from C4 scores low and is pruned, and the block error minimised on C4 does not transfer."
+    },
+    {
+      "label": "Target is dense block on sparse stream",
+      "text": "Both terms of the error share the same input $X$; in the chain $X$ is the input the sparse model produces, so the reference is the dense sub-block's response to already-perturbed inputs, not the dense model's own output. The formulation presumes that reproducing this local response is the right goal and that upstream error need not be compensated.",
+      "kind": "implicit",
+      "evidence": "implicit: the block error $\\|\\mathrm{Block}(W,X)-\\mathrm{Block}(W\\odot M,X)\\|_2^2$ feeds one $X$ to both terms, and the chain (step 'propagate calibration windows through rebuilt block b') takes $X$ from the already rebuilt blocks; nothing lets block $b$ reduce the error carried in by blocks $1..b-1$.",
+      "consequence": "Upstream errors pass through unchecked and compound, so the final-output error is larger than the per-block errors suggest."
+    }
+  ],
+  "solution": [
+    {
+      "label": "First-order term predicts a mask flip",
+      "text": "Because the initial mask leaves a non-negligible error $E_s$, the gradient at the sparse network is taken to be significant, so the first-order term with $|\\Delta W_{ij}|=|W_{ij}|$ is assumed to predict the change in block error from flipping weight $ij$ and the Hessian term is dropped; the score $S_{ij}=|W_{ij}|\\,|\\partial E/\\partial W_{ij}|$ also discards the gradient's sign.",
+      "kind": "explicit",
+      "evidence": "second-order terms can be omitted when significant gradients are present",
+      "consequence": "A pruned weight whose regrowth actually raises $E$ (wrong sign, or curvature dominating a flip of size $|W_{ij}|$) is regrown because its score is large, and where $E_s$ is small the gradients are noise and the swaps they select are close to random.",
+      "tree_id": "Q1056"
+    },
+    {
+      "label": "Gradient at dense weights ranks saliency",
+      "text": "The paper's expansion is at the sparse network, but the chain (following the released code) differentiates the error at the dense weights, with the sparse sub-block's output as a fixed target, and uses the root mean over windows of the squared per-window gradients, $S_{ij}=|w_{ij}|\\sqrt{\\tfrac{1}{N}\\sum_n(\\partial E^{(n)}/\\partial w_{ij})^2}$. The solver assumes this ranks weights as the sparse-point gradient of the summed error would.",
+      "kind": "implicit",
+      "evidence": "implicit: chain step 47.1 and the record's paper_vs_code differentiate the per-window MSE of a dense sub-block copy against the detached sparse output at the dense weights and average squared per-window gradients, $G_{k,ij}=\\frac1N\\sum_n(\\partial E_m^{(n)}/\\partial w_{ij})^2$, whereas the paper expands at $\\widehat W_{\\text{sparse}}$; the paper never addresses this gap or the per-window averaging.",
+      "consequence": "For a pruned weight the dense-point gradient measures how the dense output would move, not how regrowing it in the sparse sub-block moves the error, so grow candidates are mis-ranked where the two Jacobians differ; and because the root mean square over windows keeps contributions that cancel in the gradient of the summed error, a weight whose per-window effects cancel can score high although flipping it barely moves $E$."
+    },
+    {
+      "label": "Sorted-pair matching finds good swaps",
+      "text": "In each row the pruned weights sorted by descending score are paired with the kept weights sorted by ascending score, and a pair with $S^{grow}_u-S^{prune}_u>0$ is read as a beneficial swap; the first-order gains of simultaneous swaps are treated as independent and additive.",
+      "kind": "explicit",
+      "evidence": "The value of each pair is defined as the difference between the importance scores of the growing and pruning weights.",
+      "consequence": "Swaps that each look beneficial can interact (they change the same output channel), so applying a batch of them at once can raise the block error instead of lowering it.",
+      "tree_id": "Q1057"
+    },
+    {
+      "label": "Small fixed ratio keeps scores valid",
+      "text": "One backward pass at the initial mask supplies all scores and none are recomputed, and each row swaps $\\lfloor\\alpha\\,r_i\\rfloor$ pairs with $\\alpha=0.01$, where the pair-value distribution's outlier tail ends for a Wanda initialisation; the solver assumes this knee marks how far the stale first-order scores stay valid.",
+      "kind": "explicit",
+      "evidence": "this distribution often exhibits a distinct pattern of outliers, facilitating rapid identification of an appropriate mask rebuilding ratio",
+      "consequence": "Too large an $\\alpha$ applies stale scores beyond where the expansion holds and raises $E$; too small an $\\alpha$ leaves salient weights pruned.",
+      "tree_id": "Q1058"
+    },
+    {
+      "label": "Good mask lies next to Wanda's",
+      "text": "Starting from Wanda's mask and swapping at most $\\lfloor 0.01\\,r_i\\rfloor$ pairs per row in a single pass, the reachable masks lie within a tiny Hamming distance of Wanda's; the solver assumes this neighbourhood contains a mask close to the best one of the block-wise problem.",
+      "kind": "explicit",
+      "evidence": "it dynamically rebuilds the mask based on our weight-importance metric until all significant weights are retained",
+      "consequence": "Where Wanda's $|w_{ij}|\\,\\|X_{j,:}\\|_2$ ranking is systematically wrong for a row, one per cent of swaps cannot repair it and the result inherits Wanda's error."
+    },
+    {
+      "label": "One forward sweep on rebuilt stream",
+      "text": "Sub-blocks are rebuilt once each in forward order (attention, then MLP on the rebuilt attention), each scored on calibration inputs from the already rebuilt blocks; the solver assumes these inputs stand for what the sub-block sees in the final pruned model and that one sweep suffices, with no mask revisited after later blocks change.",
+      "kind": "explicit",
+      "evidence": "LLM-Barber performs all mask rebuilding in a single global forward pass (with localized backward gradient computations per block)",
+      "consequence": "Masks fixed early, on drifted inputs and stale scores, are never corrected, so any gain a second sweep or DSnoT-style iterative cycles would bring is lost.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Ratio and granularity tuned on WikiText-2",
+      "text": "The rebuild ratio $\\alpha=0.01$ and the output-wise granularity used for a Wanda initialisation were read off WikiText-2 perplexity curves on LLaMA-7B and a WikiText-2 granularity ablation on LLaMA3-8B, then applied unchanged to every model and sparsity; the solver assumes settings picked on the evaluation benchmark transfer and are not fitted to it.",
+      "kind": "implicit",
+      "evidence": "implicit: the chain fixes 'rebuilding ratio alpha = 0.01' and prune_granularity = 'output1' (I47) after Fig. 3 plots 'WikiText-2 perplexity results at varying pruning granularities in LLaMA-7B, with the green dashed line marking the optimal mask rebuilding ratio' and the LLaMA3-8B granularity ablation (its Wanda output-wise entry 9.451 is Table 1's WikiText-2 perplexity) keeps output-wise because 'the output-wise granularity delivers the lowest perplexity for Wanda pruning'; no held-out split or per-model re-tuning is reported.",
+      "consequence": "On a model, sparsity or text distribution where the best ratio or granularity differs, the fixed row-wise rebuild swaps too few or too many pairs, and the reported WikiText-2 gains overstate what the setting delivers on unseen data."
+    },
+    {
+      "label": "128 windows give stable gradients",
+      "text": "The per-weight gradient statistic $G_{k,ij}$ is averaged over 128 windows of 2048 tokens; the solver needs the top one per cent of pair values in every row to be ranked reliably from this sample, and the authors report that even a few samples suffice.",
+      "kind": "explicit",
+      "evidence": "as the calibration sample size increases, LLM-Barber maintains robust performance",
+      "consequence": "If the per-window gradients of a row are noisy relative to the gap between its grow and prune candidates, the swapped pairs are sampling noise and the block error is not reduced."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Initial mask leaves recoverable error — accepted: its quote 'Assuming non-negligible zeroth-order terms, the first-order gradient in sparse networks remains significant even after convergence' is the premise of the Taylor scoring step (same paragraph as 'second-order terms can be omitted when significant gradients are present'), so it is a solver assumption; folded into 'First-order term predicts a mask flip', and its 'reachable by local changes' part duplicated 'Good mask lies next to Wanda's'."
+    ],
+    "added": [
+      "Ratio and granularity tuned on WikiText-2 — accepted: the Fig. 3 caption picks alpha from 'WikiText-2 perplexity results ... in LLaMA-7B' and the LLaMA3-8B granularity ablation picks output-wise for Wanda; I47 applies alpha = 0.01 and output1 to every model and sparsity with no held-out split. One correction to the skeptic: that ablation's caption does not name WikiText-2, so the evidence ties it to WikiText-2 through its 9.451 entry, which equals Table 1's WikiText-2 value. The transfer clause moved here from 'Small fixed ratio keeps scores valid'."
+    ],
+    "relabelled": [
+      "C4 calibration matches test inputs — explicit -> implicit: 'we use 128 segments of 2048 tokens from the C4 dataset' only reports the data; the paper evaluates on WikiText-2, PTB, C4 validation and six zero-shot tasks and never says C4 represents them.",
+      "Good mask lies next to Wanda's — implicit -> explicit: the paper says LLM-Barber 'dynamically rebuilds the mask based on our weight-importance metric until all significant weights are retained' and that it 'identifies a larger proportion of outliers in less effective initial masks', which asserts that the small Wanda neighbourhood suffices; the draft's claim that the paper never says so was wrong.",
+      "Forward-order rebuild on sparse stream -> One forward sweep on rebuilt stream — reworded: the draft said order does not matter, but the assumption is that one forward sweep on R1 inputs suffices; evidence is now the verbatim 'single global forward pass (with localized backward gradient computations per block)' sentence and the consequence no longer repeats the decoupling item.",
+      "First-order term predicts a mask flip — reworded: absorbs the non-negligible-$E_s$ premise of the dropped formulation item and adds the small-$E_s$ failure to the consequence; I kept the draft evidence ('second-order terms can be omitted when significant gradients are present'), because it states the dropped Hessian term that the item rests on (the skeptic's alternative quote was optional).",
+      "Gradient at dense weights ranks saliency — reworded evidence: the paper does discuss the expansion point ('Taylor Expansion at Sparse Networks'), so the evidence now says the paper never addresses the dense-vs-sparse gap; the consequence adds the per-window RMS cancellation effect, confirmed in code.py (S = |W_dense| * sqrt(G), running mean of squared gradients).",
+      "Small fixed ratio keeps scores valid — reworded: now only about the stale single-pass scores and the outlier knee, so it no longer overlaps the new tuning item.",
+      "Row budget of initial mask is kept — consequence strengthened with the paper's remark that 'output channel independence is no longer applicable' in the block-aware setting."
+    ]
+  }
+}

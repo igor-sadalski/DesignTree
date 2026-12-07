@@ -1,0 +1,105 @@
+{
+  "id": "C47",
+  "short": "LLM-Barber",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: backward passes (one per calibration window per sub-module, i.e. 128 single-window passes for each self_attn and each mlp, $2 \\times 32 \\times 128$ on LLaMA-7B) only score weights ($S = |W|\\sqrt{G}$ in code, $|W|\\,|\\partial E/\\partial W|$ in the paper); masks are rebuilt by sorting and swapping, kept weights keep their dense values, and no parameter is ever updated (code.py overwrites lin.weight with the masked dense weights).",
+    "evidence": "a novel one-shot pruning framework that rebuilds the sparsity mask of pruned models without any retraining or weight reconstruction"
+  },
+  "quantities": [
+    {
+      "tag": "model-evaluation-loop",
+      "where": "solution",
+      "detail": "Hyperparameter selection, which the paper makes part of the method ('A critical aspect of the LLM-Barber method lies in determining the optimal mask rebuilding ratio'): the mask rebuilding ratio $\\alpha$ is read off full-model WikiText-2 perplexity curves of the re-pruned model as a function of $\\alpha$ (Fig. 3, per initial mask and granularity, LLaMA-7B; each point = a full Barber run plus a perplexity evaluation), and the pruning granularity is chosen from Table 6 (four granularities x three initialisers on LLaMA3-8B). The outlier histogram of pair values $S^{grow}_u - S^{prune}_u$ only narrows the range ('narrow the search range for the optimal mask rebuilding ratio'); the paper claims this avoids 'extensive searching' but its reported ratios are the perplexity optima. Our port fixes $\\alpha = 0.01$ (THRESHOLD) and output-wise granularity and never evaluates the model while pruning.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "We plotted the score distribution of mask rebuilding pairs across various pruning granularity and initialization methods on LLaMA-7B, along with perplexity performance corresponding to mask rebuilding ratios"
+    },
+    {
+      "tag": "gradients",
+      "where": "solution",
+      "detail": "Per decoder block and sub-module $m \\in \\{\\text{self\\_attn}, \\text{mlp}\\}$, for each of the 128 windows separately (batch 1): one no-grad forward of the sparse block to capture $m$'s input and output, one forward of an fp32 deep copy of the dense sub-module on that input, then torch.autograd.grad of F.mse_loss(dense output, detached sparse output) w.r.t. the DENSE weights of the sub-module's linears (q/k/v/o or gate/up/down). That is $2 \\times 32 \\times 128 = 8{,}192$ single-window sub-module forward+backward passes in fp32 on LLaMA-7B (paper: 30 minutes on one A100 for 7B-13B). The per-window gradients are squared and averaged into $G_k$ (see fisher-kfac); no weight is updated (code: _rebuild).",
+      "cost": "moderate",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "LLM-Barber is executed within a single global LLM forward pass, with local backward passes for gradient computation in each block"
+    },
+    {
+      "tag": "fisher-kfac",
+      "where": "solution",
+      "detail": "Diagonal empirical Fisher of the sub-module reconstruction loss: for each linear $k$ of the current sub-module $m$, $G_k = \\frac{1}{128}\\sum_n \\big(\\partial E_m^{(n)}/\\partial W_k\\big)^{\\odot 2}$, kept as a running fp32 mean of the squared per-window gradients (one buffer the size of each weight); the score uses its root, $S = |W|\\sqrt{G}$. Code-only (code.py and the official lib/blockgpt.py 'scalers', grad ** 2 averaged over nsamples): the paper writes $|\\partial E/\\partial W|$ of one error and Algorithm 1 has a single 'BP for gradients via $E_i$', so a harness must produce per-window (batch 1) gradients and accumulate their second moment; one batched gradient gives a different score. Incremental cost over the gradients entry is an elementwise square-and-accumulate.",
+      "cost": "cheap",
+      "scope": "per weight",
+      "chain_uses": true,
+      "evidence": "code: _rebuild"
+    },
+    {
+      "tag": "dense-targets",
+      "where": "both",
+      "detail": "The block-aware error $E = \\|\\mathrm{Block}(W,X) - \\mathrm{Block}(W \\odot M, X)\\|_2^2$ needs the dense and the sparse sub-module outputs on the same calibration input. Formulation: both outputs define the objective. Solution / port: nothing is stored; per window the sparse sub-module output is captured by a forward hook (detached, the MSE target) and the dense output is recomputed by the fp32 dense copy, so the dense weights of every linear must be retained next to the pruned model (code: per-block fp16 CPU copies, 'dense' in prune_model; the official code keeps a second full model). The paper's Algorithm 1 also recomputes $E_r$ after rebuilding to report the improvement (skipped in our port, DEVIATIONS 3).",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "We use a block-aware reconstruction error to evaluate the discrepancy between the dense and sparse model outputs"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Two block-sequential passes over the 128 windows. Pass 1 (Wanda initial mask): block $b$ is scored on inputs from the already Wanda-pruned blocks $1..b-1$ (T['seq_loop']). Pass 2 (rebuild): the sparse stream from rebuilt blocks $1..b-1$ feeds block $b$; attention is rebuilt first, then the MLP on the block with the rebuilt attention, and the rebuilt block's outputs become the next block's inputs (code: prune_model, core.run_layer, inps/outs swap).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "After mask initilization, LLM-Barber uniformly rebuilds sparsity masks in sequence, performing in one-shot without any fine-tuning"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Pass 1: inputs $X_k$ of every nn.Linear in the current block, captured by hooks for the Wanda channel norms. Pass 2: for each window, the sparse block is run once per sub-module and forward hooks capture that sub-module's input (args and kwargs, cast to fp32 with fp32 rotary cos/sin) and output; the input is re-fed to the dense copy. Activations are consumed window by window and never stored beyond the current block's $128 \\times 2048 \\times d$ stream (code: _rebuild hooks h1/h2, core.capture_inputs).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "the input activation is denoted as $\\mathbf{X}$ with the shape of $(C_{\\text{in}}, N\\times L)$"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Wanda's per-input-channel squared $\\ell_2$ norm $\\|X_{j,:}\\|_2^2$ (fp32, mean over windows of the token-summed squares, NEEDS = ('sqnorm',)), used once per linear layer for the initial mask $|w_{ij}|\\,\\|X_{j,:}\\|_2$ with the $\\lfloor s\\, d_{in} \\rfloor$ lowest scores per row zeroed (code: wanda in prune_model). The rebuild pass does not use these norms. The initialiser is an input to Algorithm 1 (paper: magnitude, which needs no data; Wanda, which needs these norms and is our port; SparseGPT, whose $H = XX^\\top$ and $H^{-1}$ belong to SparseGPT's own record and which is used for the paper's N:M rows (Table 3) and the LLaMA3-8B best result (9.348), chain_uses false).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "determines weights to be pruned by the weight magnitude multiplied by input activation"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Row-wise paired sort and swap (no data needed once $S$ is known): per row of each linear, sort the scores of the pruned weights descending ($g$) and of the kept weights ascending ($p$), count $r = \\#\\{g_u - p_u > 0\\}$, set $k = \\lfloor \\alpha r \\rfloor$, regrow weights with $S > g_k$ and prune weights with $S < p_k$; two sorts of length $d_{in}$ per row per linear, once (code: mask_rebuild, vectorised with inf padding). The paper's block-wise and layer-wise granularities sort the whole block or matrix instead; the N:M variant pairs within each M-group (not ported).",
+      "cost": "cheap",
+      "scope": "per row",
+      "chain_uses": true,
+      "evidence": "Masks are sorted by pruning metric, unpruned weights in ascending order while pruned weights in descending order"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 128 segments of 2048 tokens from C4 (the calibration-size ablation goes down to a single sample); chain: 128 random 2048-token C4 train windows, seed 0, from the harness's get_c4 draw, used by both the Wanda pass and the rebuild pass",
+    "beyond_calibration": "null for the pruning itself; WikiText-2 perplexity only for the paper's choice of the mask rebuilding ratio $\\alpha$ and of the pruning granularity (Fig. 3, Table 6), which our chain does not repeat ($\\alpha = 0.01$, output-wise)"
+  },
+  "harness_summary": "Two block-sequential calibration passes over 128 x 2048 C4 windows: a Wanda pass (per-input-channel norms) for the initial mask, then per decoder block and sub-module (attention, MLP) an fp32 dense copy run on the sparse stream's inputs with one single-window backward pass of the MSE against the sparse sub-module output per window ($2 \\times 32 \\times 128$ on LLaMA-7B), accumulating the window mean of squared weight gradients (diagonal empirical Fisher) for the score $|W|\\sqrt{G}$, then two paired sorts per row; the dense weights must be kept alongside the pruned model; no Hessian and no training, and only the paper's $\\alpha$ / granularity selection would need repeated full-model perplexity evaluations.",
+  "review": {
+    "dropped": [
+      "hessian-inverse — Algorithm 1 takes the initial masks as an input ('initial masks $\\{\\mathbf{M_{i}}^l\\}$') and stage (1) names no specific initialiser; C47 is LLM-Barber on Wanda in the record, chain and code.py, so $H = XX^\\top$ and $H^{-1}$ belong to SparseGPT's own record, not to this design; the SparseGPT-initialised variant (Tables 1, 3, 6) is now one sentence in the activation-norms detail"
+    ],
+    "added": [
+      "fisher-kfac — code.py _rebuild (and official blockgpt.py 'scalers' = grad ** 2 running mean over nsamples) scores with the root of the window mean of squared single-window gradients, a diagonal empirical Fisher, not the paper's single $|\\partial E/\\partial W|$; cheap, per weight, chain_uses true (same tagging as C25 ELSA's diagonal Fisher)"
+    ],
+    "changed": [
+      "training — 'once per sub-module' corrected to one backward pass per calibration window per sub-module ($2 \\times 32 \\times 128$ on LLaMA-7B), matching the loop over inps.shape[0] in _rebuild",
+      "model-evaluation-loop — granularity ablation is Table 6, not Table 5 (table order: Unstructured, Varying Sparsity, N:M, Zero-shot, DSnoT, Granularity, Metric); detail now quotes the 'narrow the search range' sentence and notes the paper's 'without extensive searching' claim; evidence kept as the draft's perplexity-per-ratio fragment because it states the repeated perplexity evaluations directly (the critique's swap was optional); same fix in data.beyond_calibration",
+      "gradients — count corrected from '2 x 32 local backward passes' to $2 \\times 32 \\times 128 = 8{,}192$ single-window sub-module forward+backward passes in fp32; squared-gradient averaging moved to the new fisher-kfac entry with a cross-reference",
+      "activation-norms — added that the initialiser is pluggable (magnitude / Wanda / SparseGPT, with SparseGPT's H and $H^{-1}$ flagged chain_uses false) and fixed NEEDS to ('sqnorm',)",
+      "harness_summary — removed the SparseGPT-initial-mask / $H^{-1}$ clause, added the per-window second-moment accumulation"
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "id": "C41",
+  "short": "D2Prune",
+  "author": "claude-harness",
+  "source": "papers/D2Prune/arxiv_text.tex, Sec. 2.2 (Eq. 2), Sec. 3.1 (dual Taylor, Eq. 7-10), Sec. 3.2 (Eq. 12), App. A (Alg. 1), App. D (q/k/v configuration search)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Layer-wise mask-and-update reconstruction whose error is expanded in both weights and an assumed activation shift; for q/k/v, whether to apply the update is posed as a combinatorial problem trading reconstruction error against attention KL.",
+    "quote": "Post-training pruning is performed by decomposing the full-model compression problem into layer-wise pruning subproblems, which can be written as:",
+    "problem": "$\\min_{M,\\hat W}\\|WX-(M\\odot\\hat W)X\\|_2^2$; q/k/v: $\\min_{\\delta w\\in\\{0,-\\alpha w\\}}\\mathcal L_{qkv}+\\rho\\,\\mathrm{KL}(\\mathrm{MHA}(\\tilde w)\\|\\mathrm{MHA}(w))$",
+    "variables": "pruning mask and remaining weights of each layer; binary update-or-not state of the q, k and v projections",
+    "objective": "layer output reconstruction error, estimated by a dual Taylor expansion with activation-shift terms; for q/k/v plus the KL divergence of attention distributions",
+    "constraints": "per-layer sparsity (unstructured or N:M); single-weight removal $e_q^\\top\\delta w+w_q=0$; activation shift assumed $\\delta x=\\lambda x$",
+    "scope": "per layer, plus a whole-model choice of the q/k/v update configuration",
+    "problem_class": "layer-wise L0-constrained least squares",
+    "symbols": "$y$: layer output; $\\delta x=\\lambda x$: activation shift; $\\lambda_1=\\lambda$, $\\lambda_2=\\lambda^2/2-\\lambda$; $H_{11}=xx^\\top$; $\\|y_i\\|_2, \\|x_j\\|_2$: output-row and input-channel norms, rescaled by $s$ (code: $y_i$, $d_{x,j}$); $\\rho$: KL weight; $\\alpha$: OBS update coefficient; $\\mathcal L_{qkv}$: q/k/v reconstruction error",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 2 (label eq:weight-update, Sec. 2.2 Problem Statement) + Eq. 12 (label eq: update for qkv, Sec. 3.2); paper_latex holds the two equation bodies in that order, separated by a blank line",
+      "paper_latex": "\\label{eq:weight-update}\n\\underset{\\boldsymbol{M}_l,\\hat{\\boldsymbol{W}}_l}{\\mathrm{arg}\\min}||\\boldsymbol{W}_l\\boldsymbol{X}_l-\\left( \\boldsymbol{M}_l\\odot \\hat{\\boldsymbol{W}}_l \\right){\\boldsymbol{X}_l}||_{2}^{2}. \n\n\\begin{aligned}\n\\min_{\\delta w_{q/k/v}}  \n& \\mathcal{L}_{q/k/v} + \\rho \\cdot \\mathrm{KL}\\left( \\mathrm{MHA}(\\tilde{w}_{q/k/v}) \\mid\\mid \\mathrm{MHA}(w_{q/k/v}) \\right), \\\\\n\\text{s.t.} \\quad \n& \\delta w_{q/k/v} \\in \\{0, -\\alpha_{q/k/v} w_{q/k/v}^{m}\\}, \\\\\n& \\mathcal{L}_{q/k/v} = \\sum_{*\\in \\{q,k,v\\}} \\left\\| w_* x_* - (M_* \\odot \\tilde{w}_*) x_* \\right\\|_2^2, \\\\\n& \\tilde{w}_{q/k/v} = w_{q/k/v} + \\delta w_{q/k/v},\n\\end{aligned}\n\\label{eq: update for qkv}",
+      "renamed": "Eq. 2: \\boldsymbol{M}_l -> M, \\hat{\\boldsymbol{W}}_l -> \\hat W, \\boldsymbol{W}_l -> W, \\boldsymbol{X}_l -> X, ||...||_{2}^{2} -> \\|...\\|_2^2. Eq. 12: \\delta w_{q/k/v} -> \\delta w, \\alpha_{q/k/v} -> \\alpha, \\tilde{w}_{q/k/v} -> \\tilde w, w_{q/k/v} -> w, \\mathcal{L}_{q/k/v} -> \\mathcal L_{qkv}, \\mid\\mid -> \\|, \\rho \\cdot -> \\rho\\,",
+      "differences": "Two equations of the paper combined into one line. Part 1 (before the semicolon) is Eq. 2, the layer-wise mask-and-update problem, with \\underset{M,\\hat W}{\\mathrm{arg}\\min} written as \\min_{M,\\hat W} and the layer subscripts l dropped; nothing is taken from Eq. 1 (mask-only problem). Part 2 (after 'q/k/v:') is Eq. 12 reduced to its objective line and its first constraint: the constraint \\delta w \\in \\{0,-\\alpha w\\} is written under the \\min instead of as an s.t. line; the two defining lines of Eq. 12 are dropped (\\mathcal{L}_{q/k/v} = \\sum_{*\\in\\{q,k,v\\}} \\|w_* x_* - (M_* \\odot \\tilde w_*) x_*\\|_2^2 and \\tilde w = w + \\delta w); the separate q/k/v subscripts are collapsed to one symbol, so the per-projection choice (one binary update state each for q, k, v) is implicit; the superscript m marking the pruned weight in w_{q/k/v}^{m} is dropped. Neither part adds a term the paper does not have.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Score each weight by OBS saliency plus first- and second-order activation-shift terms, prune and update with SparseGPT's greedy column sweep, and choose which of q/k/v skips the update by a perplexity-guided search over reduced configurations.",
+    "quote": "Specifically, we formulate Q/K/V update states as a combinatorial optimization problem and propose a perplexity-guided lightweight adaptive search method that dynamically identifies update configurations.",
+    "solver_class": "closed-form score + greedy OBS with weight update + configuration search",
+    "steps": [
+      "Per layer, accumulate $H_{11}=XX^\\top$, output-row norms $\\|y_i\\|_2$ and input-channel norms $\\|x_j\\|_2$ on calibration data.",
+      "Score $\\lambda_1\\|y_i\\|_2|w_{ij}|\\|x_j\\|_2+\\lambda_2 w_{ij}^2\\|x_j\\|_2^2+\\tfrac12 w_{ij}^2/[H_{11}^{-1}]_{jj}$ (Alg. 1; norms rescaled by $s$).",
+      "Updated layers: SparseGPT block-wise mask by this score, then OBS update $\\delta w=-\\frac{w_q}{[H_{11}^{-1}]_{qq}}[H_{11}^{-1}]_{:,q}$.",
+      "Non-updated q, k or v layer: same shift terms plus the Wanda term $w_{ij}^2\\|x_j\\|_2^2$ instead of the OBS term; mask only, per row (code).",
+      "Run the three configurations (q, k or v not updated) and keep the one with the lowest perplexity (App. D)."
+    ],
+    "exactness": "approximate",
+    "gap": "Greedy column-wise OBS with a modelled shift $\\delta x=\\lambda x$ and diagonal Hessian; the KL-regularised q/k/v problem is replaced by a perplexity search over three uniform configurations."
+  },
+  "note": "Chain follows the released scripts: the score is coded per weight as $w_{ij}^2/U_{jj}^2+r_1 y_i|w_{ij}|d_{x,j}-r_2 w_{ij}^2 d_{x,j}^2$ (the paper's $\\tfrac12$ dropped, squared Cholesky diagonal for $[H^{-1}]_{jj}$, $r_1=\\lambda_1=1$, $r_2=-\\lambda_2=0$ so the second-order shift term is off), unstructured only; the non-updated projection is chosen by C4 calibration loss instead of WikiText-2 perplexity.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "steps: score written in the paper's form (Alg. 1: lambda_1 ||y|| |w| ||x|| + lambda_2 w^2 ||x||^2 + 1/2 w^2/[H^-1]) instead of the code's r_1/r_2 form without the 1/2",
+      "steps: non-updated q/k/v branch uses the Wanda term w^2 ||x||^2 in place of the OBS term (Alg. 1); per-row marked as code",
+      "steps: OBS update formula added; search over the three reduced configurations cited to App. D",
+      "note: code's score form, dropped 1/2 and r_1 = lambda_1, r_2 = -lambda_2 mapping made explicit",
+      "source: equation numbers (Eq. 2, 7-10, 12) and App. A / App. D added"
+    ]
+  }
+}

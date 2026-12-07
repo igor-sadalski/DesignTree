@@ -1,0 +1,72 @@
+{
+ "id": "C8",
+ "short": "E-Sparse",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: closed-form per-weight score $|w_{cj}|(\\mathrm{IR}_c+\\alpha\\,\\mathrm{AM}_c)$ from calibration activations, pruned weights zeroed, kept weights untouched; the paper's channel shuffle is a greedy permutation search on the score, not training.",
+  "evidence": "All our experiments only need read right on the models without modifying the remaining weights."
+ },
+ "quantities": [
+  {
+   "tag": "search",
+   "where": "both",
+   "detail": "Paper only: channel permutation $\\theta$ per linear layer for N:M. Global Naive Shuffle sorts the $C$ input channels by the channel mean of $\\xi$ and deals channels with close means into different M-groups; Local Block Shuffle then runs a greedy pairwise channel-swap search (Tetris / Pool & Yu style) inside each block of $m=256$ channels until no swap raises the retained score $\\sum_c (\\xi_{cj})^{\\theta}_{N:M}$ (Eq. 5, Alg. 1). Operates on the $d_{out}\\times d_{in}$ score matrix only, no layer outputs; cost is the per-block swap loop (search space $n\\cdot 256!$), once per layer. The paper's Eq. 4 output-error objective over $\\theta$ ($\\min_\\theta \\frac12\\|Y-W^{\\theta}_{N:M}X\\|_F^2$) is replaced by the retained score of Eq. 5, so the dense layer output $Y$ is never computed or stored.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "performs channel shuffling in each small block by adapting the classic greedy search algorithm"
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Per-input-channel histogram entropy $\\mathrm{IR}_c=-\\sum_{k=1}^{K}p_k^c\\log p_k^c$, $K=100$ equal-width bins on each channel's own $[\\min,\\max]$: for every linear layer, bin the $2048\\times d_{in}$ activations of each calibration window (one bincount per window), take the Shannon entropy per channel and average over the 128 windows (code ENTROPY_MODE=window). The alternative pooled reading (one histogram over all $128\\times 2048 = 262{,}144$ tokens) has to keep every window's input until the layer finishes, about 18.7 GB per LLaMA-7B decoder layer, so a harness must either stream per-window histograms or store the activations.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "To compute the entropy, we first divide it into $K$ different bins and then calculate the probability of an element in the channel falling into each bin."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One calibration forward pass of 128 C4 windows x 2048 tokens; a hook on every linear layer (q/k/v/o, gate/up/down) captures its input $X\\in\\mathbb{R}^{o\\times C}$ per window, consumed on the fly by the norm and entropy accumulators (window mode stores nothing beyond the running sums).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Let $X\\in \\mathbb{R}^{o\\times C}$ denote the hidden feature of a fully connected layer in LLMs, where $C$ is the number of channels, and $o$ is the dimension of each channel."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Wanda's layer-by-layer setting: decoder blocks are pruned in forward order and the calibration windows are re-pushed through the already pruned blocks $1,\\dots,b-1$ to obtain block $b$'s inputs, so the forward pass is executed once per block (L passes of one block each, not L full-model passes). The paper states only that it follows Wanda's one-shot setting; the order is explicit in the chain pseudocode (I8, R1) and the harness loop.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "Following the one-shot sparsity setting of Wanda, we sample the same 128 sequences from C4"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per-input-channel L2 norm $\\mathrm{AM}_c=\\|X_c\\|_2$ per linear layer, accumulated in fp32 over the 128 windows exactly as Wanda's scaler_row (root of the window-mean squared norm); code takes it from the harness stats[\"sqnorm\"] (NEEDS = (\"sqnorm\",)). Combined with the weight magnitudes into $\\xi_{cj}=|w_{cj}|(\\mathrm{IR}_c+70\\,\\mathrm{AM}_c)$ and thresholded per output row (paper: N of every M consecutive weights).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "we follow \\cite{sun2023simple} and adopt the input feature norm to measure the amplitude"
+  }
+ ],
+ "data": {
+  "calibration": "128 x 2048-token C4 train windows (paper: 'the same 128 sequences from C4 training data', following Wanda); our chain: 128 random 2048-token C4 train windows, seed 0",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A Wanda-style sequential calibration pass (128 C4 windows through the already pruned blocks) with per-linear-layer hooks that accumulate each input channel's squared L2 norm and a 100-bin histogram entropy per window, then a closed-form score $|w|(\\mathrm{IR}+70\\,\\mathrm{AM})$ with per-row (paper: N:M) top-k and no weight update; no Hessian, gradients, SVD or training, and the paper's extra greedy channel-shuffle search over the score matrix is not ported.",
+ "review": {
+  "dropped": [
+   "dense-targets — the skeptic is right: the paper replaces Eq. 4 with the retained-score objective Eq. 5 and states 'there is no need to repeatedly perform matrix multiplication to calculate the feature map $Y$' (line 132); code.py has NEEDS = (\"sqnorm\",) and no output hook; the record's formulation is the Eq. 5 surrogate. Nothing in this design needs $Y$, so the nominal Eq. 4 form now appears only as a clause in the search entry."
+  ],
+  "added": [],
+  "changed": [
+   "search — detail now ends with a clause saying Eq. 4's output-error objective is replaced by Eq. 5, so $Y$ is never formed. Tag, cost (moderate), scope (per layer), chain_uses (false: code.py says 'Channel shuffle (Sec. 3.3) is NOT in this module') and evidence (line 144) were re-checked and left unchanged."
+  ]
+ }
+}

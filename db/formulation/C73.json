@@ -1,0 +1,51 @@
+{
+ "id": "C73",
+ "short": "LSA",
+ "author": "claude-harness",
+ "source": "removed/LSA/paper_text.txt (ICLR 2026 PDF text), Sec. 3.1 (Eq. 1), 4.1 (Eq. 3-4, Alg. 1), 4.2, App. B",
+ "formulation": {
+  "stated": "implicit",
+  "summary": "Our reading: LSA frames per-layer pruning as minimising linear reconstruction error but never poses the allocation across layers as an optimisation; layers with lower minimal error at a 50% probe sparsity are deemed important and receive lower sparsity.",
+  "quote": "Pruning for LLMs can be seen as a reconstruction task: given sparsity p, remove some pre-trained",
+  "problem": "$E_\\ell = \\min_M \\|WX^\\top - (M\\odot W)X^\\top\\|_2^2$ at $p=0.5$; $s_\\ell = s + \\bar d - d_\\ell$ with $d_\\ell \\propto 1 - E_\\ell/\\sum_i E_i$",
+  "variables": "per-layer sparsity ratios $s_\\ell$ (probe masks only measure error; the final masks come from Wanda at $s_\\ell$)",
+  "objective": "no allocation objective stated; the probe objective is the uncompensated linear reconstruction error of each linear layer at 50% sparsity",
+  "constraints": "mean sparsity equals the target $s$; $s_\\ell \\in [s-\\beta, s+\\beta]$; the probe prunes an equal number of weights per output row and per column group",
+  "scope": "per layer (decoder-layer allocation)",
+  "problem_class": "sparsity allocation across layers",
+  "symbols": "$E_\\ell$: minimal linear reconstruction error of layer $\\ell$ (mean over its linears); $H = X^\\top X$; $\\beta$: allocation half-width; $d_\\ell$: importance rescaled to $[0,2\\beta]$; $B$: column group size (128)",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. 1 (Sec. 3.1), plus unnumbered text of Sec. 4.2 (importance score and sparsity allocation)",
+   "paper_latex": "                                                                             T                  T 2\n                                                                 E= WX −(M⊙W)X 2                                                    (1)",
+   "renamed": "E -> E_\\ell, W -> W, X -> X, M -> M (paper writes WX^T, (M⊙W)X^T with the superscripts on the PDF line above: 'T  T 2'); the paper's target sparsity p_r -> s, per-layer s^l -> s_\\ell, mean(d) -> \\bar d, importance I^l -> written out as 1 - E_\\ell/\\sum_i E_i",
+   "differences": "Eq. 1 defines E = ||W X^T - (M⊙W) X^T||_2^2 as the reconstruction error of one linear layer without a min; our \\min_M is read from the sentence after Eq. 1 ('remove some pre-trained weights to minimize the output difference') and from Sec. 4.1/Alg. 1 ('minimal linear reconstruction error'). 'at p=0.5' is taken from Sec. 4.2 ('the minimal error calculated by Algorithm 1 with p = 0.5'). The second half of our one-liner is assembled from the text of Sec. 4.2: importance 'I^l = 1 − E^l / Σ_i E^i' and allocation 's = pr + mean(d) − d, where d = I × 2β' (paper_text.txt lines 472, 485, 487); we write d_\\ell ∝ 1 − E_\\ell/Σ_i E_i, hiding the factor 2β (and the released code's min-max rescale noted in the record). The paper never writes the allocation as an optimisation problem. Eq. 1 is stated for one fully connected layer (a single W); our E_\\ell is indexed by decoder layer as Sec. 4.2's E^l, and taking it as the mean over that layer's linears comes from the released code, not the paper.",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Greedily approximate each linear's minimal reconstruction error at 50% sparsity by pruning, per row and column group, the weight with smallest marginal error; convert errors to importance, rescale into per-layer sparsities, and prune with Wanda.",
+  "quote": "For each layer, we measure redundancy using the minimal error calculated by Algorithm 1 with",
+  "solver_class": "greedy error estimate + sparsity allocation + closed-form score + top-k",
+  "steps": [
+   "Dense pass per linear: $e = W^{2}\\,\\mathrm{diag}(H)$; per row, within each $B$-group, repeatedly prune $\\arg\\min e$, add $2\\,W_{k,i}\\,(W_{k,:}\\odot H_{i,:})$ to $e$, then update later groups with the pruned weights $Z$.",
+   "Layer error $E_\\ell$ = mean of its linears' accumulated errors (code; the paper states one error per layer); importance $I_\\ell = 1 - E_\\ell/\\sum_i E_i$.",
+   "Rescale importance to $d_\\ell\\in[0,2\\beta]$ and set $s_\\ell = s + \\mathrm{mean}(d) - d_\\ell$.",
+   "Prune each layer sequentially with Wanda (or SparseGPT) at its sparsity $s_\\ell$."
+  ],
+  "exactness": "heuristic",
+  "gap": "The allocation is a hand-designed mapping from a greedy, non-optimal error estimate, not the solution of a stated allocation problem; final masks come from Wanda."
+ },
+ "note": "Our chain ports the paper's layer-wise variant (one score per decoder layer, which our chain title calls block-wise) with Wanda as base pruner and the released code's min-max rescaling of importance; the paper's block- and projection-wise variants and the SparseGPT base are not ported.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "source: added the equation numbers (Eq. 1, 3-4) and App. B",
+   "steps[0]: Eq. 4 update written as 2 W_{k,i}(W_{k,:} ⊙ H_{i,:}) instead of the ambiguous 2W_{k,:}(W_{k,i}H_{i,:}); added the cross-group update with Z (Alg. 1 line 12)",
+   "steps[1]: mean over a layer's linears marked (code); the paper only states one minimal error per layer",
+   "note: clarified that the paper's 'layer-wise' granularity (one score per decoder layer) is what our chain title calls block-wise"
+  ]
+ }
+}

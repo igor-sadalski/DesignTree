@@ -1,0 +1,48 @@
+{
+  "id": "C11",
+  "short": "GBLM-Pruner",
+  "author": "claude-harness",
+  "source": "papers/GBLM-Pruner/arxiv_text.tex, Sec. 2.2 Gradients Matter (Eq. 4-5, Alg. 1), Sec. 2.3 A Theoretical Analysis (Eq. 6 problem, Eq. 7-11 closed form), App. 'Optimal Brain Surgeon Considering gradient'",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Revisits Optimal Brain Surgeon keeping the first-order (gradient) term: remove the weight whose deletion, with optimal compensation of the other weights, least increases the second-order Taylor model of the calibration loss.",
+    "quote": "The optimization problem for network pruning using both the first and second-order terms can be depicted in Equation",
+    "problem": "$\\min_{m}\\,\\min_{\\delta w}\\ g^\\top\\delta w+\\tfrac12\\,\\delta w^\\top H\\,\\delta w \\;\\text{s.t.}\\; e_m^\\top\\delta w+w_m=0$",
+    "variables": "index $m$ of the removed weight and compensation $\\delta w$ in the analysis; in the method a binary mask per output row (no weight update)",
+    "objective": "first- plus second-order Taylor change of the calibration loss",
+    "constraints": "the analysed problem removes one weight; the method prunes sparsity $s$ per output row (unstructured or N:M)",
+    "scope": "per weight (analysis); per row selection inside each linear layer",
+    "problem_class": "second-order (OBS/OBD) saliency",
+    "symbols": "$w$: flattened weights; $g=\\partial E/\\partial w$: loss gradient; $H$: Hessian, taken layer-wise as $2X^\\top X$ and then diagonal; $e_m$: unit vector of weight $m$; $G$: per-sample gradients; $\\alpha$: gradient scale; $p$: norm order",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. 6 (label eq:prun_opt_obj, Sec. 2.3 A Theoretical Analysis; restated in the appendix as eq:prun_opt_obj_app with an outer \\min_q typo)",
+      "paper_latex": "\\begin{aligned}\n    \\min_{m}\\left\\{\\min_{\\delta \\bm w}\\left(\\left(\\frac{\\partial \\bm{E}}{\\partial \\bm w}\\right)^{\\top}\\cdot\\delta \\bm{w} + \\frac{1}{2} \\delta \\bm{w}^{\\top} \\cdot \\textbf{H} \\cdot \\delta \\bm{w} \\right) \\Big| {I}^{\\top}_m \\cdot \\delta \\bm{w} + w_m = 0\\right\\}\n\\end{aligned}  \n\\label{eq:prun_opt_obj}",
+      "renamed": "\\left(\\frac{\\partial \\bm{E}}{\\partial \\bm w}\\right)^{\\top} -> g^\\top (the paper's own \\bm g of Sec. 2.3 / Eq. 7), {I}_m -> e_m, \\textbf{H} -> H, \\bm w -> w (bold dropped), the set-builder bar '\\Big|' -> \\text{s.t.}, outer braces / inner parentheses and the explicit \\cdot products dropped",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Solves the single-removal Lagrangian in closed form, drops gradient-squared terms, keeps only the diagonal layer-wise Hessian, then ranks each row by the ablation-chosen metric $|W_{ij}|\\,\\|X_j\\|_2+\\alpha|W_{ij}|\\,\\|G_{:,ij}\\|_p$ without weight update.",
+    "quote": "The closed-form solution of the increase in error for removing a weight from the model, given by this analysis serves as the fundamental basis for our novel gradient-based pruning metric.",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Accumulate per-sample gradients of the dense model on calibration data: $\\tilde G_{ij}=\\|\\alpha\\,G_{:,ij}\\|_p$, $p\\in\\{1,2\\}$.",
+      "Closed form: $\\delta E_m=(w_m\\|x_m\\|_2)^2-w_m g_m$ after dropping $g^2$ terms and off-diagonal $H$.",
+      "Use the ablation-chosen metric $S_{ij}=|W_{ij}|\\,\\|X_j\\|_2+|W_{ij}|\\,\\tilde G_{ij}$.",
+      "Prune the fraction $s$ with the lowest $S_{ij}$ in each output row; no weight update."
+    ],
+    "exactness": "approximate",
+    "gap": "Single-weight saliency applied to many removals, diagonal Hessian, $g^2$ terms dropped, no compensating update; the final metric replaces $-w_m g_m$ by $|w_m|\\,\\|G\\|_p$ by ablation."
+  },
+  "note": "Chain uses the $\\ell_1$ gradient norm with scale $\\alpha=100$ (the paper's main results), as in the released code.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: the problem is Eq. 6 and the closed-form chain Eq. 7-11 (metric Eq. 4-5); the old 'Eq. 2-3, 4-9' did not point at them"
+    ]
+  }
+}

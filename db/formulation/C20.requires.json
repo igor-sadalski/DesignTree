@@ -1,0 +1,91 @@
+{
+ "id": "C20",
+ "short": "BESA",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "local",
+  "what": "Per decoder block, Prodigy trains the row-wise mask logits $\\vartheta_i\\in\\mathbb R^{101}$ of every linear layer (about 4.3 M parameters per LLaMA-7B block, the paper's 2.10 % extra) for 1 epoch over the 128 C4 windows (128 steps of batch 1) on the straight-through block-reconstruction loss; the LLM weights are frozen and never updated, nothing is trained end to end.",
+  "evidence": "Note that only a small number of ratios $\\{\\beta_d\\}_{d=1}^D$ are learnable during pruning while the original weights in the LLM are frozen."
+ },
+ "quantities": [
+  {
+   "tag": "local-training",
+   "where": "solution",
+   "detail": "Per block, one epoch of 128 Prodigy steps (batch 1, lr 1, $d_0=10^{-6}$, d_coef 5, dynamic loss scale 65536) on the row-mask logits $\\vartheta$ of all 7 linears (42,496 rows x 101 candidates = 4.29 M logits per LLaMA-7B block). Each step is a full decoder-block forward on one 2048-token window with the masked weights $W\\odot\\tilde M$ substituted via functional_call under fp16 autocast, the channel-normalised block loss $\\frac1d\\sum_c\\|Y_c-\\hat Y_c\\|_2^2/\\|Y_c\\|_2^2+5((S_b-s)/s)^2$, and a backward to $\\vartheta$ only. 32 blocks x 128 steps = 4,096 block forward+backward passes for LLaMA-7B; code reserves 34 GB VRAM and a 6 h timeout (paper: LLaMA-65B in 4.5 h on one A100). The paper ablates 1/3/10/30 epochs and keeps 1.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "we adopt 1 epoch of training as our default setting, as it consistently produces pruned models with satisfactory perplexity across various datasets."
+  },
+  {
+   "tag": "gradients",
+   "where": "solution",
+   "detail": "Live autograd through one decoder block (attention + MLP, 2048 tokens) with respect to the mask parameters, not the weights: $\\partial\\ell/\\partial\\tilde M$ flows by the straight-through estimator $\\tilde M=M-\\mathrm{sg}(P)+P$ into the keep-probabilities $P=1-\\beta\\,\\mathrm{map}$, then to $\\beta=\\mathrm{softmax}(\\sigma(\\vartheta))$ and $\\vartheta$ (torch.autograd.grad on the thetas, one per window per block). The harness's cached C4 weight-gradient files are of no use here: the backward must run on the block with overridden (masked) weights and the block's dense parameters detached. Non-finite gradients halve the loss scale and skip the step.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "Note that the gradient of mask $M_{i,j}$ with respect to pruning probability $P(W_{i,j})$ can be estimated using Straight-Through-Estimator (STE)."
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "The reconstruction target $Y_b=F_b(\\tilde X_{\\mathcal B_b};\\mathcal W_b)$ of Eq. 1: the still-dense block's outputs on all 128 windows (128 x 2048 x 4096 fp16 = 2.1 GB per block, harness outs_densew), kept for the whole epoch, plus their per-channel fp32 L2 norms $\\|Y_{b,c,:}^{(n)}\\|_2$ (the code's L2 scaler) recomputed per step. Eq. 1, the published Algorithm 1 and our port agree: the target is the dense block applied to the pruned-stream inputs, computed in the same seq_loop forward that collects the statistics. Algorithm 1 initialises and propagates only $\\mathbf X_p$; the two-stream $\\mathbf X_{fp}$ variant sits inside an \\iffalse block, and its leftover line 'full-precision output $\\mathsf F(\\mathbf X_{fp},\\mathcal W^l)$' names a symbol the published algorithm never defines. The official row-wise commands (main_exps.sh lines 2-8) also train against outs (refer_outs = outs); only its layer-wise commands pass --prune-dense and train against a never-pruned dense stream, and by default it forwards that stream for wandb logging only. dense_stream=True is therefore not needed for this design.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "our objective becomes minimizing the reconstruction error between the blockwise outputs of pruned and dense models"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Blocks $b=1,\\dots,L$ are pruned in forward order; after block $b$'s masks are fixed the 128 windows are pushed through the pruned block to give block $b+1$'s inputs (harness seq_loop: capture layer-0 inputs once, then one block forward per block with the pruned weights). The block loss is therefore defined on already-pruned-stream inputs and the whole pass is L block forwards, not L full-model forwards. Our port recomputes the next inputs with the final fp32-decided hard mask; the official code reuses the last fp16-autocast validation outputs.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "our proposed BESA sequentially prunes the parameters of one transformer block before moving on to the next under the supervision of block-wise reconstruction error minimization"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One calibration forward per block over the 128 C4 windows x 2048 tokens: the block inputs $\\tilde X_{\\mathcal B_b}$ for all windows are kept in memory (128 x 2048 x 4096 fp16 = 2.1 GB, harness inps, re-used as the 128 training inputs of the epoch), and forward hooks on q/k/v/o/gate/up/down capture each linear layer's input for the Wanda norms. The training loop then re-runs the block forward once per window per step on these stored inputs (counted under local-training).",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "The calibration set used consisted of 128 sequences, each comprising 2048 tokens, sampled from the first shard of the C4 training dataset"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Wanda's per-input-channel norm $\\|\\mathbf x_{:,j}\\|_2$ per linear layer, accumulated in fp32 as the mean over windows of the sum of squared token activations (harness stats[\"sqnorm\"], the default needs of seq_loop), then the score $\\delta_{ij}=|W_{ij}|\\,\\|\\mathbf x_{:,j}\\|_2$ and ONE stable ascending sort of every row per block (rows x cols per linear, 11008-wide for down_proj) giving the rank order that all mask generations index. The paper's appendix ablates weight-only and SparseGPT (Hessian-based) importance metrics in place of Wanda; neither is the default and neither is ported.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Here, we directly adopt Wanda as the weight importance metric to sort weights."
+  },
+  {
+   "tag": "other",
+   "where": "solution",
+   "detail": "Differentiable row-mask generation, once per linear per step: $\\beta_i=\\mathrm{softmax}(\\sigma(\\vartheta_i))$ (rows x 101), row rate $\\alpha_i=\\beta_i^\\top p$, hard mask by scattering $\\mathbf 1(\\mathrm{rank}\\ge\\lfloor\\alpha_i d_{in}\\rfloor)$ along the stored Wanda order, keep-probability $P=1-\\beta\\,\\mathrm{map}$ as a rows x 101 x cols matmul (map = 101 x cols prefix indicator) scattered by rank, and the STE combination; three transient rows x cols fp32 tensors per linear (180 MB for gate/up) plus the masked fp16 weight copy. The paper needs a custom CUDA kernel for this; our port uses torch scatter/matmul.",
+   "cost": "cheap",
+   "scope": "per row",
+   "chain_uses": true,
+   "evidence": "we have designed a customized CUDA operator to accelerate the row-wise probability pruning mask generation in this setting."
+  }
+ ],
+ "data": {
+  "calibration": "128 x 2048-token C4-train windows from the first shard (paper, as in SparseGPT/Wanda); our chain: the harness's 128 random 2048-token C4-train windows, seed 0, used for the Wanda statistics, the dense targets and the 128 training steps of every block. Paper ablation: gains flatten after 64 windows (128 -> 256 improves WikiText-2 by 0.02).",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A sequential block loop that for each decoder block keeps the 128 C4 window inputs and the dense block's outputs on them (2 x 2.1 GB fp16) as reconstruction targets, accumulates Wanda's per-channel input norms with hooks and sorts every row once, then runs 128 Prodigy steps on about 4.3 M row-mask logits, each step a block forward with straight-through-masked weights overriding the frozen parameters (functional_call) and a live backward through attention and MLP to the mask logits only; no Hessian, SVD, weight update, cached weight gradients, second dense stream or end-to-end training (the paper's joint pruning-plus-quantization extension and its SparseGPT-metric ablation are out of scope and not ported).",
+ "review": {
+  "dropped": [
+   "other (joint pruning + OmniQuant-style learnable-clipping quantization, chain_uses false) — accepted the skeptic: Sec. 3.3 / Table 3 (Joint Compression) is an optional extension to a different task, 4-bit pruning plus quantization; the 50 % unstructured pruning results do not use it, code.py never quantises, and a pruning-design harness does not need it. It also put a second 'other' in the list, against the brief's rule of one entry per tag per design."
+  ],
+  "added": [],
+  "changed": [
+   "dense-targets — accepted with a correction: checked arxiv_text.tex lines 178-201 (\\iffalse two-stream algorithm with $\\mathbf X_{fp}$) against lines 203-224 (published Algorithm 1, initialises and forwards only $\\mathbf X_p$), so the draft's reading of a second never-pruned stream was wrong and the detail now says the target is the dense block on the pruned-stream inputs. The skeptic's claim that the official code always agrees is too broad: papers/BESA/code/main.py:152 uses dense_outs when --prune-dense is set, which main_exps.sh passes for its layer-wise commands, and the default run forwards a dense stream for logging; the row-wise commands we port use outs. The detail now states both. where, cost, scope, chain_uses and evidence are unchanged.",
+   "sequential-propagation — where 'both' -> 'solution' (accepted): Eq. 1 is a single-block problem in $\\mathbf X$ (C20.json scope 'per decoder block'), and the chain's surrogate S20 defines $X_{\\mathcal B_b}$ under the dense $\\theta$; feeding the already-pruned stream is a solver choice (Algorithm 1 'forward propagation $\\mathbf X_p$', chain pseudocode 'push C through pruned blocks 1..b-1', harness seq_loop)."
+  ]
+ }
+}

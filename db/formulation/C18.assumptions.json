@@ -1,0 +1,124 @@
+{
+  "id": "C18",
+  "short": "AlphaPruning",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Lower α marks a less prunable block",
+      "text": "The Hill exponent $\\alpha$ of a block's dense weight spectrum measures how much learned signal the block holds, and a block with lower $\\alpha$ (heavier tail) is damaged more by pruning, so it must keep more weights. This is the paper's own step from HT-SR layer quality to prunability.",
+      "kind": "explicit",
+      "evidence": "Layers with more heavy-tailed ESDs, which contain more learned signals, are assigned lower sparsity, while layers with light-tailed ESDs are assigned higher sparsity.",
+      "consequence": "If $\\alpha$ does not track a block's pruning sensitivity, the budget moves into the very blocks whose pruning hurts the loss most; the paper's direct within-model test uses only FCNs on CIFAR-10, and for low-rank approximation it finds the opposite direction.",
+      "tree_id": "Q185"
+    },
+    {
+      "label": "Average block quality stands in for loss",
+      "text": "No loss is written; the stated aim is to keep layer quality \"on average\", so the damage is treated as an equally weighted sum of per-block quality losses, each set only by that block's own $\\alpha$ and sparsity, with no interaction through the residual stream.",
+      "kind": "explicit",
+      "evidence": "HT-SR theory suggests that \\ourmethod preserves the quality of model layers ``on average'', minimizing the damage caused by pruning.",
+      "consequence": "Where pruning an early block amplifies error in all later blocks, an allocation balanced block by block still raises the loss, because the map never accounts for error propagating with depth."
+    },
+    {
+      "label": "Prunability read from weights alone",
+      "text": "A block's quality, and hence its sparsity, is a property of its dense weight matrices only; no calibration data, activations or gradients enter the allocation. Data-dependent sensitivity of a block is assumed to be reflected in its weight spectrum.",
+      "kind": "explicit",
+      "evidence": "using this kind of low-cost weight analysis is advantageous because it requires no data or gradient backpropagation.",
+      "consequence": "Blocks whose outputs dominate the residual stream or carry outlier-feature channels can look cheap by weight statistics and be over-pruned, even though the Wanda step inside them depends on exactly those activation norms."
+    },
+    {
+      "label": "ESD upper tail is a power law",
+      "text": "The eigenvalues of $W^\\top W$ above a threshold $\\lambda_{\\min}$ are modelled as a truncated power law $p(\\lambda)\\propto\\lambda^{-\\alpha}$, so one exponent summarises the whole layer.",
+      "kind": "explicit",
+      "evidence": "we fit a PL density function $p(\\lambda)$ on it, taking values within an interval ($\\lambda_\\text{min}$, $\\lambda_\\text{max}$)",
+      "consequence": "For a spectrum that is bulk-plus-spike or sharply truncated rather than power-law, $\\alpha$ is a fit artefact and the blocks are ranked by noise."
+    },
+    {
+      "label": "Decoder block is the allocation unit",
+      "text": "All matrices of a decoder block (q, k, v, o, gate, up, down) take one common sparsity, and the block's quality $q_i$ is the plain mean of their $\\alpha$ values even though the paper finds query and key matrices have systematically lower $\\alpha$.",
+      "kind": "explicit",
+      "evidence": "sparsity allocation is executed on a per-block basis, averaging the HT-SR metric across all matrices within a block to determine $q_i$.",
+      "consequence": "Within-block differences are flattened, so a low-$\\alpha$ projection inside a high-$\\alpha$ block is over-pruned (the paper's Mixed allocation lowers Wanda's LLaMA-7B perplexity at 70 % from 23.86 to 22.46), and the chain's 50 % sits at the edge where the paper sees per-matrix allocation start to win."
+    },
+    {
+      "label": "Allocation independent of intra-layer pruner",
+      "text": "The right sparsity of a block does not depend on how the intra-layer method behaves at that sparsity: the same $\\alpha$-based allocation is handed to Magnitude, Wanda or SparseGPT, with only $\\tau$ retuned.",
+      "kind": "explicit",
+      "evidence": "\\ourmethod is also compatible with multiple existing LLM pruning methods and is expected to be integrated with future ones, as long as the methods allow specifying layerwise ratios.",
+      "consequence": "Blocks where Wanda's row-wise mask error grows steeply with sparsity get the same sparsity as blocks where it grows slowly, so the budget is not spent where the mask error is cheapest."
+    },
+    {
+      "label": "Magnitude times input norm ranks weights",
+      "text": "Inside each layer the design inherits Wanda's model: the importance of weight $w_{ij}$ is $|w_{ij}|\\,\\|X_{j,:}\\|_2$, compared within its output row, and the kept weights are left unchanged.",
+      "kind": "implicit",
+      "evidence": "implicit: the record's problem line ends with a per-row top-k of $|W_{ij}|\\,\\|X_j\\|_2$, taken from the chain's base method (C6/6.2, D18); the paper writes no score.",
+      "consequence": "If weight-times-activation magnitude misranks weights at the high block sparsities the allocation assigns (about 0.61 for the most-pruned block at $s=0.5$, $\\tau=0.2$, and 0.85 at 70 %), the extra budget given to a block is spent removing the wrong entries."
+    }
+  ],
+  "solution": [
+    {
+      "label": "ESD peak starts the power-law tail",
+      "text": "The lower cut-off $\\lambda_{\\min}$ of the Hill fit is placed at the peak of the ESD (our code searches a Kolmogorov-Smirnov minimum near that peak), and the eigenvalues above it form a clean enough tail that the resulting $\\alpha$ is stable.",
+      "kind": "explicit",
+      "evidence": "We adopt the Fix-finger method~\\cite{yang2023test} to select the $k$, which sets $k$ such that $\\lambda_\\text{min}$ aligns with the peak of the ESD.",
+      "consequence": "A mis-set threshold (tied histogram bins, bulk eigenvalues in the tail) moves single-matrix $\\alpha$ by more than 0.1 (46 of 224 LLaMA-7B matrices in the port) and changes the most-pruned block from 25 to 29.",
+      "tree_id": "Q186"
+    },
+    {
+      "label": "Hill bias is shared across blocks",
+      "text": "The paper adopts the biased Hill estimator for its smaller variance; because only the min-max normalised block scores enter the map, this is harmless only if the bias is (nearly) the same for every block.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 3 uses only the min-max normalised $q$, which cancels a bias common to all blocks (any shared affine distortion), but the Hill bias depends on the tail length $k$, which Fix-finger sets separately for each matrix.",
+      "consequence": "A bias that depends on the number of tail eigenvalues $k$ or on the matrix size reorders blocks and misallocates sparsity."
+    },
+    {
+      "label": "Affine α-to-sparsity map is near-best",
+      "text": "Mapping the normalised block score linearly into $[\\eta(1-\\tau),\\eta(1+\\tau)]$ and rescaling by $\\eta$ to meet the budget is close to the best monotone allocation; the paper checks only a logarithmic alternative.",
+      "kind": "explicit",
+      "evidence": "The results show that both methods perform similarly when combined with Wanda, but linear mapping slightly outperforms the proposed logarithmic method when combined with SparseGPT.",
+      "consequence": "If the true response of the loss to a block's sparsity is strongly nonlinear or saturating in $\\alpha$, the fixed-shape map over-prunes the extremes and leaves budget unused in the middle.",
+      "tree_id": "Q187"
+    },
+    {
+      "label": "70 % τ reused at 50 %",
+      "text": "The spread $\\tau$ is picked per model and base pruner from $\\{0.2,0.3,0.4,0.5\\}$ for the 70 % main results ($\\tau=0.2$ for LLaMA-7B with Wanda, one value with no sparsity column, unlike the paper's ViT table); the chain carries $\\tau=0.2$ to 50 %, where the paper gives no value, and the sweep criterion is unstated while the only reported metric is WikiText validation perplexity.",
+      "kind": "explicit",
+      "evidence": "We report the optimal $\\lambda$ after a small hyperparameter sweep within the range of $\\tau \\in$ [0.2, 0.3, 0.4, 0.5].",
+      "consequence": "If the best spread shifts with sparsity (App. E sweeps $\\tau$ separately at 10–80 %), the 50 % allocation is too steep or too flat, and a $\\tau$ chosen on the reported metric overstates the gain."
+    },
+    {
+      "label": "Two extreme blocks set the scale",
+      "text": "Eq. 3 divides by $q_{\\max}-q_{\\min}$, so the single most and least heavy-tailed blocks (blocks 9 and 25 for LLaMA-7B, range 2.61–4.22) fix the slope of the map for every other block, and their $\\alpha$ must be estimated without much error.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 3 normalises by the range of $\\mathbf{q}$ (\"$q_\\text{min}$, $q_\\text{max}$ represent the minimum and maximum values of $\\mathbf{q}$\"), and nothing protects that range against a single badly fitted extreme block.",
+      "consequence": "One mis-fitted matrix in an extreme block (single-matrix errors up to 1.24, about 0.18 on the block mean) stretches or compresses every block's distance from the uniform sparsity, moving other blocks by up to about 0.012 at $s=0.5$, $\\tau=0.2$."
+    },
+    {
+      "label": "Pruned-stream calibration suffices for Wanda",
+      "text": "Blocks are pruned in forward order and the input norms $\\|\\tilde X_{j,:}\\|_2$ for block $b$ come from 128 C4 windows pushed through the already pruned blocks $1,\\dots,b-1$; this handful of windows gives stable norms at the allocated $s_b$.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper specifies only the allocation; the per-layer step inherits Wanda's sequential pruning on the pruned stream and its 128-window calibration set, which the design never re-examines at the high block sparsities it assigns.",
+      "consequence": "If 128 windows give noisy channel norms or the pruned stream drifts from the dense one at the high block sparsities, the row-wise ranking removes weights that matter at test time and the allocation's gain is lost inside the layers.",
+      "tree_id": "R1"
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Block α values share one scale — accepted. Every LLaMA-7B block holds the same seven matrices (four 4096x4096, three 4096x11008), so a per-matrix-type offset shifts all block means alike and cancels in Eq. 3's min-max normalisation; the remaining parts (k-dependent fit bias, equal α gap = equal sparsity gap) are already 'Hill bias is shared across blocks' and 'Affine α-to-sparsity map is near-best'.",
+      "Rescaled sparsities stay within [0,1] — accepted. Recomputed from LLAMA_7B_M in code.py: mean r = 0.986 at τ = 0.2, largest block sparsity 0.61 at 50 % (0.85 at 70 %, 0.97 at 80 %); it exceeds 1 only for τ ≥ 0.3 at 80 % or τ ≥ 0.4 at 70 %, which the chain never runs, and the paper says nothing about clipping."
+    ],
+    "added": [
+      "Two extreme blocks set the scale (solution, implicit) — accepted. Eq. 3 normalises by q_max − q_min (line 183, verbatim); extremes are blocks 9 (2.61) and 25 (4.22) in LLAMA_7B_M. Consequence calibrated by recomputation: a 0.18 shift of an extreme block mean moves the other blocks' 50 % sparsities by at most about 0.012 (0.0015–0.012 depending on block and sign), so the effect is real but small; the 1.24 max single-matrix error is from code.py DEVIATIONS 2."
+    ],
+    "relabelled": [
+      "Mean layer α stands in for loss -> Average block quality stands in for loss — reworded, still explicit with the same verbatim 'on average' sentence (line 72). The method never computes post-pruning α; the Sec. 5.4 perplexity/Δα correlation is a post-hoc check, so the old 'optimises the wrong quantity' consequence was false.",
+      "Magnitude times input norm ranks weights — explicit -> implicit. The fragment (line 89) is a related-work description of Wanda; AlphaPruning writes no score or mask formula. Consequence now uses the chain's block sparsities (0.61 at 50 %, 0.85 at 70 %, τ = 0.2), recomputed from LLAMA_7B_M.",
+      "Hill bias is shared across blocks — explicit -> implicit. The footnote (line 45) says only that the estimator is biased with smaller variance, never that the bias is common to all blocks; the text now gives the paper's actual reason (variance).",
+      "One τ per model, swept on test -> 70 % τ reused at 50 % — reworded. The paper states neither the sweep metric nor a τ for 50 %; τ = 0.2 (App. F) is for the 70 % main results, and the 50 % regime flip it cited is per-block vs per-matrix, not τ. Kept explicit for the verbatim sweep sentence (line 876).",
+      "Lower α marks a less prunable block — consequence extended (skeptic: keep). The paper's within-model test (App. Barsbey) uses FCNs on CIFAR-10 (line 692), and its LRA study finds the opposite direction (line 563).",
+      "Decoder block is the allocation unit — consequence made concrete: Mixed 23.86 -> 22.46 for Wanda at 70 % (Table tb:layer-vs-block) and the 50 % regime edge (lines 764-765).",
+      "ESD peak starts the power-law tail — consequence made concrete with the port's numbers (46/224 α off by > 0.1, most-pruned block 25 -> 29, code.py DEVIATIONS 2).",
+      "Pruned-stream calibration suffices for Wanda — consequence trimmed to the solver side (noisy norms, stream drift); the 'windows miss the test distribution' half was formulation-type, as the skeptic noted."
+    ]
+  }
+}

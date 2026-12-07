@@ -1,0 +1,48 @@
+{
+  "id": "C23",
+  "short": "DenoiseRotator",
+  "author": "claude-harness",
+  "source": "papers/DenoiseRotator/arxiv_text.tex, Sec. 3.1-3.3 (Eq. 4 importance-concentration objective, Eq. 6 entropy objective, Eq. 9 block loss), App. QR",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper poses a step before pruning: learn orthogonal rotations that concentrate OBD-style importance so that pruning removes little of it; because the pruned-importance objective is NP-hard and non-differentiable, it minimises the entropy of normalised importance as a surrogate.",
+    "quote": "we propose optimizing a learnable transformation to minimize the information entropy of the normalized importance distribution prior to pruning as a surrogate objective for concentrating parameter importance.",
+    "problem": "$\\min_{R_1, R_2 \\text{ orthogonal}} \\sum_{\\ell \\in \\text{block}} \\sum_{\\mathcal G} \\mathcal H(P_{\\mathcal G}(R))$, then prune the rotated weights",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 9 (unlabelled block loss, Sec. 3.3.3 'Optimization of the orthogonal matrix'); the min operator comes from Eq. 6 (\\label{eq:entropy-objective})",
+      "paper_latex": "\\text{Loss}(R_{1,i}, R_{2,i}) = \\sum_{\\ell \\in \\mathcal{L}_i} \\sum_{\\mathcal{G} \\in \\ell} \\mathcal{H}(P_\\mathcal{G})",
+      "renamed": "R_{1,i}, R_{2,i} -> R_1, R_2 (block index i dropped); \\mathcal{L}_i -> \\text{block}; \\mathcal{G} \\in \\ell -> \\mathcal G; P_\\mathcal{G} -> P_{\\mathcal G}(R) (dependence on the rotations made explicit)",
+      "differences": "Eq. 9 only defines the loss (no min). Our one-liner wraps it in \\min_{R_1, R_2}, taken from Eq. 6 '\\min_{\\mathcal{T}_S} \\sum_{\\mathcal{G}} \\mathcal{H} \\left( P \\right)' which minimises over the abstract transformation \\mathcal{T}_S and over the groups of one layer, not over R_1, R_2 and the block's layers; adds the constraint 'R_1, R_2 orthogonal', which the paper states only in the text of Sec. 3.3.1 and 3.3.3 (orthogonality kept by a QR reparameterisation, App. QR); and appends 'then prune the rotated weights' from Algorithm 1 (merge R_1, R_2, then apply the pruning method P). Objective terms and double sum are those of Eq. 9.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    },
+    "variables": "orthogonal rotation matrices shared by each decoder block (model weights frozen); afterwards the base pruner's mask and weight updates",
+    "objective": "sum over the block's linear layers of the Shannon entropy of importance scores normalised within each row (right rotation) or column (left rotation)",
+    "constraints": "$R_1$ ($d\\times d$, block level) and $R_2$ (attention V/O) orthogonal, model output unchanged; sparsity (50 % unstructured or 2:4) imposed later by the base pruner",
+    "scope": "per decoder block",
+    "problem_class": "rotation / reparameterisation before pruning",
+    "symbols": "$R_1$: block-level rotation; $R_2$: V/O rotation; $S_{ij}$: importance, here SparseGPT's $W_{ij}^2/[H^{-1}]_{jj}$; $p_{ij} = S'_{ij}/\\sum_{\\mathcal G} S'$; $\\mathcal H(P) = -\\sum p_{ij}\\log p_{ij}$; $\\mathcal G$: a row or column"
+  },
+  "solution": {
+    "summary": "Each rotation is the Q factor of an unconstrained matrix; Adam minimises the summed entropy for 2000 steps with weights frozen, rotations are merged into the weights, and the rotated model is pruned with SparseGPT.",
+    "quote": "We trained the orthogonal matrices of DenoiseRotator using the Adam optimizer with a learning rate of 0.01 over 2000 steps.",
+    "solver_class": "gradient descent / Adam + greedy OBS with weight update",
+    "steps": [
+      "Fuse RMSNorm scales into adjacent linear layers; collect each block's Gram matrices $XX^\\top$ once.",
+      "Parameterise $R = \\mathrm{qf}(A)$ with $A = I$ initially; rotated weights $L^\\top W R$ give scores $S'$.",
+      "Minimise summed row/column entropies of $S'$ over $A$ with Adam (lr 0.01, 2000 steps).",
+      "Merge the rotations into the weights and prune them with SparseGPT (greedy OBS updates)."
+    ],
+    "exactness": "approximate",
+    "gap": "Entropy is only a surrogate for the NP-hard pruned-importance objective; Adam reaches a local optimum, and the final pruning is greedy SparseGPT."
+  },
+  "note": "Chain C23 pairs the rotation with SparseGPT as base pruner; the paper also reports Magnitude and Wanda as base pruners.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: 'Eq. 3.1' is a LaTeX label, not a number; the objectives are Eq. 4, Eq. 6 and Eq. 9"
+    ]
+  }
+}

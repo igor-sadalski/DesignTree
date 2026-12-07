@@ -1,0 +1,19 @@
+{
+ "id": "C60",
+ "short": "UniPruning",
+ "competes": [
+  "per matrix"
+ ],
+ "optimiser": [
+  "score + top-k",
+  "gradient training"
+ ],
+ "output": "mask only",
+ "how": "One threshold over the whole weight matrix, so rows can end up with different sparsity. The kept weights keep their dense values.",
+ "notes": {
+  "competes": "",
+  "solver_class": "mirror descent / proximal gradient + top-k"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

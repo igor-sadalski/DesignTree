@@ -1,0 +1,102 @@
+{
+ "id": "C43",
+ "short": "EPTS",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "local",
+  "what": "Per decoder block, Adam (lr 1e-3, cosine decay to 0, batch 1) trains the rank-8 LoRA factors $\\{A_{k,g},B_{k,g}\\}$ of all 7 linears for 7 sparsity groups (4.37 M fp32 parameters per LLaMA-7B block; the paper's $K=3$ groups with ranks 24/16/16 have the same total rank 56) for 10 epochs over the 128 C4 windows, i.e. 1,280 steps per block each with 7 sampled-sparsity block forward+backward passes, on block-reconstruction losses; the dense weights are frozen and nothing is trained end to end.",
+  "evidence": "EPTS compensates for performance degradation after pruning by fine-tuning LoRA modules L, while the original model weights remain frozen."
+ },
+ "quantities": [
+  {
+   "tag": "local-training",
+   "where": "solution",
+   "detail": "Per block, 10 epochs x 128 windows = 1,280 Adam steps (batch 1, lr 1e-3, betas 0.9/0.999, cosine decay to 0 over the 1,280 steps) on the LoRA factors $A_{k,g}\\in\\mathbb R^{8\\times d_{in}}$, $B_{k,g}\\in\\mathbb R^{d_{out}\\times 8}$ of the 7 linears x 7 groups (4.37 M fp32 parameters plus Adam state per LLaMA-7B block). Every step draws one sparsity $s_g$ per group, forms 7 compensated masked weight sets $(W+\\sum_{m\\le g}B_{k,m}A_{k,m})\\odot M_k(s_g)$ (202 M weights each, built in fp32 and cast to bf16) and runs 7 block forward+backward passes on one 2048-token window of the mixed stream: 8,960 block passes per block, 286,720 for 32 blocks, about 70 full-model forward+backward sweeps of the calibration set. Paper timing on OPT-1.3B: 8,883 s for 10 epochs against 38 s for one Wanda run (234x, 63x SparseGPT); the code reserves 34 GB VRAM and a 12 h timeout. The paper's epoch ablation shows 1 epoch already recovers most of the gain (1,201 s).",
+   "cost": "expensive",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "In our experiments, we set the number of epochs to 10."
+  },
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "Paper only (App. B.3, OPT-1.3B), an optional deployment extension: a non-uniform per-layer sparsity allocation under the global budget, with no retraining because the trained LoRA hierarchy covers every sparsity in $(0,0.7]$. A KL-divergence sensitivity analysis (407 s) feeds a dynamic program (0.9 s, the only combinatorial part, negligible) that picks the per-layer sparsities. The paper gives no further recipe. Implicit: the sensitivity table comes from repeated full-model forwards with one layer at a time set to each candidate sparsity, scored by KL against the dense model's outputs. 407 s is about 11 Wanda runs (38 s) or 3 SparseGPT runs (140 s) on OPT-1.3B, about 5 % of the 8,883 s training. Not ported: our chain deploys a uniform $s=0.5$ in every layer.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "we performed a rapid optimal sparsity allocation search on OPT-1.3B combining KL-divergence sensitivity analysis (407s) and dynamic programming (0.9s)"
+  },
+  {
+   "tag": "gradients",
+   "where": "solution",
+   "detail": "Live autograd through one decoder block (attention + MLP, 2048 tokens, bf16) with respect to the 7 substituted masked weights $\\hat W_s$ (functional_call with the block's own parameters detached), 7 backwards per step and 1,280 steps per block. The factor gradients follow by the chain rule $g_B=(\\partial\\ell/\\partial\\hat W\\odot M)A^\\top$, $g_A=B^\\top(\\partial\\ell/\\partial\\hat W\\odot M)$ and are accumulated over every group $j\\ge k$ whose $\\Phi_j$ contains $B_kA_k$ (the paper's asymmetric gradient flow, Eq. 9), so group 0 receives gradient from all 7 losses. The harness's cached C4 weight-gradient files are of no use: the backward must run at sampled sparsities on the compensated weights with mixed-stream inputs, and a gradient with respect to the dense weights $W$ is never needed.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "the reconstruction losses between the sparse outputs and the original dense output are aggregated and backpropagated to jointly optimize the corresponding LoRA parameters"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Blocks $b=1,\\dots,L$ are processed in forward order, and each block is trained on inputs produced by the already-compensated sparse earlier blocks. Paper (Alg. 1): a single stream $X_{in}$ (embeddings, then each block's mixer output), on which both the sparse branch and the target $Y_{dense}=W^l x$ are evaluated; Case 1 'Dense Passthrough' is the no-mixer ablation. The official code (dense_inps in reconstruction_llama) and our port keep TWO activation streams on the CPU in bf16 (2 x 128 x 2048 x 4096 = 2 x 2.1 GB for LLaMA-7B): a dense stream advanced by the dense block (the same pass that yields the targets and the Wanda statistics) and a mixed stream that supplies the training inputs; the second (dense) stream is official-code/port only. After a block's factors are trained, the Multi-Sparsity Feature Mixer builds the next block's mixed inputs as $\\tilde X\\leftarrow\\sum_g\\lambda_g F_b(\\tilde X;(W+\\tilde\\Phi_g)\\odot M(s_g'))$: 7 block forwards per window at one drawn sparsity per group (896 block forwards per block, about 7 full-model forward sweeps over 32 blocks; with the dense-stream sweep roughly 8 Wanda-sized forward passes, hence moderate; weights 0.1,0.1,0.1,0.1,0.2,0.2,0.2 in the code, $\\lambda=(0.3,0.3,0.4)$ over $K=3$ in the paper). The paper draws the mixer sparsities per batch, our port once per block; the paper's ablation shows the mixer only matters at 60-70 % sparsity.",
+   "cost": "moderate",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "Following the optimization of the current block, a Multi-Sparsity Feature Mixer is employed to fuse the calibrated features from different sparsity levels, propagating a robust, mixed representation to the subsequent block"
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "The reconstruction target. In the paper (Eq. 3, Alg. 1 $Y_{dense}=W^l x$) it is the dense block applied to the same input $x$ as the sparse branch, i.e. the mixed stream. The official code and our port instead use the dense block's output on the separate dense stream, computed once per block in our port (official: every step, same values), in the same pass as the Wanda statistics, and kept on the CPU in bf16 (128 x 2048 x 4096 = 2.1 GB) for the 1,280 training steps, the validation gate and the next block's dense stream. The official code (GDLOSS) and our port additionally use the detached group-0 output $\\operatorname{sg}(\\hat Y_0)$ of the current step as a second target for groups $g\\ge 1$ (loss averaged 1/2, 1/2 with the dense target); the paper's loss is plain reconstruction to the dense output.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "where $\\mathcal{L}_{rec}$ represents the reconstruction loss between the dense output and the compensated sparse output."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One capture of the layer-0 hidden states for the 128 C4 windows (harness capture_inputs, position kwargs cast to bf16), then per block one dense-stream forward over the 128 windows with forward hooks on q/k/v/o/gate/up/down accumulating each linear's input second moments; the block inputs of both streams are stored and re-read window by window (batch 1) for the training, gate and mixer passes. Outside training each block adds 128 (dense pass) + 256 (gate) + 896 (mixer) = 1,280 block forwards, about 10 full-model forward sweeps of the calibration set for 32 blocks. The 896 mixer forwards are the same ones listed under sequential-propagation; the 'cheap' cost refers to the single capture plus the dense-stream pass.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "Consistent with standard setups, we employ 128 samples of 2048 tokens randomly selected from the C4 dataset for calibration and set the batchsize as 1 during the reconstruction process."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Wanda's per-input-channel norm per linear, $\\|X_j\\|_2=\\sqrt{\\tfrac1M\\sum_t x_{tj}^2}$, accumulated in fp64 over the 128 x 2048 tokens of the DENSE stream once per block (code; the paper's Algorithm 1 recomputes $S=|W^l|\\cdot\\|x\\|_2$ from the current batch inside the training loop, i.e. on the mixed stream), then the score $|W_{ij}|\\,\\|X_j\\|_2$ and ONE stable descending argsort per row (rows x cols per linear, 11008 wide for down_proj) stored as int16 ranks, so that the mask at any sampled sparsity is the comparison $\\mathrm{rank}<\\max(1,\\lfloor(1-s)d_{in}\\rfloor)$ evaluated, for each linear, 7 times per step for the masked weights (plus once more per group to mask the weight gradient), 7 times per block for the mixer (its 7 weight sets are built once per block and reused for all 128 windows), twice for the gate and once at read-out. The paper's mask is a global percentile threshold $\\tau_s$ over the layer; the official code and our port rank per output row. No Hessian and no update of $W$ itself.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$Score_{ij} = |W_{ij}| \\cdot \\|X_j\\|_2$"
+  },
+  {
+   "tag": "other",
+   "where": "solution",
+   "detail": "Validation gate (official code only, not in the paper): after training, 2 x 128 block forwards on the DENSE stream at $s_0=0.3$, once with $\\Phi_0=B_0A_0$ and once without, summing the block loss against the dense targets; if the LoRA does not lower it, group 0 is switched off for this block in the mixer and in the read-out (relevant for targets $s\\le 0.4$). Also the final read-out, trivial: $\\hat W_k=(W_k+\\tilde\\Phi_{k,g(s)})\\odot M_k(s)$ written in place in fp16 at the target $s=0.5$ (groups 0-2 active); the elastic model would keep all 7 groups' factors (4.37 M per block) to switch sparsity at deployment.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "code: prune_model (the tot[0] - tot[1] > 0 test at LOW = 0.3; official utils/reconstruction.py evaluate_lora_effectiveness)"
+  }
+ ],
+ "data": {
+  "calibration": "128 x 2048-token C4 windows, batch size 1 (paper); our chain: the harness's 128 random 2048-token C4-train windows (seed 0) reused for the Wanda statistics, the dense targets, the 1,280 training steps of every block, the gate and the mixer. Paper ablation (Table 6, OPT-1.3B): 32 windows nearly saturate 50/60 % sparsity, 70 % keeps improving up to 128.",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A sequential block loop that keeps two bf16 activation streams (dense and multi-sparsity-mixed, 2 x 2.1 GB; the paper's Alg. 1 has only the mixed one) plus the dense block outputs as targets, accumulates Wanda's per-channel norms and one row-wise argsort per linear so a mask at any sparsity is a rank comparison, then runs 1,280 Adam steps per block on 4.37 M LoRA factors, each step 7 block forward+backward passes at sampled sparsities with compensated masked weights substituted via functional_call and autograd to those weights only (about 70 full-model forward+backward sweeps of the calibration set, 234x Wanda's time in the paper), followed by a 256-forward validation gate and a 7-way mixer forward per window; no Hessian, SVD, gradients of $W$ or end-to-end training, and the paper's optional non-uniform allocation (a KL-sensitivity model-evaluation loop, 407 s on OPT-1.3B, plus a 0.9 s dynamic program) is not ported.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "search -> model-evaluation-loop — App. B.3 spends 407 s on the KL-divergence sensitivity analysis (repeated model evaluations) and only 0.9 s on the dynamic program, so the most expensive use is the evaluation loop; the per-layer, full-model-KL procedure is now marked implicit because the paper has one sentence on it; harness_summary updated. Cost set to 'expensive', not the skeptic's 'moderate': the brief lists 'search loops with repeated model evaluations' as expensive, 407 s is about 11 Wanda runs and about 3 SparseGPT runs (38 s / 140 s, paper's OPT-1.3B timing table), and other final records (C3, C6, C18) cost model-evaluation loops as expensive; the 5 % share of EPTS's own training does not matter for a Wanda-relative scale.",
+   "sequential-propagation — cost cheap -> moderate (about 7 full-model mixer forward sweeps plus the dense-stream sweep, roughly 8 Wanda forwards); detail now states that the paper's Alg. 1 keeps a single mixed stream $X_{in}$ and computes $Y_{dense}=W^l x$ on it, and that the separate dense stream exists only in the official code (dense_inps) and our port; Case 1 'Dense Passthrough' named as the no-mixer ablation.",
+   "dense-targets — the dense-stream output is no longer called the target of Eq. 3: Eq. 3/7 and Alg. 1 apply $W^l$ to the same (mixed) input as the sparse branch, the dense-stream target is an official-code/port choice; the sg($\\hat Y_0$) half-and-half anchor is credited to the official code (GDLOSS, 0.5 * lp_loss in reconstruction_llama), not only to our port.",
+   "activation-norms — mask-evaluation count corrected: code.py builds the mixer's 7 weight sets once per block (not per window) and calls blk.mask a second time per group to mask the weight gradient.",
+   "forward-activations — kept; added a note that the 896 mixer forwards are also counted under sequential-propagation and that 'cheap' refers to the capture plus the dense-stream pass.",
+   "other — kept; evidence reworded to the brief's 'code: <function>' form (prune_model, official evaluate_lora_effectiveness)."
+  ]
+ }
+}

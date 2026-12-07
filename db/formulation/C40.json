@@ -1,0 +1,49 @@
+{
+  "id": "C40",
+  "short": "AST",
+  "author": "claude-harness",
+  "source": "papers/AST/arxiv_text.tex, Sec. 3.1-3.3 (Eq. 1-4), App. 3 (hyperparameters, $T_0 = T_1/4$), App. 6 (decay inside AdamW)",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: AST frames 2:4 pruning as retraining the sparse model so masks and weights are learned together under a distillation-plus-cross-entropy loss; it writes the loss and update rule but no constrained optimisation problem.",
+    "quote": "AST enables models to learn optimal masks during the weight update process without incurring additional computational overhead.",
+    "problem": "$\\min_{W} \\alpha\\,D_{KL}(p_{\\theta}\\,\\|\\,p_{\\tilde\\theta}) + (1-\\alpha)\\,\\mathcal L_{CE}(\\tilde\\theta)$, $\\tilde W = m(W)\\odot W$",
+    "variables": "all weights (kept as a dense copy $W$) and, through them, the 2:4 mask $m(W)$",
+    "objective": "KL divergence from the dense teacher's token distribution plus language-modelling cross-entropy on training text",
+    "constraints": "output weights are 2:4 (2 nonzeros per 4 consecutive weights of a row); mask recomputed by magnitude every $\\Delta t$ steps",
+    "scope": "whole model",
+    "problem_class": "mask learning (2:4)",
+    "symbols": "$m(W)$: 2:4 magnitude mask; $\\overline{m(W)}$: its complement; $\\lambda_W(t)$: annealed decay on masked weights; $\\alpha$: distillation weight; $p_\\theta$, $p_{\\tilde\\theta}$: dense teacher and sparse student distributions",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 4 (\\label{eq4}, Sec. 3.3)",
+      "paper_latex": "\\mathcal{L} =& \\alpha \\mathcal{L}_{logit} + (1-\\alpha)\\mathcal{L}_{task},",
+      "renamed": "p_{\\theta_t} -> p_{\\theta}, p_{\\theta_s} -> p_{\\tilde\\theta}, '||' -> '\\|' inside D_{KL}, \\mathcal{L}_{task} -> \\mathcal L_{CE}(\\tilde\\theta); the total-loss name \\mathcal{L} is dropped",
+      "differences": "Eq. 4 defines a training loss, not a minimisation: our \\min_{W} is added (the paper has no \\min or argmin anywhere; it only gives the update rules Eq. 1 and Eq. 3). \\mathcal{L}_{logit} is substituted by its definition from the unnumbered display just above Eq. 4, '\\mathcal{L}_{logit} = D_{KL}(p_{\\theta_t} || p_{\\theta_s}) &= \\frac{1}{B \\times S} \\sum ...', keeping only the D_{KL} form (the per-token average over B x S is dropped); \\mathcal{L}_{task} = cross-entropy comes from the sentence after Eq. 4. The mask relation \\tilde W = m(W)\\odot W is taken from the unnumbered display in Sec. 3.1, '\\tilde{W} = m(W) \\odot W, \\quad m(W) \\in \\{0,1\\}^{D \\times C}', dropping the domain of m(W); the 2:4 pattern and the magnitude re-masking every \\Delta t steps are text (Sec. 3.1-3.2), not equations.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Straight-through training through the 2:4 mask with periodic magnitude re-masking and a linearly ramped L2 decay on masked weights (Annealing SR-STE), optimised with AdamW using a decoupled decay term.",
+    "quote": "AST introduces a gradual decay scheduler (Annealing SR-STE) combined with knowledge distillation to accelerate model convergence and improve performance on complex tasks.",
+    "solver_class": "gradient descent / Adam",
+    "steps": [
+      "Start from the dense model; $m(W)$ keeps the 2 largest magnitudes in every group of 4.",
+      "Forward with $\\tilde W = m(W)\\odot W$; backpropagate the distillation + CE loss straight through to $W$.",
+      "Add decay $\\lambda_W(t)\\,\\overline{m(W)}\\odot W$ to masked weights, $\\lambda_W(t)$ ramped linearly then held.",
+      "Step with Adam(W); recompute the mask every $\\Delta t$ steps so decayed weights can revive."
+    ],
+    "exactness": "approximate",
+    "gap": "Stochastic first-order training with a straight-through estimator on a nonconvex loss reaches a local solution; the mask is a magnitude rule, not optimised directly."
+  },
+  "note": "Chain C40 runs AST-Naive (no SLoRB low-rank parameters) on C4 calibration windows with loss CE + $\\alpha\\tau^2$KL, gradient clipping, decay added to the gradient before both Adam moments with the ramp over 1/5 of the steps (paper: decoupled from the first moment, $T_0 = T_1/4$), and best-checkpoint selection on held-out windows.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: Methods is Section 3 (3.1-3.3), not 4.x; appendix sections named",
+      "note: added the decay ramp length (code 1/5 of steps vs paper T_0 = T_1/4) and that the paper decouples the decay from the first moment"
+    ]
+  }
+}

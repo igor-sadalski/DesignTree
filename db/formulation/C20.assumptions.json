@@ -1,0 +1,143 @@
+{
+  "id": "C20",
+  "short": "BESA",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Block output error tracks model loss",
+      "text": "The squared Frobenius distance between the dense and pruned outputs of one decoder block (attention plus MLP, Eq. 1) on calibration inputs stands in for the rise in next-token loss, so the block, not the single linear layer, is the unit whose input-output map must be preserved.",
+      "kind": "explicit",
+      "evidence": "our objective becomes minimizing the reconstruction error between the blockwise outputs of pruned and dense models",
+      "consequence": "If the loss is sensitive to directions of the block output that carry little Frobenius mass, a mask with a small block error can still raise perplexity sharply.",
+      "tree_id": "P221"
+    },
+    {
+      "label": "Per-block errors do not interact",
+      "text": "The whole-model problem is split into one problem per decoder block (Eq. 1 is written for a single block with its index dropped); a block's mask minimises that block's own output error given its input, and how later blocks react to the residual error is not part of the model.",
+      "kind": "explicit",
+      "evidence": "it targets the overall pruning error with respect to individual transformer blocks",
+      "consequence": "If later blocks amplify particular residual errors of an earlier block, the block-optimal mask is not model-optimal and the per-block errors still compound into a larger perplexity rise.",
+      "tree_id": "P220"
+    },
+    {
+      "label": "Same target sparsity in every block",
+      "text": "Each decoder block is driven to the same target $\\hat\\alpha$ by its own penalty; sparsity is reallocated among the layers and rows inside a block but never between blocks, and hitting the target in every block is taken to give the global target.",
+      "kind": "explicit",
+      "evidence": "In this way, it is sufficient to guarantee the global sparsity of the whole LLM.",
+      "consequence": "If some blocks are far more sensitive than others, sparsity cannot be shifted to the tolerant blocks, and the paper's own two-block granularity (6.80 vs 6.86 WikiText2 perplexity) shows that this costs accuracy.",
+      "tree_id": "Q245"
+    },
+    {
+      "label": "Masks only, kept weights frozen",
+      "text": "Only the binary masks (through the simplex weights $\\beta$) are decision variables; the kept weights stay at their dense values, so whatever block error masking alone cannot remove is accepted rather than compensated by a weight update as in SparseGPT.",
+      "kind": "explicit",
+      "evidence": "only a small number of ratios $\\{\\beta_d\\}_{d=1}^D$ are learnable during pruning while the original weights in the LLM are frozen",
+      "consequence": "At sparsities where SparseGPT-style updates of the kept weights recover much of the error, the mask-only block solution keeps a larger reconstruction error than a joint mask-and-update solution would.",
+      "tree_id": "Q246"
+    },
+    {
+      "label": "C4 calibration windows represent test text",
+      "text": "The inputs $X$ of Eq. 1 are activations of 128 random 2048-token C4 training windows; reproducing the dense block outputs on them is taken to preserve the loss on WikiText2, PTB and the zero-shot tasks.",
+      "kind": "implicit",
+      "evidence": "implicit: $X$ in Eq. 1 is built from the 128 C4 training windows of Sec. 4.1 ('sampled from the first shard of the C4 training dataset'), while quality is judged on WikiText2, PTB and zero-shot tasks; the paper never states that the two distributions match.",
+      "consequence": "If the calibration text misses features that matter at test time the block error being minimised is the wrong one; the paper's epoch ablation already shows C4 perplexity improving while WikiText2 and PTB do not.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Quadratic penalty stands in for constraint",
+      "text": "The hard block-sparsity constraint is replaced by the penalty $\\lambda\\big(\\tfrac{1}{T^b}\\sum_{M} k(M)-\\hat\\alpha\\big)^2$ (in the chain the relative form $\\beta_{sp}((S_b-s)/s)^2$ on the soft sparsity), presuming that a minimiser of the penalised loss lands at the target sparsity.",
+      "kind": "explicit",
+      "evidence": "The sparsity penalty is instantiated with a $\\ell_2$ loss, which we find works well to attain the target sparsity $\\hat{\\alpha}$ for each transformer block.",
+      "consequence": "Because the penalised minimum trades sparsity against reconstruction, a block whose error rises steeply with sparsity settles below $\\hat\\alpha$ (nothing forces the exact rate), so the model's sparsity only approximates the nominal target (our LLaMA-7B runs end at 49.7 % for a 50 % target and 58.9 % for 60 %) and the comparison with baselines held exactly at it is not like for like.",
+      "tree_id": "Q250"
+    },
+    {
+      "label": "Equal weight for every output channel",
+      "text": "In the chain each output channel's squared error is divided by that channel's dense norm and averaged over channels, so every channel counts the same regardless of magnitude; downstream sensitivity is presumed proportional to relative, not absolute, channel error.",
+      "kind": "implicit",
+      "evidence": "implicit: the chain's block loss $\\tfrac1d\\sum_c\\|Y_c-\\hat Y_c\\|_2^2/\\|Y_c\\|_2^2$ (node 20.4) normalises per channel, whereas Eq. 1 uses the raw Frobenius norm; the normalisation is mentioned only in a commented-out paragraph (\"we employ l2 normalization of the unpruned transformer block's output as a scaler\").",
+      "consequence": "If the large-magnitude outlier channels of LLMs are the ones the next block depends on, equalising channels under-weights their error and the mask sacrifices them.",
+      "tree_id": "Q249"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Wanda order ranks weights within a row",
+      "text": "Within each row the mask may only zero a prefix of the weights sorted by $|W_{ij}|\\,\\|x_{:,j}\\|_2$; the solver presumes the best block-reconstruction mask at any rate is such a prefix, so only one cut point per row is searched.",
+      "kind": "explicit",
+      "evidence": "Motivated by the fact that pruning unimportant weights minimizes performance degradation, we propose to remove the top-$K$ least important weights for each layer.",
+      "consequence": "If a low-score weight matters to the block output (or a high-score one does not), no setting of $\\beta$ can keep or drop it; swapping the metric moves WikiText2 perplexity from 6.86 to 7.43 (magnitude) or 8.73 (SparseGPT score) in the paper's ablation.",
+      "tree_id": "Q247"
+    },
+    {
+      "label": "STE gradient through the hard mask",
+      "text": "The block loss is backpropagated to the simplex weights $\\beta$ by treating the hard threshold mask as the identity in the backward pass (straight-through); this biased gradient is presumed to point towards lower block error, so plain gradient descent on $\\beta$ finds a good per-row rate.",
+      "kind": "explicit",
+      "evidence": "the gradient of mask $M_{i,j}$ with respect to pruning probability $P(W_{i,j})$ can be estimated using Straight-Through-Estimator (STE)",
+      "consequence": "If the STE direction disagrees with the true change in block error when a cut point moves, $\\beta$ drifts to rates set mainly by the sparsity penalty and the allocation is no better than uniform.",
+      "tree_id": "Q248"
+    },
+    {
+      "label": "Sigmoid-softmax row rates cover the optimum",
+      "text": "The chain sets $\\beta_i=\\operatorname{softmax}(\\sigma(\\vartheta_i))$ over $D=101$ candidates, so every logit lies in $(0,1)$, each $\\beta_{i,d}\\in[0.0037,0.026]$, and every row rate $\\alpha_i=\\beta_i^\\top p$ is confined to about $[0.376,0.624]$ around its initial value $0.5$. The solver presumes that the best per-row rates and the target $s$ lie inside this band.",
+      "kind": "implicit",
+      "evidence": "implicit: node 20.3 applies the sigmoid before the softmax (official code default `sigmoid_smooth`); the published text only puts $\\beta$ in the simplex, and the sigmoid appears only in a commented-out line ('the impact of the sigmoid operation').",
+      "consequence": "A target outside the band cannot be met, and rows that should be nearly dense or nearly empty are clamped: our LLaMA-7B sweep runs end at 37.6 % sparsity for a 30 % target and 62.0 % for a 70 % target."
+    },
+    {
+      "label": "Importance fixed during block pruning",
+      "text": "The Wanda scores and the per-row order are computed once per block, from each layer's own inputs inside the still-dense block (run on the pruned-stream block inputs), and never refreshed while the masks of the other layers in the block change.",
+      "kind": "explicit",
+      "evidence": "considering that the weight's importance is invariant to the pruning procedure",
+      "consequence": "The inputs of o_proj and down_proj change as q/k/v and gate/up are pruned, so their fixed order ranks weights by stale activation norms and the learned cut points remove the wrong weights."
+    },
+    {
+      "label": "Later blocks see pruned-block inputs",
+      "text": "Block $b$ is solved on activations pushed through the already pruned blocks $1..b-1$ (its dense target is the dense block applied to those same inputs), in one greedy forward pass that never revisits an earlier block.",
+      "kind": "explicit",
+      "evidence": "forward propagation $\\mathbf{X}_{p}$ = $\\mathsf{F}(\\mathbf{X}_p, \\mathcal{W}^l\\odot\\mathcal{M}^l)$",
+      "consequence": "Block $b$ is only asked to copy the dense block on inputs that already carry the earlier blocks' error, never to steer back towards the dense model's activations, and no earlier mask is revisited, so the deviation inherited from blocks $1..b-1$ is passed on uncorrected.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "One epoch of adaptive steps converges",
+      "text": "The row parameters $\\theta$ receive one adaptive (Prodigy, step size estimated from parameter displacement) update per calibration sequence for a single pass over the 128 sequences; this is presumed enough for the penalised block loss to settle at a good mask.",
+      "kind": "explicit",
+      "evidence": "we adopt 1 epoch of training as our default setting, as it consistently produces pruned models with satisfactory perplexity across various datasets",
+      "consequence": "If 128 steps do not reach the target sparsity or a low block error, blocks come out under-pruned or with masks still close to the uniform initialisation.",
+      "tree_id": "Q251"
+    },
+    {
+      "label": "One penalty weight fits all blocks",
+      "text": "One penalty weight $\\beta_{sp}=5$ on the relative deviation $((S_b-s)/s)^2$ and one Prodigy setting ($\\gamma_d=5$, the official 7B value) serve every decoder block with no per-block tuning, and the chain reuses them for other model sizes and sparsities, although the official scripts raise Prodigy's $d$-coefficient to 10 at 30B and 50 at 65B/70B.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 1 only says '$\\lambda$ is a hyperparameter'; nodes 20.4/I20 fix $\\beta_{sp}=5$ and $\\gamma_d=5$ for all blocks; the claim that normalisation allows 'a fixed $\\boldsymbol{\\lambda}$ parameter' appears only in a commented-out paragraph (the per-size d-coef values are in papers/BESA/code/main_exps.sh).",
+      "consequence": "If a deep block's reconstruction term scales differently from a shallow one's, the fixed weight either lets that block miss the target sparsity or lets the penalty swamp reconstruction there."
+    },
+    {
+      "label": "128 calibration windows fit the rates",
+      "text": "The Wanda channel norms and the row-rate parameters ($D$ per row, about 2 % extra parameters per block) are fitted on 128 C4 windows. The solver presumes this sample pins down the statistics and does not let the per-row rates overfit the calibration text.",
+      "kind": "explicit",
+      "evidence": "With fewer than 64 calibration samples, increasing the calibration dataset size leads to a significant improvement; however, this improvement tapers off rapidly after reaching 64 calibration samples.",
+      "consequence": "With fewer or less varied windows the norms and learned rates become noisy and tailored to the calibration windows, and the paper's calibration ablation shows WikiText2 perplexity rising markedly below 64 samples."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Dense model and calibration data only — the post-training setting, not an assumption whose failure degrades this mask; its frozen-weights part duplicates 'Masks only, kept weights frozen', its data part duplicates the C4 item, its consequence describes a different (fine-tuning) problem, and its tree_id O1 is the weight-memory-dominates assumption, not this one.",
+      "Rate grid of step 0.01 suffices — $\\alpha_i=\\beta_i^\\top p$ is continuous whatever the grid and the chain's hard mask prunes exactly $\\lfloor\\alpha_i d_{in}\\rfloor$ weights (code.py mask), so the stated hard-vs-soft sparsity mismatch cannot occur; the paper's step ablation gives the same WikiText2 for 0.01 and 0.001 (6.86)."
+    ],
+    "added": [
+      "Sigmoid-softmax row rates cover the optimum — node 20.3 uses softmax(sigmoid($\\vartheta$)) over 101 candidates, which confines every row rate to about [0.376, 0.624] (checked numerically); our sweep runs end at 37.6 % for a 30 % and 62.0 % for a 70 % target.",
+      "128 calibration windows fit the rates — the paper's calibration-size ablation (Appendix A) asserts the gain tapers off after 64 samples (verbatim evidence)."
+    ],
+    "relabelled": [
+      "C4 calibration windows represent test text — explicit -> implicit: the quoted sentence (Sec. 4.1) only describes the calibration set and never claims C4 stands for WikiText2/PTB/zero-shot text.",
+      "Quadratic penalty stands in for constraint — consequence reworded (no longer duplicates 'One penalty weight fits all blocks'), now citing our LLaMA-7B runs that end at 49.7 % / 58.9 % for 50 % / 60 % targets.",
+      "Later blocks see pruned-block inputs — consequence reworded so it no longer repeats the formulation item 'Per-block errors do not interact' (P220).",
+      "One penalty weight fits all blocks — text and evidence reworded: the official main_exps.sh keeps --sparsity-beta 5 for all models but sets Prodigy's d-coef to 5 (7B/13B), 10 (30B) and 50 (65B/70B), so 'same optimiser settings 7B-70B' was wrong.",
+      "Importance fixed during block pruning — text made precise: the norms come from each layer's own inputs inside the still-dense block run on pruned-stream block inputs."
+    ]
+  }
+}

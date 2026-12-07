@@ -1,0 +1,75 @@
+{
+  "id": "C38",
+  "short": "Sparsity-Whisperer",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: one-shot SparseGPT-style OBS mask selection and closed-form weight updates per linear layer from a blended calibration Hessian, with no fine-tuning or recovery training before or after pruning.",
+    "evidence": "We study pruning in the one-shot setting, where a pretrained model is sparsified using only a small calibration set and no subsequent finetuning. [...] We also do not study post-pruning finetuning or recovery training."
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Once per linear layer (all 7 linears of every decoder block): damp the $d_{in}\\times d_{in}$ matrix ($\\tilde H$ for up/gate, $H$ elsewhere) by $\\lambda = 0.01\\cdot\\mathrm{mean}(\\mathrm{diag})$ (paper writes $\\lambda=0.01$; code: percdamp, up to 10 retries doubling the damping on a Cholesky failure), Cholesky, cholesky_inverse, then the upper Cholesky factor $U$ of the inverse ($O(d_{in}^3)$, $d_{in}$ = 4096 for q/k/v/o/up/gate and 11008 for down on LLaMA-7B, fp32 with TF32 off). SparseGPT's sweep then reads rows of $U$ only: scores $w_{ij}^2/U_{jj}^2$ per 128-column block, rank-1 OBS compensation $W_{:,j+1:} \\leftarrow W_{:,j+1:} - \\frac{w_{ij}}{U_{jj}}U_{j,j+1:}$ for every column, lazily batched per block ($O(d_{out} d_{in}^2)$ per layer). No re-inversion per row or per column; the N:M path (ported, topk per group of $m$ columns) reuses the same factor. The whole-model wall clock is close to SparseGPT's: 374 s for Whisper vs 348 s for SparseGPT on Llama 2 7B on one H100; the extra time comes from building $H_\\Delta$, not from the solver.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Compute damped inverse Hessian [...] and the remaining weights are updated using the same reconstruction procedure as SparseGPT. $\\lambda=0.01$ across all experiments for SparseGPT and \\mymethodSO{}. [...] Reconstruct remaining weights using the SparseGPT iterative mask and weight update rule with Hessian $\\widetilde{\\mathbf{H}}$ [...] We report wall-clock pruning time for an entire model on an NVIDIA H100 GPU. [...] Llama 2 7B & 48.7 s& 51.3 s& 144 s& 348 s& 374 s"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "Two Gram matrices per linear layer, accumulated window by window over the 128 calibration windows from the pruned-prefix model's inputs, in fp32: the standard $H = \\frac{2}{N}\\sum_n X^{(n)} X^{(n)\\top}$ and the difference Gram $H_\\Delta$. Paper: $H_\\Delta = \\Delta X \\Delta X^\\top$ with $\\Delta X = X - X_\\pi$ from one random token permutation $\\pi$ per calibration sequence; our port (released default pairing = centered): $H_\\Delta = \\frac{4}{N}\\sum_n X_c^{(n)} X_c^{(n)\\top}$ with $X_c^{(n)}$ the window's inputs minus their token mean, the exact expectation over $\\pi$ (code: _diff, EXTRA['H_diff']). For MLP up and gate only, the blend $\\tilde H = \\gamma H + (1-\\gamma)\\frac{\\mathrm{mean\\,diag}(H)}{\\mathrm{mean\\,diag}(H_\\Delta)} H_\\Delta$, $\\gamma = 0.01$, replaces $H$ (code: prune); q/k/v/o/down use plain $H$. The port accumulates H_diff for every linear and discards it outside up/gate, so per block it holds 14 fp32 matrices (6 x 2 x 67 MB + 2 x 485 MB, about 1.8 GB on LLaMA-7B) instead of SparseGPT's 7; dead input channels ($H_{jj}=0$) get $H_{jj}=1$, $W_{:,j}=0$. The formulation's objective $\\gamma\\|(W-\\hat W)X\\|_F^2 + (1-\\gamma)\\frac{\\mu}{\\mu_\\Delta}\\|(W-\\hat W)\\Delta X\\|_F^2$ is the quadratic form of the same $\\tilde H$, so evaluating it needs both Grams too. Forming $\\Delta X$ is elementwise work on one window ($O(d_{in}\\cdot\\text{tokens})$), negligible next to the Gram products. The paper's variant needs one uniform random permutation $\\pi$ of the tokens of each calibration sequence and a fixed seed (one permutation per sequence suffices; nearest-neighbour pairing is an ablation only); the port's centered variant is deterministic. When $\\mathrm{mean\\,diag}(H_\\Delta) = 0$ or the ratio $\\mathrm{mean\\,diag}(H)/\\mathrm{mean\\,diag}(H_\\Delta)$ is non-finite, the layer falls back to plain $H$ (code: prune; official lib/whisper.py).",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Compute standard activation Hessian $\\mathbf{H}\\gets \\mathbf{X}\\mathbf{X}^{T}$ [...] Sample a random permutation $\\pi$ of $\\{1,\\ldots,s\\}$ [...] Compute sampled pairwise differences $\\Delta\\mathbf{X}\\gets \\mathbf{X}-\\mathbf{X}_{\\pi}$ [...] Compute difference Hessian $\\mathbf{H}_{\\Delta}\\gets \\Delta\\mathbf{X}\\Delta\\mathbf{X}^{T}$ [...] Thus, the random-pair difference Hessian is a stochastic estimator of twice [...] Since \\mymethodSO{} uses the same mask selection and weight update procedure as SparseGPT, this small overhead is from constructing $\\mathbf{H}_\\Delta$."
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are pruned in order $b = 1..L$: the 128 calibration windows are captured at block 0 and pushed through the already-pruned blocks $1..b-1$, so block $b$'s seven linears accumulate $H$ and $H_\\Delta$ from pruned-model inputs (each block runs twice: once dense with hooks to collect the statistics of all its linears, once after pruning to produce the next block's inputs). Forbids pruning blocks in parallel; about two forward passes of the model over the calibration set. The paper never states the block order; it inherits SparseGPT's procedure, and the official prune_whisper -> prune_reconstruct loop (for i in range(len(layers)): hooks, forward, fasterprune, re-forward) is what code.py mirrors.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "implicit: 'uses $\\widetilde{\\mathbf{H}}$ as a drop-in replacement for the SparseGPT Hessian'; code: module docstring Rule ('sequential over decoder layers, statistics of all 7 linears from one forward of the not-yet-pruned layer, 128 windows') with GROUP = 'layer' (the harness's block loop; prune() itself handles one linear); official lib/prune.py prune_reconstruct"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward pass per decoder block over the 128 windows (paper: 128 x 4096-token WikiText-2 train sequences; chain: 128 x 2048-token C4 windows), with forward hooks on every nn.Linear delivering that layer's input $X^{(n)}$ (tokens x $d_{in}$). Unlike SparseGPT, the accumulator needs the whole window at once, not a token stream: the difference statistic is formed within each sequence (a permutation of its tokens, or in the centered port its token mean), so the harness must hand per-window fp32 inputs to the EXTRA accumulators (at most 2048 x 11008 fp32 = 90 MB per window). Activations are never stored across windows. The formulation states its objective on the same $X$ and $\\Delta X$.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "form pairs within each calibration sequence rather than across the full set for memory efficiency, and per-sequence saliency is aggregated [...] Inputs: Calibration activations $\\mathbf{X}=[\\mathbf{x}_1,\\ldots,\\mathbf{x}_s]\\in\\mathbb{R}^{m\\times s}$"
+    },
+    {
+      "tag": "extra-data",
+      "where": "solution",
+      "detail": "The paper calibrates every method on 128 sequences of 4096 tokens from the WikiText-2 training set, twice the usual 128 x 2048 tokens and drawn from the same corpus as the reported test perplexity (the official data loader takes min(max positions, 4096) tokens, so 2048 on LLaMA-1). This doubles the forward and Gram-accumulation work per block and the per-window input size (4096 x 11008 fp32 = 180 MB); it adds no new kind of quantity. Our chain does not do this: it uses the harness's 128 random 2048-token C4 train windows (seed 0), so the perplexities are not comparable to the paper's.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "For all methods, we use 128 sequences of 4096 tokens from the WikiText-2 \\citep{merity2016pointer} training set for calibration."
+    }
+  ],
+  "data": {
+    "calibration": "paper: 128 sequences of 4096 tokens from the WikiText-2 training set, pairs formed within each sequence by one random token permutation (results averaged over three trials); our chain: 128 random 2048-token C4 train windows, seed 0, captured at decoder block 0, with the deterministic centered within-window statistic instead of sampled pairs",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness must run SparseGPT's block-by-block sequential calibration pass (128 windows pushed through already-pruned blocks) with window-level hooks that let a layer's accumulator see each whole window at once, accumulate two damped fp32 Gram matrices per linear layer ($H = XX^\\top$ and the within-window centered or randomly-paired difference Gram $H_\\Delta$), blend them by a trace ratio for the MLP up and gate projections, Cholesky-factor the inverse once per layer, and run the 128-column-blocked OBS sweep with lazy rank-1 weight updates; no gradients, no training, no search, no model-evaluation loop.",
+  "note": "Design = the Whisper variant (with weight update), as in the chain. Not quantities of this design: the paper's Wisp / Wisp+ (update-free, activation-norm-type statistics $\\|\\Delta X_j\\|_2$ and per-neuron top-$K$ pair selection), RIA-Wisp, and ALPS-Whisper, which would add an iterative-solver tag (ALPS's ADMM support search plus PCG on $\\tilde H + \\lambda_2 I$, 'throughout both the ADMM and PCG stages'); the $\\gamma$ sweeps (App. 'Regularizing $\\mathbf{H}_\\Delta$ with $\\gamma$') and three-trial averaging are experiments, not part of the method ($\\gamma = 0.01$ fixed, 'Optimizing $\\gamma$ per model or per layer remains interesting future work'), so no model-evaluation-loop or search tag. No dense-targets: the OBS update works on $\\tilde H$ alone, no layer outputs are stored. The paper's $\\lambda = 0.01$ is applied by the released SparseGPT solver as 1 % of the mean diagonal (percdamp), which the port keeps.",
+  "review": {
+    "dropped": [
+      "other — the pairing / centering step ($\\Delta X = X - X_\\pi$ or the window-mean subtraction) and the trace ratio are the inner steps of building $H_\\Delta$ and $\\tilde H$, which gram-hessian already covers, and the window-level hook is already in forward-activations; the brief allows 'other' only when no tag fits. Its unique content (fallback to plain $H$, per-sequence permutation seed) moved into gram-hessian."
+    ],
+    "added": [],
+    "changed": [
+      "gram-hessian — detail now also states the fallback to plain $H$ when $\\mathrm{mean\\,diag}(H_\\Delta)=0$ or the ratio is non-finite (code: prune), the paper variant's per-sequence random permutation and seed vs the deterministic centered port, and that forming $\\Delta X$ is negligible elementwise work; evidence adds the verbatim 'Sample a random permutation' and 'Compute sampled pairwise differences' fragments. Tag, cost, scope, where and chain_uses unchanged (skeptic right).",
+      "hessian-inverse — kept as drafted (skeptic agrees); evidence now leads with the verbatim 'Compute damped inverse Hessian' step and the runtime sentence, and the detail names which runtime belongs to which method (Whisper 374 s, SparseGPT 348 s).",
+      "sequential-propagation — kept as drafted (skeptic agrees); evidence corrected: the quoted 'sequential over decoder layers...' text is code.py's module docstring (Rule), not prune(), and the block loop is the harness's GROUP = 'layer' loop mirroring official prune_reconstruct."
+    ]
+  }
+}

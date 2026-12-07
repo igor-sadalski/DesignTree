@@ -1,0 +1,50 @@
+{
+ "id": "C53",
+ "short": "HASSLE-free",
+ "author": "claude-harness",
+ "source": "papers/HASSLE-free/arxiv_text.tex, Sec. 3 (Eq. 1), Sec. 4 (Eq. 2-7, Alg. 1-2), App. A.2 (hyperparameters), App. A.3 (unstructured + fixed rank-ratio setting)",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "Decompose each layer's weight into a sparse plus a low-rank matrix that minimises the layer-wise output reconstruction error, with a sparsity-pattern constraint on the sparse part and a rank bound on the low-rank part.",
+  "quote": "We formulate the compression/decomposition task as a clear optimization problem; we minimize a local layer-wise reconstruction objective where the weights are given by the sum of a sparse and low-rank component.",
+  "problem": "$\\min_{W_S,\\,L} \\|XW-X(W_S+L)\\|_F^2$ s.t. $W_S\\in\\mathcal C_S$, $\\mathrm{rank}(L)\\le r$",
+  "variables": "sparse weights $W_S$ (support and values) and low-rank matrix $L=UV^\\top$",
+  "objective": "layer output reconstruction error on calibration inputs (full Hessian, no diagonal approximation)",
+  "constraints": "$W_S$ in sparsity set $\\mathcal C_S$: N:M (2:4 headline) in the paper's main runs; our chain uses the paper's appendix unstructured + fixed rank-ratio setting (OATS scheme), sparsity $s+\\gamma(1-s)$ with rank $r=\\lfloor\\gamma(1-s)\\,d_{out}d_{in}/(d_{out}+d_{in})\\rfloor$ so kept parameters match the budget",
+  "scope": "per layer",
+  "problem_class": "sparse + low-rank decomposition",
+  "symbols": "$X$: layer calibration input; $W$: dense weight; $W_S$: sparse part; $L$: low-rank part ($\\mathbf M$ in the paper); $\\mathcal C_S$: sparsity-pattern set; $r$: rank; $H=X^\\top X$",
+  "problem_source": {
+   "status": "copied",
+   "equation": "Eq. 1 (eq:matrix-decomposition, Sec. 3 'Problem Formulation', paragraph 'Layer-wise Reconstruction Error')",
+   "paper_latex": "\\min\\nolimits_{\\bfWS, \\bfM} \\,\\, \\left\\|\\bfX \\bfWold-\\bfX \\pr{\\bfWS + \\bfM}\\right\\|_F^2 ~~~~\\text{s.t. } ~~~ \\bfWS\\in \\calCS, ~~~\\rk{\\bfM} \\leq r.",
+   "renamed": "\\bfM (= \\mathbf{M}) -> L, \\bfWold (= \\widehat{\\mathbf{W}}) -> W, \\bfWS (= \\mathbf{W_S}) -> W_S, \\bfX -> X, \\rk{\\cdot} (= \\operatorname{rk}) -> \\mathrm{rank}, \\calCS = \\mathcal{C}_S unchanged",
+   "differences": null,
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Alternating minimisation: SparseGPT prunes $W-L$ under the full Hessian $H=X^\\top X$, then Adam fits $L=UV^\\top$ to $W-W_S$ under the same Hessian after diagonal rescaling; repeat $T_{AM}$ times.",
+  "quote": "We aim to decompose the problem into two 'friendlier' subproblems and iteratively minimize each one of them.",
+  "solver_class": "alternating minimisation (greedy OBS with weight update + Adam)",
+  "steps": [
+   "$H=X^\\top X+\\lambda I$, built and inverted once per layer",
+   "Sparse step: SparseGPT on $W-L$ with the full $H$ gives $W_S\\in\\mathcal C_S$",
+   "Low-rank step: $T_{LR}$ Adam steps on $\\mathrm{tr}((W-W_S-UV^\\top)^\\top H(W-W_S-UV^\\top))$, rescaled by $\\mathrm{diag}(H)^{1/2}$, warm-started",
+   "Repeat $T_{AM}$ times; output $W_S+UV^\\top$ (code keeps the best iterate)"
+  ],
+  "exactness": "approximate",
+  "gap": "Both subproblems are solved inexactly (greedy SparseGPT, truncated Adam), so alternating minimisation reaches a local solution of the nonconvex problem; 'exact' in the paper means no Hessian approximation."
+ },
+ "note": "Our chain runs the paper's appendix unstructured + fixed rank-ratio setting (sparse part at $s+\\gamma(1-s)$, rank matched to the budget) rather than the N:M main runs, initialises the input factor uniformly with the output factor at zero (Alg. 2: Gaussian output factor), damps $H$ by a diagonal-based term instead of $0.01\\,\\mathrm{tr}(H)I$, and returns the best alternating iterate rather than the last.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "source: Eq. 1 is in Sec. 3 (Problem Formulation) and the algorithm is Sec. 4, not Sec. 2/3; equations are 2-7",
+   "constraints: the paper's main runs are N:M (2:4 headline), and the chain's unstructured s+gamma(1-s) scheme is the paper's App. A.3 OATS-style setting, not our invention",
+   "note: said so, and added the initialisation and damping departures from Alg. 2 listed in chain.json paper_vs_code"
+  ]
+ }
+}

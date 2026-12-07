@@ -1,0 +1,92 @@
+{
+ "id": "C73",
+ "short": "LSA",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: a dense calibration pre-pass, a greedy closed-form reconstruction-error probe per linear layer, an affine allocation of block sparsities and a Wanda top-k per row; the model stays dense until the final Wanda pass. The paper's LoRA recovery with the mask held fixed (Table 8, LLaMA-1/2-7B at 70 %) is a separate post-pruning experiment, not part of the method and not ported.",
+  "evidence": "After applying Algorithm1, themodelremainsdenseaswedonotpruneanyweights. ... We investigate parameter-efficient fine-tuning (PEFT) techniques to recover the performance of LLMs pruned with LSA. Specifically, we employ a widely recognized PEFT method, LoRA (Hu et al., 2021), and fix pruning mask throughout fine-tuning."
+ },
+ "quantities": [
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "LSA w. SparseGPT variant only (the 'Ours' SparseGPT rows of Tables 4 and 7): SparseGPT's OBS column-wise prune-and-update with the inverse of each linear layer's Hessian, run at the LSA per-layer sparsity $s_\\ell$ (paper timing: 411.74 s vs 0.85 s for LSA w. Wanda on LLaMA-1-7B). Our chain pairs the allocation with Wanda and never inverts $H$; the official '-p sgpt' path is not ported.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "SparseGPT(Frantar and Alistarh, 2023) combines the weight amplitude with the inverse Hessian to ... We then assess these baselines when combined with non-uniform sparsity allocation produced by OWL, DLP and LSA."
+  },
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "Paper's choice of the half-width $\\beta$ per target sparsity (Table 20: 0.06, 0.02, 0.04, 0.02, 0.04, 0.1, 0.15, 0.12 for 10..80 %) and the $p$-sensitivity check (App. I, Table 22): each point is a full LSA prune of the model plus a WikiText perplexity evaluation (Figure 3 sweeps $\\beta\\in[0,0.17]$). The selection procedure is never stated. Our chain runs no sweep: it takes the Table 20 value keyed by $\\lfloor 10 s\\rfloor$ (BETAS), with $p=0.5$ fixed.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "implicit: 'we report the hyperparameter β used to scale importance scores (their magnitudes vary with the sparsity ratio). To facilitate reproduction, we list the chosen values in Table 20.' and 'LSA remains stable across a much wider interval [0,0.17]' (Figure 3); 'Weevaluatetheperplexity of LLaMA models at 70% sparsity using Wanda, where the linear recon- struction error are obtained from LSA at various pruning ratios.' (App. I)"
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "The input Gram $H_k = X_k^\\top X_k$ of every linear layer (code: $2/N\\sum_n X_n^\\top X_n$ in fp32, a $c_i\\times c_i$ matrix: $4096^2$ for q/k/v/o/gate/up and $11008^2$ for down_proj, about 0.9 GB per decoder block), accumulated over the 128 x 2048-token windows in the dense pre-pass, which is where the method needs it. Our port accumulates it again, unused, in the pruning pass, because code.py's NEEDS = (\"sqnorm\",\"gram\") applies to both harness passes (prune_core.allocate_sparsity and prune_calibrated) while score() reads only sqnorm (run on LLaMA-7B/H100: pruning-pass forward_s 316 s vs 75 s for Wanda); the official code builds $H$ only in BlockWanda's pre-pass (prune_wanda's WrappedGPT keeps only scaler_row), so a harness needs it in the pre-pass only. The 0.9 GB per block assumes 7 separate copies: q/k/v and gate/up share their inputs, so 4 distinct Grams (three $4096^2$, one $11008^2$, about 0.69 GB in fp32) would be enough. It is the formulation's $S = H\\odot(W^\\top W)$ and the probe's only statistic: $\\mathrm{diag}(H)$ initialises $e$, its rows drive each greedy update, and its off-group blocks $H_{G_m,\\,>G_m}$ the cross-group update. Freed after each block.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Let H = XTX,S=H⊙(WTW). ... Input: weight W, Hessian H = XTX, sparsity ... 2: e ← W⊙W×diag(H)//initialize linear reconstruction error for each weight"
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Greedy minimal-linear-reconstruction-error probe $E_k$ (Algorithm 1) per linear layer on the dense model, then the closed-form allocation. Per layer: $e = W^2\\,\\mathrm{diag}(H)$; for each of the $c_i/B$ groups of $B=128$ input columns, $\\lfloor pB\\rfloor = 64$ vectorised steps (argmin per output row, accumulate $e_{k,v_k}$ into $E_k$, rank-1 update $e_{k,G}\\mathrel{+}=2w_{k,G}w_{k,v_k}H_{v_k,G}$, set $e_{k,v_k}=\\infty$, record $Z$), then one update of the remaining columns $e_{:,>G}\\mathrel{+}=2W_{:,>G}\\odot(ZH_{G,>G})$: about 2,048 (4096-wide) or 5,504 (11008-wide) sequential small-kernel steps and $\\approx c_o c_i^2/2$ multiply-adds ($\\approx c_o c_i^2$ FLOPs) of cross-group GEMMs per layer, $p=0.5$ whatever the target. No weight is pruned. Then $E_b = |\\mathrm{mean}_k E_k|$ over the 7 linears of block $b$, $I_b = 1-E_b/\\sum_l E_l$, min-max rescale to $[0,2\\beta]$, $s_b = s+\\mathrm{mean}(d)-d_b$ (code: min_reconstruction_error, layer_summary, allocate), a whole-model summary needed before the first block is pruned. Measured on LLaMA-7B/H100: allocation stage (dense forward, Gram and probe) 442 s vs 110 s for DLP's norm-only pre-pass; whole prune 766 s vs 85 s for Wanda.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "our method improves efficiency by precomputing the error caused by removing each channel, greedily pruning the least important one while updating the remaining errors. Moreover, our method is extended to unstructured pruning by partitioning input channels into groups to accelerate pruning. ... For each layer, we measure redundancy using the minimal error calculated by Algorithm 1 with p = 0.5."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Two calibration forward passes over 128 x 2048-token C4 windows: (a) a dense pre-pass through all $L$ decoder blocks capturing the inputs $X_k$ of the 7 linears of every block to accumulate $H_k$ (the model is not modified), (b) the pruning pass capturing each block's inputs from the already-pruned prefix for the Wanda norms; about 1.5 to 2 times the block forwards of one Wanda run (our harness runs each dense block once in the pre-pass, the official blk_score twice; the pruning pass runs each block twice, as Wanda does). The official code draws the windows twice (different windows per pass); our chain reuses one set.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "Given N calibration samples, the corresponding input activations are X ... For calibration, each method randomly samples 128 examples of 2048 tokens from the C4 dataset."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Per-input-channel $\\ell_2$ norms $\\|X_{j,:}\\|_2$ of every linear layer on the pruned prefix (code: squared norms 'sqnorm' accumulated in fp32 as the mean over windows of the token-summed squares) for the Wanda score $|w_{ij}|\\,\\|X_{j,:}\\|_2$, from which the $\\lfloor s_b c_i\\rfloor$ lowest entries per row are zeroed at the allocated block sparsity.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Wanda (Sun et al., 2024a) combines the weight amplitude with the L2 norm of input activation as an importance metric ... We then assess these baselines when combined with non-uniform sparsity allocation produced by OWL, DLP and LSA. (code: score)"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "The pruning pass handles decoder blocks in forward order: block $b$'s layer inputs come from the calibration windows pushed through the already-pruned blocks $1..b-1$ (block $b$ still dense), with fresh channel norms per block (ordinary sequential Wanda). The probe pre-pass that fixes the $s_b$ runs beforehand on the unpruned model, so the allocation is known before the first block is pruned.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: layer-by-layer loop supplied by the harness; code.py docstring: 'Every linear of block l is then pruned by sequential Wanda (pruner/wanda.py 184-224)'; the paper only separates the two stages: 'We focus exclusively on pruning time, excluding the forward propagation and sparsity allocation, since non-uniform sparsity can be pre-calculated.'"
+  }
+ ],
+ "data": {
+  "calibration": "128 examples of 2048 tokens from the C4 dataset (paper Sec. 5.2); our chain: N = 128 random 2048-token C4 train windows (seed 0), the same windows reused for the dense probe pre-pass and the Wanda pass, whereas the official code samples them twice",
+  "beyond_calibration": null
+ },
+ "harness_summary": "LSA w. Wanda needs, beyond Wanda's machinery, one dense calibration pre-pass that accumulates a fp32 input Gram $H_k = X_k^\\top X_k$ for every linear layer (needed only there, not in the pruning pass) and runs the greedy group-wise minimal-reconstruction-error probe on it (Algorithm 1 at $p=0.5$, $B=128$, no weights pruned) to get one scalar per decoder block, then the closed-form block sparsities and an ordinary sequential Wanda pass at those sparsities; inverse-Hessian solves belong only to the unported SparseGPT base and the evaluation loop only to the paper's one-off choice of beta and p.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "gram-hessian — detail corrected: 'accumulated once' was wrong for our port. prune_core.prune_calibrated builds Stats(m, NEEDS) with NEEDS = ('sqnorm','gram'), so all 7 fp32 Grams are accumulated a second time in the pruning pass and never read by score() (forward_s 316 s vs Wanda 75 s, run log checked). The method and the official code (BlockWanda pre-pass only; prune_wanda's WrappedGPT keeps only scaler_row) need H only in the pre-pass. Added the shared-input saving; the critique's '3 distinct Grams' is a miscount (q/k/v, o, gate/up and down give 4: three 4096^2 plus one 11008^2), but its 0.69 GB figure is right for those 4.",
+   "other — cross-group cost corrected from 'c_o c_i^2/2 FLOPs' to 'c_o c_i^2/2 multiply-adds (c_o c_i^2 FLOPs)': err (c_o x B) @ H[G,>G] summed over c_i/B groups; added the measured cost (allocate_s 442 s vs DLP 110 s; total 766 s vs Wanda 85 s, from the run results). Tag, cost moderate, scope and chain_uses unchanged.",
+   "activation-norms — evidence replaced: l.356 is Sec. 3.2's definition of the OWL score, not the base pruner; now quotes the paper's own Wanda sentence (l.294-295) and Sec. 5.2 (l.619-620) plus code: score.",
+   "forward-activations — (own check) 'about twice one Wanda run' refined to 1.5 to 2 times the block forwards: our harness's allocate_sparsity runs each dense block once, the official blk_score twice, and the pruning pass twice per block as in Wanda.",
+   "harness_summary — states that the Gram is needed only in the pre-pass and that the evaluation loop covers both beta and p."
+  ]
+ }
+}

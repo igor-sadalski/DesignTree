@@ -1,0 +1,51 @@
+{
+  "id": "C36",
+  "short": "SLiM",
+  "author": "claude-harness",
+  "source": "papers/SLiM/arxiv_text.tex, Sec. 2 (Eq. 1, OBS layer objective), Sec. 3.2 SLiM-LoRA (Eq. 8-11, Algorithm 2)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "After an off-the-shelf Wanda mask, the paper poses error compensation as a saliency-weighted rank-r approximation of the compression error, with additive invertible saliency $F(W) = \\mathrm{diag}(x)W$ from input activation magnitudes.",
+    "quote": "To address the limitations of Naive-LoRA, we propose a novel low-rank approximation formulation that integrates weight saliency and uses a carefully designed saliency function to determine optimal adapters.",
+    "problem": "$\\min_{L,R} \\|(W - W \\odot M - LR)\\,D\\|_F^2,\\; L \\in \\mathbb R^{d_{out} \\times r},\\, R \\in \\mathbb R^{r \\times d_{in}}$",
+    "variables": "keep mask $M$ (from Wanda, fixed first), then low-rank adapters $L, R$ of rank $r$",
+    "objective": "squared Frobenius norm of the saliency-weighted compression error (input channels scaled by activation magnitude)",
+    "constraints": "adapter rank $r$; mask fixed beforehand by Wanda's per-row budget (unstructured or 2:4), not optimised with the adapter; quantization off in this design",
+    "scope": "per layer",
+    "problem_class": "sparse + low-rank decomposition",
+    "symbols": "$D = \\mathrm{diag}(d)$: per-input-channel saliency, $d_j$ = mean absolute input shifted by its minimum; $r = \\lfloor \\rho \\min(d_{out}, d_{in}) \\rfloor$ with $\\rho = 0.1$ (paper: 10% of the hidden dimension); $M$: keep mask",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 10 (\\label{eq:lora_wanda_objective_function}, Sec. 3.2 SLiM-LoRA Low-rank Adapters; the general-F form is Eq. 8-9, the SVD solution Eq. 11)",
+      "paper_latex": "    \\label{eq:lora_wanda_objective_function}\n    \\mathcal{L, R} = \\arg \\min_{\\mathcal{L, R}}{||-diag(\\mathbf{x}) (E_Q + E_S) - diag(\\mathbf{x}) \\mathcal{LR}||^2}",
+      "renamed": "\\mathcal{L}, \\mathcal{R} -> L, R; \\mathcal{W} -> W; diag(\\mathbf{x}) -> D = \\mathrm{diag}(d); ||.||^2 -> \\|.\\|_F^2 (the paper never names the norm; Frobenius is our reading, consistent with the truncated-SVD solution of Eq. 11, the Eckart-Young optimum under the Frobenius as well as the spectral norm); '\\mathcal{L, R} = \\arg \\min' -> \\min; layout transposed: the paper keeps W in R^{d_in x d_out} with the saliency on the left, diag(x) W, and L in R^{d_in x r}, R in R^{r x d_out}; our record keeps W in R^{d_out x d_in} with the saliency on the right, (.) D, and L in R^{d_out x r}, R in R^{r x d_in}",
+      "differences": "Objective from Eq. 10, specialised: (i) the quantization error E_Q is dropped (quantization off in this design); (ii) the compressed weights are written out as the Wanda-masked matrix, -(E_Q + E_S) = W - W^C = W - W \\odot M, using W^C = W + E_Q + E_S from the text of Sec. 3.2 (line 247) and Algorithm 2 line 3 'E_C = E_Q + E_S = W^C - W' (the text's own definitions E_Q = W - W^Q, E_S = W^C - W^Q are inconsistent with that sum; the algorithm's sign is the one Eq. 10 and Eq. 11 use); (iii) the minus sign inside the norm is factored out, ||-diag(x)(E_Q+E_S) - diag(x) LR||^2 = ||diag(x)(W - W^C - LR)||^2. Added from text, not in Eq. 10: the adapter shapes L in R^{d_in x r}, R in R^{r x d_out} and the rank r are the inline sentence of Sec. 3.2 (line 247), transposed to our layout; the saliency vector d = mean|x| shifted by its minimum is Algorithm 2 lines 4-5 (the record's symbols field), where Eq. 10 writes only diag(x). The mask M itself is not optimised in Eq. 10 (fixed beforehand by Wanda), as in our one-liner.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Fix the mask with Wanda, then solve the weighted low-rank problem in closed form: truncated SVD of the saliency-scaled error, followed by undoing the diagonal scaling, which the saliency's invertibility and additivity allow.",
+    "quote": "Now, we can find $F(\\mathcal{LR})$ by computing the SVD of $F(-(E_Q + E_S))$, and using the invertibility property of $F$, we can obtain the exact value of $\\mathcal{L}$ and $\\mathcal{R}$.",
+    "solver_class": "closed-form score + top-k + truncated SVD",
+    "steps": [
+      "Wanda mask: in each row drop the $s$ fraction with lowest $|W_{ij}|\\,\\|X_j\\|_2$ (code: the shifted saliency $d_j$ replaces $\\|X_j\\|_2$)",
+      "Saliency-scaled error $E = (W - W \\odot M)\\,D$",
+      "Rank-$r$ truncated SVD $T_r(E)$ (Eckart-Young optimum)",
+      "Adapter $LR = T_r(E)\\,D^{-1}$; compressed weight $W \\odot M + LR$"
+    ],
+    "exactness": "exact",
+    "gap": null
+  },
+  "note": "Chain C36 is sparsity-only SLiM (no SLiM-Quant, no fine-tuning); the code uses Wanda's RMS input norm shifted by the smallest positive value for $d_j$ instead of mean |x|, and keeps unpruned weights unchanged (the adapter only fills pruned entries).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "exactness: approximate -> exact; the truncated SVD of the saliency-scaled error provably minimises the stated adapter problem for the given mask (paper: 'exact value of L and R'); fixed-mask caveat moved to constraints, gap null",
+      "step 1: the paper's Wanda score uses ||X_j||_2; the shifted d_j is the code's",
+      "symbols: rank rule tied to the paper's 10% of the hidden dimension",
+      "source: equation numbers added"
+    ]
+  }
+}

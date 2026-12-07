@@ -1,0 +1,112 @@
+{
+  "id": "C75",
+  "short": "HWSP",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Weight reconstruction error tracks model quality",
+      "text": "The model scores a pruning by the per-matrix Frobenius distance $\\|W-\\tilde W\\|_F$, i.e. the energy of the dropped Haar coefficients, and ranks coefficient importance by $|c|$ alone; the paper never relates this weight-space error to layer outputs or perplexity (Appendix D even reads $\\Delta_\\ell = \\|W_\\ell-\\tilde W_\\ell\\|_F/\\|W_\\ell\\|_F$ as the layer's sensitivity to pruning).",
+      "kind": "explicit",
+      "evidence": "Hence, er- ror estimation depends solely on the coefficients themselves, which allows weight importance to be ranked directly in the frequency domain without relying on activation sampling or calibration data. ... This met- ric measures layer sensitivity to pruning under a fixed sparsity ratio.",
+      "consequence": "The truncation with the smallest weight error need not be the one with the smallest loss increase, which fits HWSP trailing the data-aware SparseGPT and Wanda at 40 % sparsity (e.g. LLaMA3-8B WikiText-2 8.65 vs 7.17 and 7.40)."
+    },
+    {
+      "label": "Isotropic inputs to every linear layer",
+      "text": "With $\\Delta W = H_H^\\top \\Delta C\\, H_W$ and $H_H H_H^\\top = I$, dropping coefficients changes the layer output by $\\|\\Delta W X\\|_F^2 = \\mathrm{tr}(\\Delta C\\, H_W XX^\\top H_W^\\top \\Delta C^\\top)$, which equals $\\sigma^2\\|\\Delta C\\|_F^2$ only if $XX^\\top = \\sigma^2 I$: every input channel has the same activation norm (Q8), not only the two channels a Haar pair averages and differences, and the channels are uncorrelated (Q6). Only then is ranking by $|c|$ without data, and leaving the kept coefficients unchanged, also right for the layer output.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 2.1 and Theorem 2 score coefficients by magnitude with no activations, so the layer-output error reduces to the coefficient error $\\sum |w_{(i)}|^2$ only when the input Gram matrix is a multiple of the identity (chain nodes 3.1 for Q8 and 2.1 for Q6); for its own method the paper mentions activations only to say it does not need them.",
+      "consequence": "LLM inputs have a few outlier channels with far larger norms, so a small coefficient whose column pair contains an outlier channel is pruned early although it does large output damage, the information Wanda's $|W_{ij}|\\cdot\\|X_j\\|_2$ score uses.",
+      "tree_id": "Q8"
+    },
+    {
+      "label": "Weight matrix is a 2-D image",
+      "text": "HWSP treats each weight matrix as a single-channel image whose index-adjacent rows and columns are related, so that one level of $2\\times 2$ averaging and differencing separates a low-frequency 'semantic' approximation (LL) from localized 'structural' details (LH, HL, HH).",
+      "kind": "explicit",
+      "evidence": "The core motivation for using the Haar wavelet transform in HWSP lies in its ability to expose the multi- scale structure of weight matrices. ... treat W as a two-dimensional discrete signal ... In imple- mentation, we first reshape W to a tensor of shape (1,1,m,n), treating it as a single-channel image.",
+      "consequence": "Hidden units of a linear layer can be permuted without changing the network, so if adjacent indices are unrelated the subbands are arbitrary pairings, the LL/detail split carries no frequency meaning and the per-subband quotas split the budget arbitrarily."
+    },
+    {
+      "label": "Sparsity counted on Haar coefficients, not weights",
+      "text": "The budget $\\|\\tilde C_u\\|_0 \\le \\lfloor\\kappa L_u\\rfloor$ counts stored wavelet coefficients, while the reconstruction $\\tilde W = \\mathrm{iHWT}(\\tilde C)$ that runs at inference is almost dense; the formulation takes coefficient sparsity (storage-side compression) as the stand-in for removing a fraction of the weights, and lets nearly every weight change.",
+      "kind": "explicit",
+      "evidence": "HWSP should be viewed as a calibration-free transform-domain compression method. ... HWSP mainly provides storage-side com- pression, but does not directly inherit the sparse- kernel acceleration benefits",
+      "consequence": "At a 50 % coefficient budget on LLaMA-7B only 7.0 % of the reconstructed weights are exactly zero (our run), so the deployed model gets no sparse-kernel speed or runtime memory, and because nearly every weight is rewritten (although Table 6 lists HWSP under no weight update) its nominal ratio is not comparable with weight-mask baselines at the same sparsity.",
+      "tree_id": "Q1603"
+    },
+    {
+      "label": "Equal retention ratio in every subband",
+      "text": "Each of the four subbands keeps the same fraction $\\kappa$ of its $L_u = mn/4$ coefficients instead of the global top-$k$ that would minimise the Frobenius error; this treats $|c|$ as a valid score within a subband but assumes the high-energy LL band is over-valued and the detail bands under-valued across subbands.",
+      "kind": "explicit",
+      "evidence": "We perform pruning directly in the wavelet domain by applying the same retention ratio κ to each subband independently. ... First, it avoids the disproportionate re- tention of low-frequency LL coefficients, which often dominate in magnitude due to energy con- centration but offer limited spatial discriminability. ... This strategy helps preserve high-frequency coefficients that often encode important structural details.",
+      "consequence": "If LL energy does track importance, the quota drops large LL coefficients to keep small detail ones and raises both weight error and loss; the paper's ablation (Table 10) compares only against keeping all of LL, never against a global Haar-domain top-$k$, although the official code offers one (method 'global').",
+      "tree_id": "Q1604"
+    },
+    {
+      "label": "Output errors weigh equally in the loss",
+      "text": "Our chain reaches $\\|W-\\tilde W\\|_F$ through the layer-output error (node S1), which presumes that the loss Hessian in each layer's outputs is the same multiple of the identity, $\\nabla^2_{Y}\\mathcal L_{\\mathcal C}=cI$. HWSP needs this on the output side as well: the 2-D Haar step also averages and differences output rows $2i, 2i+1$ ($\\Delta W=H_H^\\top\\Delta C H_W$), so dropping a coefficient costs $c^2$ only if every output coordinate weighs the same.",
+      "kind": "implicit",
+      "evidence": "implicit: chain node S1 derives the layer-wise surrogate under P5. With isotropic inputs and output Hessian $G$, $\\mathrm{tr}(\\Delta W^\\top G\\,\\Delta W)=\\mathrm{tr}(\\Delta C^\\top H_H G H_H^\\top\\Delta C)$ equals $c\\|\\Delta C\\|_F^2$ only for $G=cI$. The paper never relates the weight error to layer outputs or the language-model loss (its 'reconstruction loss' in Fig. 2 is the weight error $\\Delta_\\ell$); Theorem 2 stops at $\\|X-\\tilde X\\|_F=\\|w-\\tilde w\\|_2$.",
+      "consequence": "Output coordinates the loss reacts to strongly, for example the few residual-stream outlier dimensions written by o_proj and down_proj, share Haar coefficients with their index neighbours and lose energy at the same rate as insensitive ones, so the truncation with the smallest Frobenius error can still cost disproportionate perplexity.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Same sparsity for every layer",
+      "text": "Every linear projection of every Transformer block (q, k, v, o and the MLP matrices) gets the same retention ratio $\\kappa = 1-s$; no layer or projection may take more or less sparsity.",
+      "kind": "explicit",
+      "evidence": "Although the global sparsity ratio 1 − κ is fixed across the model, we apply the corresponding retention ratio κ independently to each of the four Haar subbands of every matrix",
+      "consequence": "The paper's own Appendix D finds that early layers and MLP projections lose far more of their weight energy at the same ratio, so a uniform $\\kappa$ over-prunes exactly the matrices that are hardest to compress.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Layers pruned without interacting",
+      "text": "Each matrix is transformed, truncated and reconstructed in isolation, presuming that the errors introduced in different layers neither interact nor compound, so small per-matrix reconstruction errors add up to a good pruned model.",
+      "kind": "explicit",
+      "evidence": "parallel execution, as pruning decisions can be madeindependently for each layer without requir- ing inter-layer coordination or global optimization.",
+      "consequence": "Errors from early blocks propagate through all later blocks with nothing correcting them, so the model can degrade sharply as sparsity grows (perplexity $10^4$ to $2\\cdot 10^6$ at 80 %, Table 5).",
+      "tree_id": "P4"
+    }
+  ],
+  "solution": [
+    {
+      "label": "One-shot truncation needs no recovery",
+      "text": "The solver makes one transform-truncate-inverse pass per matrix and stops: no calibration-based correction, no update of the kept coefficients and no fine-tuning follow. The paper presents this as the method's design and concedes that it breaks down at extreme sparsity, where parameter-update-based methods 'may fur- ther improve performance'.",
+      "kind": "explicit",
+      "evidence": "a post-training framework that re- quires no calibration data and no weight up- dates. ... under ex- treme sparsity, static pruning alone is still insuffi- cient to fully preserve model quality. ... While parameter-update-based methods, such as those using second-order approximations, may fur- ther improve performance under extreme sparsity",
+      "consequence": "Nothing repairs what the truncation breaks: at 80 % HWSP's WikiText-2 perplexity is 5e4, 2e4 and 2e6 on LLaMA-7B, LLaMA2-7B and LLaMA3-8B, against 65.70, 53.52 and 68.75 for SparseGPT, which corrects the kept weights, and 3e3, 2e3 and 1e3 for Wanda, which does not (Table 5).",
+      "tree_id": "O1"
+    },
+    {
+      "label": "Matrix sides are even",
+      "text": "The $2\\times 2$ tiling, subbands in $\\mathbb{R}^{\\frac m2 \\times \\frac n2}$ and $L_s = N/4$ need even $m$ and $n$; odd sizes are reflect-padded by one row or column (official ptwt code, chain I75), and that transform is orthonormal for the padded matrix, not for $W$.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. (1) places each subband in $\\mathbb{R}^{\\frac m2 \\times \\frac n2}$ and Sec. 2.1 sets $L_s = N/4$, which presumes even $m$ and $n$; the paper never says what happens otherwise.",
+      "consequence": "On an odd-sized matrix the truncation minimises the error of the padded matrix, spends budget on the duplicated row or column and, in the official code that does not crop, returns a reconstruction of the wrong shape (not triggered on the evaluated LLaMA, OPT and Qwen sizes)."
+    },
+    {
+      "label": "Few ties at subband thresholds",
+      "text": "The paper keeps the top-$k_s$, $k_s=\\lfloor\\kappa L_s\\rfloor$, coefficients of each subband, which any tie-break makes well defined; the implementation instead keeps every coefficient with $|c| \\ge \\tau_u$ (the $k_u$-th largest magnitude) and at least one per subband, so it assumes few coefficients tie with $\\tau_u$.",
+      "kind": "implicit",
+      "evidence": "implicit: chain I75 keeps every coefficient with $|c| \\ge \\tau_u$ (official threshold_mask_per_subband), while Eq. (2)/(7) fix the count at $\\lfloor\\kappa L_s\\rfloor$; our LLaMA-7B 50 % run keeps 0.500014 of the coefficients.",
+      "consequence": "Negligible on fp16 LLaMA, but on weights with few distinct values (for example dequantised low-bit checkpoints) sums of four weights can tie in bulk, and the >= rule then keeps well over the budget."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Implemented Haar step is exactly orthonormal — not an assumption that can fail: Theorem 1 (Eqs. 12-14, $H_H^\\top H_H = I$) proves it, and both the chain's $(a\\pm b\\pm c\\pm d)/2$ step and ptwt's $1/\\sqrt2$ Haar filters are orthonormal on even sizes, so the per-subband top-$k$ is the exact minimiser (exactness 'exact' in C75.json), as for C3's dropped 'Greedy cut is near the best mask'. The odd-size failure stays in 'Matrix sides are even'.",
+      "fp16 rebuild of dense weights is harmless — negligible and generic: fp16 rounding adds a relative RMS error of about $2^{-11}/\\sqrt3\\approx 3\\cdot10^{-4}$ per weight, about $2\\cdot10^{-5}$ of the squared truncation error even at 20 %, and weight-updating baselines such as SparseGPT also write fp16. The substantive point (nearly every weight is rewritten) now sits in 'Sparsity counted on Haar coefficients, not weights'."
+    ],
+    "added": [
+      "Output errors weigh equally in the loss — P5 is on C75's chain path (C1 node S1), as in C3's final list, and the 2-D Haar step also mixes output rows $2i, 2i+1$, so the truncation error equals the loss proxy only for $G=cI$ (algebra checked). Skeptic's evidence corrected: the paper does use 'loss' (Fig. 2 'reconstruction loss', i.e. $\\Delta_\\ell$), so it now says the paper never relates the weight error to layer outputs or the LM loss; the outlier-dimension example stays hedged.",
+      "One-shot truncation needs no recovery — O1, explicit, placed on the solution side as in C3: the abstract's 'requires no calibration data and no weight updates' and the Limitation section's 'static pruning alone is still insufficient' and 'may further improve performance' were grepped verbatim. The '(tree_id ...)' note was moved out of the evidence, and the consequence adds Wanda's 80 % WikiText-2 row (3e3, 2e3, 1e3, Table 5) so the gap to SparseGPT is not read as a calibration-data effect alone."
+    ],
+    "relabelled": [
+      "Isotropic inputs across Haar-paired channels -> Isotropic inputs to every linear layer — skeptic right: each subband ranks coefficients from different column pairs by $|c|$, so the condition is $XX^\\top=\\sigma^2 I$ over all input channels (equal norms Q8, uncorrelated Q6), not only within a Haar pair; $\\|\\Delta W X\\|_F^2=\\mathrm{tr}(\\Delta C H_W XX^\\top H_W^\\top\\Delta C^\\top)$ checked. Q8 kept, Q6 named in the text.",
+      "Strict order at each subband threshold -> Few ties at subband thresholds — skeptic right: the paper's top-$k_s$ is well defined under any tie-break, so the assumption belongs to the code (haar_purning.py threshold_mask_per_subband keeps $|c|\\ge\\tau_u$, and at least one per subband; chain I75). Our LLaMA-7B 50 % run keeps param_ratio 0.500014 (overshoot $1.4\\cdot10^{-5}$), so 'slightly favours HWSP' became the hedged low-bit-checkpoint case; moved to last place.",
+      "Sparsity counted on Haar coefficients, not weights — consequence corrected (label kept, Q1603 kept): runs/HWSP__llama-7b__unstructured__sp50__seed0 has sparsity_actual 0.0696 (a $2\\times2$ block is zero only when all four coefficients go), not about 0 %, and a Haar-domain $k$-sparse set is not a superset of a weight mask (different unions of subspaces). Text now says the rebuild is almost dense; Table 6's 'Weight Update: no' for HWSP checked.",
+      "Weight reconstruction error tracks model quality — evidence only (label, explicit, no tree_id kept): the first fragment now starts at 'Hence, error estimation ...', and the App. D 'Since HWSP does not rely on calibration data ...' fragment, which does not say $\\Delta_\\ell$ measures sensitivity, became 'This metric measures layer sensitivity to pruning under a fixed sparsity ratio' (verbatim across the column break). Table 1 numbers (8.65 vs 7.17 and 7.40) checked.",
+      "Weight matrix is a 2-D image — kept; evidence gains the more direct 'reshape W to a tensor of shape (1,1,m,n), treating it as a single-channel image'.",
+      "Equal retention ratio in every subband — kept (Q1604); evidence gains the sharper 'often dominate in magnitude due to energy concentration but offer limited spatial discriminability', and the consequence notes that the official code's 'global' option is never compared in Table 10 (only HWSP(LL))."
+    ]
+  }
+}

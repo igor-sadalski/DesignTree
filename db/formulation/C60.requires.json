@@ -1,0 +1,85 @@
+{
+  "id": "C60",
+  "short": "UniPruning",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "global",
+    "what": "A trainable copy of the whole model is fine-tuned on the calibration loss for one pass: every parameter requires grad, the causal-LM loss of one 2048-token C4 window per step is back-propagated through all 32 blocks (gradient checkpointing) and the 224 decoder linears (q/k/v/o/gate/up/down) are stepped by bias-corrected Adam (lr $10^{-4}$, 13 warm-up steps then linear decay, betas 0.9/0.999, eps $10^{-10}$, bf16, gradients accumulated across steps and clipped to norm 1) for $N = 128$ steps; the trained weights are then discarded and only the saliency $\\Gamma$ is kept, so the exported model carries the unchanged pretrained weights (the paper's 'without updating model weights' refers to the export, not to the search).",
+    "evidence": "We propose a mirror-descent pruning method that learns a saliency variable $\\Gamma$ together with a trainable copy of the weights $W$ (initialized from $W_0$). ... The weights $W$ follow a smooth gradient descent, while $\\Gamma$ is updated via a proximal step guided by both local activation statistics and a global sparsity constraint"
+  },
+  "quantities": [
+    {
+      "tag": "global-training",
+      "where": "both",
+      "detail": "One epoch of $N = 128$ optimiser steps through the whole LLaMA-7B: per step a full forward + backward on one calibration window with all parameters trainable, a global-norm clip of the never-zeroed (hence accumulated) gradients, and a bias-corrected Adam update of every one of the 224 decoder linear weights (lr $10^{-4}$, $T_w = 13$ warm-up steps then linear decay to 0, betas 0.9/0.999, eps $10^{-10}$, weight decay 0; embeddings, norms and LM head receive gradients but are not stepped). Memory is the training footprint: bf16 parameters 13.5 GB + accumulated gradients 13.5 GB + two bf16 Adam moments 26 GB (decoder linears only, $6.48\\times10^9$ weights) + checkpointed activations; code.py budgets VRAM 70G and estimates about 20 min (TIMEOUT 4h). The trained weights are discarded at the end, they only drive the saliency trajectory. The paper's plain gradient step $W^{n+1} = W^n - \\kappa\\alpha_n(g_{\\text{task}} + g_{\\text{align}})$ is an AdamW fine-tune in the official code (code: prune_model, AdamWSPP.step).",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "$W^{n+1} \\gets W^{n} - \\kappa \\alpha_n \\cdot (g_{\\text{task}} + g_{\\text{align}})$ ... using a learning rate of 1e-4"
+    },
+    {
+      "tag": "gradients",
+      "where": "solution",
+      "detail": "A full backward pass per step: the causal-LM loss of one window differentiated w.r.t. every parameter of the 7B model (bf16, gradient checkpointing, so the forward is recomputed inside the backward), 128 times over $2.6\\times10^5$ tokens; the per-step gradients are summed into the running p.grad and the sum is clipped in place to $\\ell_2$ norm 1 over all parameters before each Adam step (code: loss.backward, clip_grad_norm_). The paper's second term $g_{\\text{align}} = \\rho \\nabla_W \\tfrac12\\|\\Gamma^n - S(W^n, X)\\|_F^2$, a backward through the local metric, is absent from the official code and from our port ($S$ is computed under no_grad); there are no gradients w.r.t. masks or $\\Gamma$ ($\\Gamma$ is updated by the closed-form proximal map).",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "$g_{\\text{task}} \\gets \\nabla_W \\mathcal{L}_{\\text{task}}(W^{n})$ ... $g_{\\text{align}} \\gets \\rho \\cdot \\nabla_W \\tfrac{1}{2} \\|\\Gamma^{n} - S(W^{n}, X)\\|_F^{2}$"
+    },
+    {
+      "tag": "iterative-solver",
+      "where": "both",
+      "detail": "Per-layer proximal (mirror-descent) loop on the saliency: a dual buffer $Z_k$ (paper $V$) and a saliency $\\Gamma_k$ of the shape of every decoder linear weight, two fp32 tensors of the full pruned-parameter count (2 x 26 GB for LLaMA-7B, host-pinned in our port because they do not fit next to weights, gradients and Adam states; the official 8-GPU run keeps them on device). After each of the first $N - 1 = 127$ Adam steps every one of the 224 linears is updated in place: $Z_k \\leftarrow Z_k + \\kappa(S_k - \\Gamma_k)$ with $\\kappa = 0.01$, then $\\Gamma_k \\leftarrow \\mathrm{sign}(Z_k)\\odot\\max(|Z_k| - q_k, 0)$ where $q_k$ is the $\\lambda = 0.001$ quantile of $|Z_k|$ (torch.quantile on a random sample of $10^5$ entries when $n_k > 10^6$, else on the whole matrix). The dominant cost is the host-GPU round trip of $Z_k$ and $\\Gamma_k$ (about 104 GB per step over the 224 linears), not FLOPs. The paper instead soft-thresholds at the fixed $\\lambda$ ($\\mathrm{Prox}_{\\lambda L_1}$) with step $\\alpha_n\\rho$ over $N$ updates (code: soft_threshold_quantile, prune_model AdamWSPP.step). N:M mode only, NOT ported (chain_uses false for this part): Algorithm 1 also applies the 2:4 proximal operator of $R_{2:4}(w) = |w_1||w_2||w_3| + |w_2||w_3||w_4| + |w_3||w_4||w_1| + |w_4||w_1||w_2|$ (Kübler et al., as in the parent ProxSparse) to every linear weight after every weight step: per group of 4 a closed-form 2-sparse candidate plus up to 100 alternating coordinate soft-thresholding iterations each for the 3- and 4-sparse candidates (official prox_op.py solve_prox_sorted_alternating / _top3, iter_num = 100), vectorised over the layer, with $\\lambda_2 = 0.001$ in train_24_final.sh; the unstructured run and our chain set $\\lambda_2 = 0$ and code.py refuses prune_n.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "$V^{n+1} \\gets V^{n} - \\alpha_n \\rho \\cdot (\\Gamma^{n} - S(W^{n}, X))$ ... $\\Gamma^{n+1} \\gets \\operatorname{Prox}_{\\Omega}(V^{n+1})$ ... Proximal update on $\\Gamma$ ... $W^{n+1} \\gets \\operatorname{Prox}_{R_{2:4}}(W^{n+1})$"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "The local metric $S_k$ at the current trained weights, recomputed at every step from that step's window only (no accumulation over windows): for each decoder linear the per-input-channel mean squared activation $\\bar x_j^2 = \\|X_{k,j,:}\\|_2^2 / M$ over the $M = 2048$ tokens of the window, captured in fp32 by forward pre-hooks during the eval-mode forward, and the stochastic RIA score $S_{ij} = (|w_{ij}| / \\sum_{p \\in \\mathcal C_j}|w_{pj}| + |w_{ij}| / \\sum_{q \\in \\mathcal R_i}|w_{iq}|)\\,(\\bar x_j^2)^{0.35}$ with uniform random $\\tau_k$-subsets ($\\tau_k = \\max(1, \\lfloor 0.2 \\min(d_{out}, d_{in})\\rfloor)$) of each row and column drawn by torch.rand + topk, then divided by the layer mean. Weight-only reductions and elementwise ops on a $d_{out}\\times d_{in}$ matrix, 224 linears x 127 steps; $S$ is never differentiated. The paper uses stochRIA for unstructured and Wanda for 2:4 pruning and ablates magnitude / Wanda / RIA / stochRIA (code: stoch_ria, pre_hook).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "This score increases the importance of weights connected to strongly activated inputs ... For unstructured pruning we use stochRIA ... Recompute local statistics every iteration"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "A second, eval-mode (no_grad) forward of the whole model on the same window after each training forward + backward, with forward pre-hooks on all 224 decoder linears that reduce the layer input to its per-channel mean square on the fly (the activations are not stored); 128 such forwards in total, the same token count as one Wanda calibration pass but under the evolving trained weights, so it cannot be cached or run block by block ahead of time. Algorithm 1 collects $X$ once before the loop and re-evaluates $S(W^n, X)$ at the current weights; the official code re-runs the forward every step. No sequential block propagation and no dense-output targets (code: prune_model, collect / pre_hook).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "For each layer, run $\\mathcal{C}$ once to collect inputs $X$. Compute local metric $S(W, X)$. ... $X$ denotes the input statistics collected from a small calibration set $\\mathcal{C}$"
+    },
+    {
+      "tag": "other",
+      "where": "both",
+      "detail": "An untouched copy of all pretrained parameters $W_0$, the weights the masks are applied to: code.py clones every parameter to the CPU before the search (13.5 GB fp16) and restores it afterwards, the counterpart of the official extract_mask_mixed.py reloading the original checkpoint. Then one export: for each of the 224 decoder linears a top-k of $|\\Gamma_k|$ keeping $\\mathrm{round}((1-s)n_k)$ entries, multiplied into the restored $W_0$, with no weight update; one sort of $\\Gamma$ serves any sparsity. The paper sorts $|\\Gamma^\\star|$ once globally over the whole model for a budget $B$; the official code and our port compare per matrix (code: prune_model, orig list and export loop).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "Sort $|\\Gamma^\\star|$ once. For any global budget $B$, set threshold $\\tau(B)$ to keep the top-$B$ entries ... Return $\\widetilde{W}(B) = W_0 \\odot \\widehat{M}(B)$"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 128 randomly sampled C4 texts at context length 4096 (the official script truncates each text at 4096 tokens, most are far shorter), one text per step for one epoch of 128 steps on one H200; chain: the harness's 128 random 2048-token C4 train windows (seed 0), window $k$ at step $k$, 128 steps, i.e. $2.6\\times10^5$ tokens seen once by the forward + backward and once by the statistics forward; labels are the input tokens (next-token loss)",
+    "beyond_calibration": null
+  },
+  "harness_summary": "The harness must be able to fine-tune a trainable copy of the whole model on the calibration loss: 128 full forward + backward passes with all parameters trainable in bf16 (weights + accumulated gradients + two Adam moments for the decoder linears, about 53 GB, plus checkpointed activations; VRAM 70G budget, tens of minutes), a per-step eval forward with hooks that yield each decoder linear's per-channel mean squared input under the current weights, a cheap stochastic-RIA score per linear per step, two extra fp32 state tensors of the pruned-parameter count (dual buffer and saliency, 52 GB, host-pinned) updated each step by a per-layer proximal step (quantile soft-threshold), a CPU copy of the pretrained weights to restore, and one per-matrix top-k of the saliency; no Hessian, SVD, dense-output targets or block-sequential propagation, and the 2:4 proximal operator only for the unported N:M mode.",
+  "review": {
+    "dropped": [
+      "teacher-outputs — the discrepancy $\\mathcal D(f(x; W_0\\odot M), f(x; W_0))$ is only in the Sec. 3 'Global feedback pruning' preliminaries (Eq. 1, 'A budgeted global objective is'), which the record's formulation (Eq. 4) excludes; neither Algorithm 1 nor code.py ever computes dense logits or hidden states (the task loss is plain next-token loss with input tokens as labels).",
+      "iterative-solver (separate N:M Prox_{R_{2:4}} entry) — content was accurate (matches official prox_op.py iter_num = 100 and train_24_final.sh lambda2_param = 0.001) but a tag may appear once per design, so it is folded into the retagged iterative-solver entry as the unported part."
+    ],
+    "added": [
+      "other — the CPU copy of all pretrained parameters $W_0$ (13.5 GB fp16, code: orig list, restored in the finally block) plus the per-matrix top-k of $|\\Gamma|$ applied to $W_0$ at export; split out of the former 'other' (Z/Gamma) entry, evidence verbatim from Algorithm 1 'Export (unstructured)'."
+    ],
+    "changed": [
+      "global-training — where solution -> both: the record's problem is $\\min_{W,\\Gamma} \\mathcal L_{\\mathrm{task}}(W) + \\dots$ over a trainable copy of the weights, so the training is part of the formulation (as in C25); Adam-moment memory corrected 27 -> 26 GB (bf16 m, v only for the 224 decoder linears, $6.48\\times10^9 \\times 2$ B $\\times 2$), harness_summary total 54 -> 53 GB.",
+      "other -> iterative-solver — the Z/Gamma update is a per-layer proximal loop (127 updates, kappa = 0.01, lambda-quantile soft-threshold), 'Proximal update on $\\Gamma$' in Algorithm 1, which the tag table's 'proximal ... loops per layer' covers (C25 tags its ADMM duals this way); the W0 copy and export moved to the new 'other' entry, and the unported 2:4 prox merged in with chain_uses false for that part only."
+    ]
+  }
+}

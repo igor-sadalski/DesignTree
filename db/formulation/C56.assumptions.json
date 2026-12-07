@@ -1,0 +1,119 @@
+{
+ "id": "C56",
+ "short": "STADE",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Bias absorbs each input's mean",
+   "text": "Removing $W_j$ is charged only its variance error $\\sigma_j^2W_j^2$, because the constant part $\\mu_jW_j$ of the lost contribution is treated as recoverable by shifting the neuron's bias ($B^*=B+\\mu_jW_j$, Eq. 4). The model thus takes the bias as a free variable, although Llama and Qwen linears have none and adding one adds parameters.",
+   "kind": "explicit",
+   "evidence": "This is due to the fact that the mean of the input can be added to the bias and therefore omitted when pruning the weights.",
+   "consequence": "If no bias can be added (the bias-free Llama/Qwen layers), the true single-weight loss is STADE*'s $(\\sigma_j^2+\\mu_j^2)W_j^2$, so weights on high-mean, low-variance channels are undercharged by $\\mu_j^2W_j^2$ and pruned too readily.",
+   "tree_id": "Q1296"
+  },
+  {
+   "label": "Neuron output change stands in for loss",
+   "text": "The objective is the expected squared change of one output neuron's pre-activation $B+\\sum_iX_iW_i$, with every neuron and every token weighted equally; the model's loss is never consulted.",
+   "kind": "explicit",
+   "evidence": "Note that the objective is to select the pruning weight \\(W_j\\) so that the output remains almost unchanged, while allowing the bias term to be updated.",
+   "consequence": "If equal output perturbations in different neurons cost very different amounts of loss (after gating, softmax or on outlier channels), the per-row ranking keeps the wrong weights even though each row's output error is minimal.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Centred input channels are uncorrelated",
+   "text": "Eq. 2 removes a single weight; using its loss $\\sigma_j^2W_j^2$ to cut a fraction $s$ of a row presumes the joint error $\\mathrm{Var}(\\sum_{j\\in P}X_jW_j)$ equals the sum of single-weight terms, i.e. the input covariance has no off-diagonal entries between pruned channels. This is the centred counterpart of Wanda's diagonal-Gram assumption.",
+   "kind": "implicit",
+   "evidence": "implicit: the constraint of Eq. 2 zeroes one index $j$ and Eq. 5 gives that single removal's loss $\\sigma_j^2W_j^2$ (Eq. 4 is only the optimal bias), yet Table 1 applies the resulting score to prune a fraction $s$ of every column, which presumes the removed contributions have zero covariance.",
+   "consequence": "With correlated channels the true row error contains cross terms $2W_jW_k\\,\\mathrm{Cov}(X_j,X_k)$ that the score ignores, so pruning several correlated low-score weights together can cost far more than predicted.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Kept weights stay at dense values",
+   "text": "Apart from the bias, the only decision is which weight to zero: the constraint $W^*_i=W_i$ for $i\\ne j$ forbids updating the remaining weights to compensate. The paper restricts its analysis to this no-update setting.",
+   "kind": "explicit",
+   "evidence": "Notice that our theoretical analysis of the pruning problem presented focuses exclusively on cases without weight updates.",
+   "consequence": "When kept weights could absorb the removed ones' contribution, a mask-only model leaves the full error uncompensated; the paper's own comparison shows SparseGPT's update winning on small models at 2:4 (Qwen3-1.7B: 31.74 vs 46.90)."
+  },
+  {
+   "label": "Layer-local optimum serves the whole model",
+   "text": "Each linear layer is an isolated problem (the paper prunes with 'a layer-wise approach'): minimising its own output error is assumed to minimise the model's loss, with no account of how errors propagate or interact across layers. The authors themselves find that STADE*, the criterion that is exact for one bias-free layer, is not the globally best one.",
+   "kind": "explicit",
+   "evidence": "the pruning criterion even though locally optimal (optimal for the linear layer pruning) is not optimal globally (for the model pruning)",
+   "consequence": "The layer-error optimum need not track model quality: STADE*, which the paper calls locally optimal, loses to STADE on most settings (e.g. Qwen3-1.7B at 50 %: perplexity 20.57 vs 18.67), so masks that minimise each layer's error can still give a worse model.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "C4 calibration represents test inputs",
+   "text": "The expectation in Eq. 2 is over the layer's input distribution, but $\\mu_j$ and $\\sigma_j$ come from C4 training windows while quality is measured on WikiText-2 and zero-shot tasks. The formulation treats calibration activations as representative of test-time activations.",
+   "kind": "implicit",
+   "evidence": "implicit: the $\\mathbb{E}$ of Eq. 2 is instantiated with C4 calibration statistics while perplexity is evaluated on raw WikiText-2 (Sec. 4, Models and Evaluation); the paper never checks that channel means and variances match across the two.",
+   "consequence": "If channel means or spreads differ at test time, both the mean the bias is meant to absorb and the variance ranking are wrong for the real inputs, and weights that matter on the test distribution are pruned.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Same sparsity in every output neuron",
+   "text": "The problem is posed per column $W=\\mathbb{W}_{:,m}$, i.e. per output neuron, and each neuron loses exactly the fraction $s$ of its $M$ inputs; scores are never compared across neurons.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3.1 restricts the problem to the $m$-th column and the method cuts the lowest $s$ fraction of each row; the paper never argues that every output neuron should lose the same fraction.",
+   "consequence": "If some neurons have many more low-variance inputs than others, the balanced cut removes important weights from them that a layer-wide budget would have spared.",
+   "tree_id": "Q7"
+  },
+  {
+   "label": "Uniform sparsity across all linear layers",
+   "text": "Every linear layer of every decoder block is pruned to the same sparsity $s$ (50 %, 2:4 or 4:8), with no budget moved between layers; non-uniform ratios are left to future work.",
+   "kind": "explicit",
+   "evidence": "investigating the benefits of pruning each layer with different sparsity ratios could further enhance model efficiency and performance",
+   "consequence": "Layers that tolerate pruning poorly are over-pruned and robust ones under-pruned, so the model loss rises more than under a non-uniform allocation at the same parameter count.",
+   "tree_id": "Q1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Skipped bias shift is negligible",
+   "text": "This design scores weights as if a bias absorbs $\\mu_jW_{ij}$ but leaves biases unchanged, so it needs the net shift $\\sum_{j\\in P_i}\\mu_jW_{ij}$ of each row's pruned weights to be near zero. The paper's ablation supports this, but the official bias update multiplies already-zeroed weights, so the ablation may not test a real shift.",
+   "kind": "explicit",
+   "evidence": "Empirically we observe that for any layer, the sum of the absolute terms of the bias is always smaller than $10^{-2}$, which explains why removing it has little to no impact.",
+   "consequence": "If the pruned means do not cancel (large $|\\mu_j|$, same-sign weights), every token's output in that row carries an uncompensated offset $\\sum_{j\\in P_i}\\mu_jW_{ij}$; the Qwen3-0.6B 2:4 result (STADE 13785.28 with and without bias vs 193.29 for STADE*, which charges the mean) is consistent with, though not proof of, such an offset.",
+   "tree_id": "Q1297"
+  },
+  {
+   "label": "Calibration windows estimate channel mean, variance",
+   "text": "The score needs $\\mu_j$ and $\\sigma_j^2$ for every input channel, estimated from 128 C4 windows of 2048 tokens; the solver assumes these sample estimates are accurate enough that estimation noise does not reorder weights within a row.",
+   "kind": "explicit",
+   "evidence": "in practice the dataset used for calibration might lead to a slightly different mean estimation and therefore, \\textit{STADE} ends up underperforming",
+   "consequence": "A noisy or biased mean subtracts the wrong centre and inflates or deflates $\\sigma_j$, so the cut drifts away from the minimum-variance weights; on OPT-125m's centred MLP layers the authors see Wanda beat STADE because STADE 'approximates the mean with the inputs'."
+  },
+  {
+   "label": "Inputs come from already pruned blocks",
+   "text": "Decoder blocks are pruned once in forward order, with $\\mu_j$ and $\\sigma_j^2$ of block $b$ computed on calibration inputs pushed through the already pruned blocks $1,\\dots,b-1$; earlier masks are never revisited.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper states no pruning order ('a layer-wise approach' only); the chain's implementation node I56 propagates the calibration set through pruned blocks before computing each block's statistics, which presumes this pruned stream is the right input distribution.",
+   "consequence": "If upstream pruning shifts a channel's mean or spread in a way the later layer cannot absorb, the single forward pass locks in masks that no later step corrects, and early errors leak into every later score.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "Same-block inputs taken before pruning",
+   "text": "Every linear layer of decoder block $b$ gets its $\\mu_j$ and $\\sigma_j^2$ from one calibration pass with block $b$ still dense, and all of them are then pruned together, so o_proj and down_proj are scored on inputs from the unpruned q/k/v and up/gate projections of the same block. The solver presumes that pruning those earlier layers does not materially shift the later layers' input mean and variance.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper states only 'a layer-wise approach'; chain node I56 ('block $b$ still dense') and the official prune.py register forward hooks on all linears of a block, run one dense pass, and only then call prune on each, so within-block layers never see pruned same-block inputs.",
+   "consequence": "If pruning up/gate (or q/k/v) shifts the centre or spread of down_proj's (o_proj's) inputs, those layers are ranked on stale variances and zero weights that the pruned model's actual inputs would have kept."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "No layer has truly centred inputs — duplicate of the mean-estimation item: STADE is optimal for any input in theory (Table 1 'Any'; line 172: 'STADE should be able to identify that the mean is 0'), so on centred layers the only loss is the $\\mu_j$ estimation error already covered, and the STADE-W switch it argues about is not run by this chain; its OPT-125m point moved to the calibration item via line 283.",
+   "Running statistics stay numerically accurate — the quoted line 435 reports an overflow the authors fixed with their streaming Alg. 1, not an assumption; our I56 uses fp64 two-pass sums, so the cancellation does not arise, and fp16 $W_{ij}^2$ rounding only reorders near-ties."
+  ],
+  "added": [
+   "Same-block inputs taken before pruning — confirmed in the official prune.py (hooks on all linears of a block, one dense pass, then prune each) and chain I56 ('block b still dense'); distinct from R1, which covers earlier blocks, so no tree_id."
+  ],
+  "relabelled": [
+   "Bias absorbs each input's mean — consequence reworded to the formulation-side failure (no free bias in Llama/Qwen, line 364; true loss is STADE*'s $(\\sigma_j^2+\\mu_j^2)W_j^2$, Eq. bias_wanda_solution) so it no longer duplicates 'Skipped bias shift is negligible'; Q1296 kept.",
+   "Centred input channels are uncorrelated — evidence now cites Eq. 5 (optimal_wj) for the single-removal loss; Eq. 4 is the optimal bias. Q6 and the 'centred counterpart' wording kept.",
+   "Layer-local optimum serves the whole model — consequence no longer blames the Qwen3-0.6B/4B 2:4 spikes on cross-layer errors (caption: 'We were not able to identify the source behind it'; STADE* 193.29 and Wanda 190.03 do not spike); it now uses STADE* vs STADE, 20.57 vs 18.67 on Qwen3-1.7B at 50 % (tab:wikitext_qwen), and the text cites line 222.",
+   "Skipped bias shift is negligible — kept; consequence adds Qwen3-0.6B 2:4 (13785.28 with and without bias vs 193.29 for STADE*) as consistent with an uncompensated offset. Skeptic's code check confirmed: basepruner.py:105-106 zeroes weights before stade.py update_weights, so the bias update is all zero.",
+   "Calibration windows estimate channel mean, variance — consequence adds the paper's per-layer OPT-125m finding (line 283); the whole-model OPT-125m 2:4 numbers (109.68 vs 80.24) were not used because they mix centred and uncentred layers."
+  ]
+ }
+}

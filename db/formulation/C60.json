@@ -1,0 +1,48 @@
+{
+  "id": "C60",
+  "short": "UniPruning",
+  "author": "claude-harness",
+  "source": "papers/UniPruning/arxiv_text.tex, Sec. 3 (global budget problem, Eq. 1), Sec. 4.1 (composite energy Eq. 4, mirror-descent updates Eq. 5-7), Alg. 1",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "UniPruning poses pruning as a global budgeted problem (calibration discrepancy under one model-wide cost) and optimises a composite energy instead: task loss, alignment of a saliency variable with a local metric, and a sparsity regulariser on that variable.",
+    "quote": "The second term injects local metric by aligning $\\Gamma$ with $S(W,X)$, $\\rho$ as a hyperparameter; the third term imposes a global sparsity objective via $\\Omega$, guiding the gradual gradient updates to $\\Gamma$ and $W$ with global feedback.",
+    "problem": "$\\min_{W,\\Gamma} \\mathcal L_{\\mathrm{task}}(W) + \\tfrac{\\rho}{2}\\|\\Gamma - S(W)\\|_F^2 + \\Omega(\\Gamma)$; mask = top-$k$ of $|\\Gamma|$, applied to $W_0$",
+    "variables": "saliency variable $\\Gamma$ (one entry per weight) and a trainable copy $W$ of the weights; the final mask on the pretrained $W_0$",
+    "objective": "calibration language-model loss + alignment of $\\Gamma$ to a local saliency metric + L1 (or 2:4) sparsity regulariser on $\\Gamma$",
+    "constraints": "sparsity only through $\\Omega$ during search; then keep a fraction $1-s$ of entries by $|\\Gamma|$ (unstructured) or a 2:4 pattern",
+    "scope": "whole model",
+    "problem_class": "global loss with sparsity regulariser",
+    "symbols": "$W_0$: pretrained weights; $\\Gamma$: saliency variable; $V$: dual (mirror) variable; $S(W)$: local metric (Wanda or stochastic RIA); $\\Omega$: sparsity regulariser; $\\rho, \\kappa$: step weights; $B$: global budget",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 4 (label eq:energy, Sec. 4.1 'Objective'); mask rule from the unnumbered mask display at the end of Sec. 4.1 (the second \\[ \\] after Eq. 7, giving \\widehat{M}(B) and \\widetilde{W}(B)) and Algorithm 1 'Export'",
+      "paper_latex": "\\label{eq:energy}\n\\bar{\\mathcal{L}}_\\rho(W,\\Gamma)\n=\\mathcal{L}_{\\mathrm{task}}(W)\n+\\tfrac{\\rho}{2}\\,\\|\\,\\Gamma - S(W)\\,\\|_F^2\n+\\Omega(\\Gamma),",
+      "renamed": "objective terms: none beyond spacing (\\mathcal{L} -> \\mathcal L, the \\, thin spaces dropped); the paper's energy name \\bar{\\mathcal{L}}_\\rho(W,\\Gamma) = ... is replaced by \\min_{W,\\Gamma}; mask rule: \\Gamma^\\star -> \\Gamma, 'top-B entries kept by threshold \\tau(B)' -> top-k, \\widetilde{W}(B) = W_0 \\odot \\widehat{M}(B) -> 'applied to W_0'",
+      "differences": "Eq. 4 only defines the composite energy \\bar{\\mathcal L}_\\rho(W,\\Gamma); the paper never writes it as a minimisation ('we do not minimize (4) directly', Sec. 4.1) and Theorem 1 (Sec. 4.3) only states convergence of the mirror-descent iterates Eq. 5-7 to a critical point of Eq. 4. Our \\min_{W,\\Gamma} in front of the three terms is our reading of the paper's 'training objective'. The appended 'mask = top-k of |\\Gamma|, applied to W_0' is taken from a second place: the unnumbered mask display at the end of Sec. 4.1, the second \\[ \\] after Eq. 7 (the first is the Prox definition) (\\widehat{M}(B)_{ij} = \\mathbb{I}(|\\Gamma^\\star_{ij}| \\ge \\tau(B)), \\widetilde{W}(B) = W_0 \\odot \\widehat{M}(B)) and Algorithm 1 'Export (unstructured)' / 'Export (N:M)'. The global budget problem Eq. 1 (min_M discrepancy s.t. Cost(M) <= B) that the record's source line also cites is not part of our one-liner; the choice of \\Omega = \\lambda L_1 with \\lambda = 0.001 (Sec. 5) is not fixed in the one-liner.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "A mirror-descent splitting takes gradient steps on W, moves a dual variable toward the local metric, and sets the saliency to the proximal map of the regulariser; after calibration, sorting the saliency once gives masks applied to the unchanged pretrained weights.",
+    "quote": "After training, we sort the final $\\Gamma$ once to derive masks at any desired sparsity and apply those masks to $W_0$.",
+    "solver_class": "mirror descent / proximal gradient + top-k",
+    "steps": [
+      "Initialise $W = W_0$, $\\Gamma = V = 0$; compute the local metric $S(W,X)$ from calibration activations.",
+      "$W \\leftarrow W - \\kappa\\alpha\\,(\\nabla \\mathcal L_{\\mathrm{task}} + \\rho\\nabla\\tfrac12\\|\\Gamma - S(W)\\|_F^2)$.",
+      "$V \\leftarrow V - \\alpha\\rho(\\Gamma - S(W))$; $\\Gamma \\leftarrow \\mathrm{Prox}_\\Omega(V)$ (soft threshold).",
+      "After $N$ steps keep the largest $|\\Gamma|$ entries; mask $W_0$ without updating weights."
+    ],
+    "exactness": "approximate",
+    "gap": "A few stochastic mirror-descent steps on a nonconvex surrogate energy; the final top-k of $|\\Gamma|$ on $W_0$ does not solve the budgeted global problem."
+  },
+  "note": "Chain C60 follows the official unstructured code: stochastic RIA as $S$, Adam on accumulated clipped gradients of the linear weights, soft-threshold of the dual variable at the $\\lambda$-quantile of its magnitude, and per-layer (not global) top-k of $|\\Gamma|$.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: equation numbers added (Eq. 1 budget problem, Eq. 4 energy, Eq. 5-7 updates)"
+    ]
+  }
+}

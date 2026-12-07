@@ -1,0 +1,126 @@
+{
+  "id": "C50",
+  "short": "ROSE",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer output error stands for loss",
+      "text": "Each layer is pruned by minimising the unweighted squared $\\ell_2$ error $\\|W X-\\hat W X\\|_2^2$ between dense and pruned outputs on calibration inputs (Eq. 1), so every output channel and token counts the same and a lower layer error is taken to mean a lower model loss.",
+      "kind": "explicit",
+      "evidence": "The pruning process for a given layer $l$ is formulated as a minimization problem of the $\\ell_2$-error between the original and pruned outputs",
+      "consequence": "If the model loss is far more sensitive to some output channels or tokens than to others, the reordering that lowers the layer's $\\ell_2$ error (Table 1) need not lower perplexity.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Fixed p% sparsity per column block",
+      "text": "The problem keeps SparseGPT's constraint that every block of $B_s=128$ consecutive columns loses the same fraction $p\\%$ of its weights regardless of content; this is what makes block losses differ in columnar layers, and since ROSE moves whole blocks and keeps columns inside their block, the permuted layer has the same column blocks under the same constraint.",
+      "kind": "explicit",
+      "evidence": "sparsity rate and block size during iterative blocking pruning, and differences in weight distribution across blocks lead to obvious variations in pruning errors",
+      "consequence": "A block holding concentrated high-magnitude columns must still give up $p\\%$ of them, so reordering can only move that block's loss earlier, not reduce it by borrowing sparsity from other blocks.",
+      "tree_id": "Q4"
+    },
+    {
+      "label": "Layer errors do not interact",
+      "text": "Eq. 1 is posed and solved for one layer at a time, so keeping each layer's own output error small is taken to keep the whole network's loss small; errors of different layers are presumed to add up rather than compound.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 1 has no cross-layer term and is solved per layer $l$, with Sec. 3 describing layer-wise pruning as removing weights 'from each layer sequentially while maintaining overall model performance'; ROSE's gains are argued from single-layer errors (Table 1, Fig. 4, App. D.4) and never from an end-to-end decomposition.",
+      "consequence": "If errors left in early layers are amplified by later ones, lowering each o_proj's own reconstruction error by reordering can buy little or no end-to-end perplexity.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "C4 calibration windows represent test text",
+      "text": "Both the Gram matrix $H=XX^\\top$ for compensation and the channel norms $\\|X_j\\|_2$ for the pre-pruning losses come from 128 C4 windows; preserving outputs on them is assumed to preserve WikiText-2 perplexity and zero-shot accuracy.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 1 and Eq. 4 take $\\mathbf{X}$ from the 128 C4 calibration windows of the implementation details, while quality is judged on WikiText-2 and seven zero-shot tasks; the paper never argues the two distributions agree.",
+      "consequence": "If the calibration activations miss features that matter at test time, both the compensation and the column/block loss ranking are tuned to the wrong inputs and the pruned model degrades on the real evaluation.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Same sparsity in every linear layer",
+      "text": "Alg. 1 takes one target sparsity $p\\%$ per layer and every experiment prunes all linear layers to the same rate, so allocating sparsity across layers is not part of the problem even though columnar layers are identified as the sensitive ones.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 has a single input $p\\%$ and all tables report one model-wide sparsity rate; a per-layer allocation is never considered.",
+      "consequence": "If the columnar o_proj layers are more sensitive than the rest, uniform sparsity leaves accuracy on the table that a non-uniform allocation at the same overall sparsity could recover.",
+      "tree_id": "Q1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Earlier pruning gets more compensation",
+      "text": "SparseGPT compensates each pruned column only with the columns not yet processed, through one inverse-Hessian factor shared by all rows; ROSE assumes a weight pruned earlier is therefore corrected better, so the total error falls when the weights with the largest pruning error are removed first.",
+      "kind": "explicit",
+      "evidence": "earlier pruned weights have access to more available weights for error correction",
+      "consequence": "If compensation quality depends on which remaining columns correlate with the pruned one rather than on how many remain, moving high-error columns to the front does not lower their error and can push other columns into worse positions."
+    },
+    {
+      "label": "Pre-pruned Wanda scores estimate pruning loss",
+      "text": "The lowest $p\\%$ of Wanda scores $S_{ij}=|W_{ij}|\\,\\|X_j\\|_2$ in each block are taken as the weights SparseGPT will prune, and their sums $l_j=\\sum_i [L]_{ij}$ and $L^{(k)}=\\sum_j l_j$ as the column and block pruning losses, although SparseGPT's actual error is $w_{ij}^2/[H^{-1}]_{jj}$ after compensation.",
+      "kind": "explicit",
+      "evidence": "We estimate the potential pruning loss by performing a pre-pruning step based on the importance of the initial weights.",
+      "consequence": "If input correlations make a cheap-looking column expensive after OBS compensation (or the reverse), the descending-loss order puts the wrong columns first and the gain over SparseGPT shrinks or reverses.",
+      "tree_id": "Q1145"
+    },
+    {
+      "label": "Static order from stable initial weights",
+      "text": "Because the Cholesky factor pre-stores every inverse-Hessian update, the whole order must be fixed before pruning; ROSE assumes an order computed from the initial weights suffices because over 80 % of weights move by under 30 % during SparseGPT's updates.",
+      "kind": "explicit",
+      "evidence": "This suggests that the relative importance of most weights remains largely stable throughout the pruning process.",
+      "consequence": "If OBS updates move many weights across the pruning threshold (high sparsity, strongly correlated inputs), the up-front mask and losses mis-rank columns and the static order cannot react."
+    },
+    {
+      "label": "Two-level sort approximates best order",
+      "text": "One permutation shared by all $M$ rows sorts columns only inside their block by the row-summed loss $l_j$ and whole blocks by $L^{(k)}$; this restricted greedy sort is taken to be close to the best processing order for SparseGPT's sweep on Eq. 1.",
+      "kind": "implicit",
+      "evidence": "implicit: Eqs. 5-6 sort by row-summed losses because SparseGPT's shared Cholesky factor (Eq. 3) needs one order for every row; Fig. 1(c) moves one block, Fig. 4 compares column-only, block-only and reversed orders, and Table 1 and App. D.4 report lower error than the default order, but no candidate order is scored against Eq. 1 and nothing bounds the gap to the best permutation.",
+      "consequence": "A row whose high-error weights sit in a low-loss column still has them pruned late, and pushing mid-loss columns behind every high-loss one can leave much of the order-dependent error in place."
+    },
+    {
+      "label": "Block-unit reordering keeps mask unchanged",
+      "text": "Reordering whole $B_s$-column blocks, and columns only inside a block, is assumed to leave SparseGPT's per-block adaptive mask essentially as it would have been, so the improvement comes from better compensation rather than from a different mask.",
+      "kind": "explicit",
+      "evidence": "we reorder each block as a whole to ensure that the mask remains essentially unchanged",
+      "consequence": "A block's mask is chosen from weights already updated by the blocks before it and scored with the Cholesky factor of the permuted $H^{-1}$, so reordering does change masks; if the new masks are worse, part of the compensation gain is lost."
+    },
+    {
+      "label": "Only columnar layers need reordering",
+      "text": "Reordering runs only in layers whose block losses spread widely (in practice the attention output projections); every other layer is pruned by plain SparseGPT in the default left-to-right order, on the premise that reordering cannot help when block losses are even.",
+      "kind": "explicit",
+      "evidence": "Reordering is performed on those layers that presented the \\textit{columnar} pattern.",
+      "consequence": "Because the gate tests only block-level spread, a layer whose block losses are even but whose column losses vary inside blocks also skips column reordering and keeps whatever order-dependent error it carries."
+    },
+    {
+      "label": "One threshold 0.5 transfers across models",
+      "text": "The relative range of block loss, $(\\max_k L^{(k)}-\\min_k L^{(k)})/\\max_k L^{(k)}$ in the chain's code form (the paper's Eq. 7 divides by the mean), above $\\eta=0.5$ is assumed to separate columnar from non-columnar layers in every model and at every sparsity, although it was chosen from LLaMA3-8B at 70 %.",
+      "kind": "explicit",
+      "evidence": "we set the threshold for identifying \\textit{columnar} layers to 0.5, ensuring the reconstruction error for identified layers after reordering is consistently reduced",
+      "consequence": "On a model or sparsity where o_proj block losses spread less, or other layers spread more, the test skips layers that would benefit or reorders ones that do not, and the method silently falls back to plain SparseGPT."
+    },
+    {
+      "label": "Greedy OBS sweep near joint optimum",
+      "text": "After reordering, ROSE calls SparseGPT unchanged: the mask is thresholded on the single-weight error $w_{ij}^2/[H^{-1}]_{jj}$ per block and columns are eliminated one at a time with suffix updates, so the greedy sweep is presumed close to the joint optimum of Eq. 1 for the permuted layer.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 lines 23 and 26 call SparseGPT$(\\mathbf{W},\\mathbf{X},B_S,p\\%)$ as a black box; Eq. 2 gives only the per-weight OBS error, and nothing bounds the gap between the greedy mask and the best mask.",
+      "consequence": "If removing several individually cheap weights that share input correlations is expensive together, the chosen mask is far from optimal and no reordering of the compensation can repair it.",
+      "tree_id": "Q2"
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Pruning order changes final reconstruction error — Eq. 1 has no order; order exists only inside SparseGPT's suffix-compensation sweep, so the item described the solver, and its mechanism is kept as 'Earlier pruning gets more compensation' (solution) while its columnar half is covered by 'Only columnar layers need reordering'.",
+      "Damped Gram matrix stays faithful — inherited SparseGPT detail that ROSE never mentions (no damping in the paper) and that does not depend on the permutation; the draft's consequence was partly wrong because the pre-pruning losses use Wanda scores, not $H^{-1}$; R2 stays on node I50 and the solution side is capped at 8.",
+      "128 C4 windows give stable statistics — inherited calibration-budget premise overlapping the C4 formulation item; 128 x 2048 tokens far exceed the at most 11008 columns, so the rank-deficient failure does not apply, and Fig. 5(b) shows ROSE ahead of SparseGPT at every sample count."
+    ],
+    "added": [
+      "Layer errors do not interact (formulation, implicit, P4) — Eq. 1 is posed per layer with no cross-layer term (line 117: 'from each layer sequentially while maintaining overall model performance'), and ROSE argues its gains only from single-layer errors."
+    ],
+    "relabelled": [
+      "Earlier pruning gets more compensation — moved from formulation to solution as the first item, no tree_id: it describes how SparseGPT's shared-suffix compensation behaves (line 150), which the reordering relies on and Eq. 1 does not; Q3 asserts the opposite premise.",
+      "Only columnar layers need reordering — moved from formulation to solution: it gates when the reordering runs (Alg. 1 if/else falls back to plain SparseGPT); consequence now names the block-level-only test also skipping column reordering.",
+      "Fixed p% sparsity per column block — evidence replaced by the line-64 fragment that states the fixed block sparsity rate (the old quote only described splitting W into K blocks); text notes the permuted blocks are the same column sets.",
+      "Two-level sort approximates best order — the draft's claim that only a single-block move supports the sort was false (Fig. 4 variants, Table 1, App. D.4); reworded around the one shared-row permutation, the within-block restriction and the missing bound to the best permutation.",
+      "Block-unit reordering keeps mask unchanged — kept; consequence sharpened: the per-block OBS scores come from the Cholesky factor of the permuted $H^{-1}$, so masks change with the order.",
+      "One threshold 0.5 transfers across models — kept; text notes the code divides the range by the max where the paper's Eq. 7 divides by the mean."
+    ]
+  }
+}

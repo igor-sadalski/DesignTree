@@ -1,0 +1,48 @@
+{
+  "id": "C20",
+  "short": "BESA",
+  "author": "claude-harness",
+  "source": "papers/BESA/arxiv_text.tex, Sec. 3.1 (Eq. 1), Sec. 3.2 (Eq. 2-6)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "BESA poses pruning of each transformer block as learning binary masks for all its linear weights that minimise the block's output reconstruction error, with a quadratic penalty pulling the block's sparsity to the target, so layer sparsities are allocated inside the block.",
+    "quote": "Toward this goal, we first formulate the sparsity allocation problem to minimize block-wise reconstruction error with a learnable binary mask for each weight.",
+    "problem": "$\\min_{\\mathcal M} \\|F(\\mathcal W, X) - F(\\mathcal W \\odot \\mathcal M, X)\\|_F^2 + \\lambda \\big(\\tfrac{1}{T^b}\\sum_{M \\in \\mathcal M} k(M) - \\hat\\alpha\\big)^2$",
+    "variables": "binary masks of all linear layers in a block, parameterised per row (default) by simplex weights $\\beta$ over $D$ candidate pruning rates applied to Wanda-sorted weights",
+    "objective": "squared Frobenius error between dense and pruned block outputs plus a quadratic penalty on deviation from the target block sparsity",
+    "constraints": "block sparsity $\\hat\\alpha$ enforced by penalty (not hard); unstructured, each row prunes a prefix of its Wanda order; weights frozen",
+    "scope": "per decoder block",
+    "problem_class": "block-wise reconstruction",
+    "symbols": "$F$: block mapping; $\\mathcal W, \\mathcal M$: block weights and masks; $T^b$: block parameter count; $k(M)$: number of zeros in $M$; $\\hat\\alpha$: target sparsity; $\\lambda$: penalty weight",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. 1 (eq:block-prune, Sec. 3.1 Block-wise Pruning)",
+      "paper_latex": " \\text{argmin}_{\\mathcal{M}} \\mathcal{L}^{\\mathrm{block}} = \\underbrace{\\|\\mathsf{F}(\\mathcal{W}, \\mathbf{X}) - \\mathsf{F}(\\mathcal{W}\\odot\\mathcal{M}, \\mathbf{X})\\|_F^2}_{\\mathcal{L}^{\\mathrm{recon}}} + \\lambda \\underbrace{(\\frac{1}{T^b}\\sum\\nolimits_{\\mathbf{M}\\in\\mathcal{M}} \\mathsf{k}(\\mathbf{M})-\\hat{\\alpha})^2}_{\\mathcal{L}^{\\mathrm{sparse}}}",
+      "renamed": "\\text{argmin}_{\\mathcal{M}} \\mathcal{L}^{\\mathrm{block}} = -> \\min_{\\mathcal M} (minimiser of the named loss written as the minimisation itself); \\mathsf{F} -> F; \\mathbf{X} -> X; \\mathbf{M} -> M; \\mathsf{k} -> k; \\hat{\\alpha} -> \\hat\\alpha; \\frac -> \\tfrac; \\sum\\nolimits -> \\sum; the \\underbrace labels \\mathcal{L}^{\\mathrm{recon}} and \\mathcal{L}^{\\mathrm{sparse}} dropped",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Masks are restricted to pruning the least Wanda-important weights; each row's pruning rate is a learnable convex combination of candidate rates, and the block loss is minimised over these coefficients by gradient descent with straight-through mask gradients, block by block.",
+    "quote": "Firstly, the sparsity that was previously considered a non-differentiable hyperparameter can be now equivalently represented by differentiable binary masks. Hence, layer-wise pruning sparsity can be optimized using a simple gradient descent algorithm.",
+    "solver_class": "gradient descent / Adam",
+    "steps": [
+      "Sort each row of every layer once by Wanda score $|W_{ij}|\\,\\|x_{:,j}\\|_2$.",
+      "Row rate $\\alpha = \\sum_d \\beta_d p_d$; a weight's pruning probability is $\\sum_{d>k}\\beta_d$ by its rank; prune it if probability $\\ge \\alpha$.",
+      "Backpropagate the block loss to $\\beta$ through the binary mask with the straight-through estimator; update $\\beta$ for one epoch (paper default).",
+      "Fix the learned masks, propagate pruned outputs to the next block and repeat."
+    ],
+    "exactness": "approximate",
+    "gap": "Masks are limited to Wanda-order prefixes, sparsity is only penalised, and STE gradient descent reaches a local solution of the non-convex block problem."
+  },
+  "note": "Our chain follows the official code: per-channel normalised block error, relative penalty $((S_b - s)/s)^2$ on soft sparsity, $D = 101$ candidates with softmax(sigmoid($\\theta$)), and the Prodigy optimiser (mentioned only in a commented-out paper section).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "solution.steps[3]: 'a few epochs' -> one epoch, the paper's default (App. ablation on epochs; chain EPOCHS = 1)"
+    ]
+  }
+}

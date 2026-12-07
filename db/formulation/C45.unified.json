@@ -1,0 +1,15 @@
+{
+ "problem": "$\\min_{\\lambda\\in\\Lambda} \\sum_x\\sum_\\ell \\big\\|\\tfrac{a_\\ell(x;\\theta)}{\\mathbf 1^\\top a_\\ell(x;\\theta)} - \\tfrac{a_\\ell(x;\\hat\\theta_\\lambda)}{\\mathbf 1^\\top a_\\ell(x;\\hat\\theta_\\lambda)}\\big\\|_2 / d_{in}$, $\\hat\\theta_\\lambda$ = $\\psi$-pruning at sparsities $s_\\lambda$",
+ "inputs": "$W$; activations $a_\\ell$ of dense and pruned model; $\\psi$; grid $\\Lambda$",
+ "output": "$\\lambda^*$ (sparsities $s_{\\lambda^*}$)",
+ "assembly": "$\\hat W = \\mathrm{top}_{s_{\\lambda^*}}(\\psi)\\odot W$",
+ "kind": "mask only",
+ "base_pruner": "Wanda",
+ "same_problem_as": null,
+ "score": "$\\sum_x\\sum_\\ell \\big\\|\\tfrac{a_\\ell(x;\\theta)}{\\mathbf 1^\\top a_\\ell(x;\\theta)} - \\tfrac{a_\\ell(x;\\hat\\theta)}{\\mathbf 1^\\top a_\\ell(x;\\hat\\theta)}\\big\\|_2 / d_{in}$",
+ "score_variables": "$\\lambda\\in\\Lambda$, giving sparsities $s_\\lambda$; $\\hat W = \\mathrm{top}_{s_\\lambda}(\\psi)\\odot W$",
+ "score_constraints": "mean of $s_\\lambda$ over layers $= s$; $\\Lambda$ a fixed grid",
+ "removed": null,
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

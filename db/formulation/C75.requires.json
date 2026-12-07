@@ -1,0 +1,49 @@
+{
+  "id": "C75",
+  "short": "HWSP",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: one-shot closed-form per-subband top-k truncation of each linear layer's Haar coefficients followed by the inverse transform, with no calibration data, no data-driven or compensating weight update and no fine-tuning before or after (the dense pretrained checkpoint is the only input; the written-back weight is the dense reconstruction); our port is identical.",
+    "evidence": "No calibration data or post-pruning weight updates are employed throughout all experiments. ... The entire pruning procedure requires no training data, calibration samples, or activation statistics"
+  },
+  "quantities": [
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Per-subband top-$k$ magnitude truncation of the Haar coefficients: for each of the four subbands $C_u$ of every decoder linear layer ($L_u = mn/4$ entries each; 4 subbands x 7 linears x 32 blocks on LLaMA-7B) one torch.topk over $|C_u|$ reads the threshold $\\tau_u$ and zeroes every coefficient with $|c| < \\tau_u$. The paper's Eq. 2 is exactly $k_u = \\lfloor \\kappa L_u \\rfloor$ with retention $\\kappa = 1 -$ sparsity; the floor at one coefficient, $\\max(\\cdot, 1)$, and keeping ties at $\\tau_u$ are code-only (keep_top). The kept-coefficient count is summed into cost['param_ratio'] because the written-back weight is dense (KIND = 'wavelet-sparse', ~0 % zeros). Weight-only: no calibration data, no forward pass, no activation statistics, no gradients, no data-driven or compensating weight update (but the written-back weight is the dense reconstruction: every entry of $W$ changes, it is not a mask on $W$). The paper reports 12 s on average over the Table 1 LLaMA models (LLaMA-7B, LLaMA2-7B, LLaMA3-8B) against 1 s for magnitude pruning and 2 min for Wanda (Table 1 caption), and 3 minutes on one A100 for LLaMA3-70B (Sec. 3.4).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "For each subband s, we retain the top-$k_s$ coefficients ranked by absolute magnitude, setting all others to zero. ... The average pruning times on a single A100 GPU are: SparseGPT (8 min), SparseLLM (130 min), Wanda (2 min), Magnitude (1 s), and HWSP (12 s)."
+    },
+    {
+      "tag": "other",
+      "where": "both",
+      "detail": "One level of the orthonormal 2-D Haar transform and its inverse per weight matrix on an fp32 copy: $[LL,(LH,HL,HH)] = \\mathrm{HWT}(W)$ by $2 \\times 2$ averaging and differencing (code haar2: four strided views, sums and differences times $1/2$; the official code calls ptwt.wavedec2, a stride-2 convolution), then after truncation $\\hat W = \\mathrm{iHWT}(\\hat C)$ (code ihaar2) written back in place as fp16 (reflect-pad odd sizes and crop: code, never triggered on LLaMA). $O(mn)$ per matrix; every layer is independent, so no sequential block propagation, no inter-layer coordination and no dense targets are needed. The formulation needs HWT as well: its variables are the retained Haar coefficients and its objective $\\|W - \\mathrm{iHWT}(\\tilde C)\\|_F$ equals the root sum of the squared dropped coefficients (Theorem 2, Eqs. 5-6), so evaluating it needs nothing beyond HWT and no data; neither the paper's pruning rule nor our chain evaluates it (the paper uses $\\Delta_\\ell$ only as the post-hoc Appendix D sensitivity diagnostic).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Haar wavelet transform using local averaging and differencing over $2 \\times 2$ patches ... The transform is then applied via a stride-2 convolution, and the resulting subbands are reshaped back to their original dimensions. ... The compressed weight matrix is reconstructed via the inverse Haar transform ... For deployment, the sparse subband coefficients are stored and the dense weight matrix is reconstructed once by inverse Haar transform before inference."
+    }
+  ],
+  "data": {
+    "calibration": "none: the paper uses no calibration data or activation statistics; our chain sets CALIBRATION = False (the harness still passes its 128 x 2048-token C4 windows to prune_model, which never reads them)",
+    "beyond_calibration": null
+  },
+  "harness_summary": "To run this design a harness needs only the dense weights: per linear layer an fp32 one-level 2-D Haar transform ($2 \\times 2$ sums and differences), four torch.topk calls over the subband magnitudes, and the inverse transform written back as a dense fp16 weight, plus the ability to account compression by the kept-coefficient ratio rather than by zero counts (KIND = 'wavelet-sparse'); it needs no calibration data, forward pass, activation statistics, Hessian, gradient, training, search or sequential block propagation.",
+  "review": {
+    "dropped": [
+      "other (Frobenius reconstruction error / Appendix D $\\Delta_\\ell$) — skeptic right on substance: neither the paper's pruning rule nor code.py (hwsp returns only the reconstruction and the kept-coefficient count) computes it; Theorem 2 / Eqs. 5-6 is an identity that justifies top-k, and $\\Delta_\\ell$ (Eq. 29) is only a post-hoc sensitivity diagnostic 'useful for designing more adaptive sparsity allocation strategies in future work'. It adds no harness requirement beyond HWT/iHWT, so its formulation role is now one clause in the Haar-transform entry (where=both). The skeptic's verbatim objection is wrong, though: the main-text Theorem 2 reads 'the ℓ2 truncation error in the coefficient space'; only the appendix restatement (Eq. 15) omits 'the'."
+    ],
+    "added": [],
+    "changed": [
+      "other (per-subband top-k) — detail: 12 s is the Table 1 caption's AVERAGE pruning time over the LLaMA models of Table 1 (LLaMA-7B, LLaMA2-7B, LLaMA3-8B), not a LLaMA-7B figure (verified in paper_text.txt); 1 s magnitude and 2 min Wanda are the same averages.",
+      "other (per-subband top-k) — detail: 'no weight update' -> 'no data-driven or compensating weight update', and every entry of $W$ is overwritten by the dense iHWT reconstruction (code: lin.weight.data.copy_(W_rec)), so the result is not a mask on $W$.",
+      "other (per-subband top-k) — detail: the paper's Eq. 2 is exactly $k_s = \\lfloor \\kappa L_s \\rfloor$; the floor at one coefficient and keeping ties at $\\tau_u$ are now marked as code-only (keep_top).",
+      "other (Haar transform + inverse) — kept, as the skeptic said; evidence gains the Eq. 3 sentence 'The compressed weight matrix is reconstructed via the inverse Haar transform' (the skeptic's optional tighter fragment); the deployment sentence stays because it backs the dense write-back; detail gains one clause on the formulation objective, folded in from the dropped entry.",
+      "training.what — 'no weight update' -> 'no data-driven or compensating weight update ... the written-back weight is the dense reconstruction', for consistency with the entry 1 fix; level stays 'none'."
+    ]
+  }
+}

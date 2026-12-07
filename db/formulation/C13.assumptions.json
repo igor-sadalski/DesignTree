@@ -1,0 +1,118 @@
+{
+  "id": "C13",
+  "short": "RI",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer output error stands for loss",
+      "text": "Eq. 1 takes the squared output distance of one linear layer, $\\|W_lX_l-(M_l\\odot W_l)X_l\\|_2^2$, as the quantity whose minimisation keeps the model's loss low; no model-level loss or curvature enters the problem.",
+      "kind": "explicit",
+      "evidence": "that minimizes the ℓ2 distance error between the original and pruned layer. Therefore, the objective can be formally expressed as follows",
+      "consequence": "Where the loss is not a uniform quadratic in a layer's outputs, a mask with small output error can still raise perplexity, so the layer error ranks masks wrongly.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Whole-channel removal is extra harmful",
+      "text": "Zeroing every weight of an input or output channel is taken to damage the model far more than the same number of scattered weights, so a good mask must keep every channel alive; the output error of Eq. 1 does not itself encode this.",
+      "kind": "explicit",
+      "evidence": "Given that well-trained LLMs contain unique information in the input and output channels, it is critical to avoid channel corruption in post-training pruning",
+      "consequence": "If channels are redundant, sparing weak channels spends the kept-weight budget on small weights and raises the layer error relative to plain magnitude pruning."
+    },
+    {
+      "label": "Layers are pruned independently",
+      "text": "Eq. 1 is posed for one layer $l$ at a time, so the error of each layer is treated as separable from the others and the model-level effect is the sum of per-layer effects.",
+      "kind": "explicit",
+      "evidence": "minimizing the discrepancy square error between the dense and pruned model layer-by-layer recursively",
+      "consequence": "Errors that compound or cancel across layers are invisible to the per-layer problem, so equal per-layer errors need not give equal loss changes.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Mask only, kept weights unchanged",
+      "text": "The only decision variable is the binary mask $M_l$; surviving weights keep their dense values. The paper tries the OBS-style reconstruction of Eq. 7 in App. D and drops it.",
+      "kind": "explicit",
+      "evidence": "the reconstruction does not appear to enhance performance. Therefore, we have chosen not to employ this weight reconstruction approach in our",
+      "consequence": "Error that a weight update could absorb (as in SparseGPT) stays in the layer output, so at high sparsity the mask-only model leaves accuracy on the table."
+    },
+    {
+      "label": "Same sparsity in every layer",
+      "text": "The budget $k$ of Eq. 1 is fixed per layer from one global pruning ratio, so every linear layer is pruned to the same sparsity $s$ regardless of its sensitivity.",
+      "kind": "explicit",
+      "evidence": "apply uniform pruning to all linear layers, with the exception of embeddings and the head",
+      "consequence": "Sensitive layers are over-pruned and robust ones under-pruned, so a non-uniform allocation at the same global sparsity would reach lower loss.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "One-shot pruning needs no retraining",
+      "text": "A pre-trained LLM is assumed to hold enough redundant parameters that choosing a mask once from its dense weights, with no fine-tuning or retraining, yields a usable model.",
+      "kind": "explicit",
+      "evidence": "Post-training pruning (PTP) typically starts from the pre-trained network, removes redundant",
+      "consequence": "If the redundancy is not there at the target sparsity, no choice of mask recovers the loss and the gap to a retrained sparse model stays large.",
+      "tree_id": "O1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Relative shares rank weights by importance",
+      "text": "The sum of a weight's column and row $\\ell_1$ shares, $\\mathrm{RI}_{ij}=|W_{ij}|/\\sum_p|W_{pj}|+|W_{ij}|/\\sum_q|W_{iq}|$, is taken as a better importance order than $|W_{ij}|$: it demotes large weights in heavy rows or columns and promotes the largest weights of light channels so that no channel is emptied.",
+      "kind": "explicit",
+      "evidence": "the proposed relative importance (RI) aims to re-evaluate the importance of each weight element Wij based on all connections that originate from the input neuron i or lead to the output neuron j",
+      "consequence": "If the normalised shares misrank, large weights in dense rows or columns are dropped for small weights in sparse channels and the layer output error rises above magnitude pruning.",
+      "tree_id": "Q25"
+    },
+    {
+      "label": "Input channels are uncorrelated",
+      "text": "A per-weight ranking such as RI (or the Eq. 4 surrogate) minimises Eq. 1 only if Eq. 1 splits into independent per-weight costs, which needs the layer's input Gram matrix $XX^\\top$ to be diagonal; only then does zeroing $w_{ij}$ cost $w_{ij}^2\\|X_{j,:}\\|_2^2$ regardless of which other weights in row $i$ are zeroed.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 1 expands to $\\sum_i \\delta_i^\\top XX^\\top\\delta_i$ with $\\delta_i$ the removed part of row $i$, which couples the weights of a row through the off-diagonal of $XX^\\top$; the paper's Eq. 4 surrogate (sum of retained per-weight scores) and the RI score drop these cross terms without comment, and the chain's 3.1 surrogate starts from the diagonal objective of C2/2.1.",
+      "consequence": "With correlated input channels, which are common in LLM hidden states, removing two weights of one row costs more or less than the sum of their individual costs, so even a perfect per-weight ranking does not give the Eq. 1 minimiser.",
+      "tree_id": "Q6"
+    },
+    {
+      "label": "Input channel norms are equal",
+      "text": "RI reads only $W$. Given uncorrelated inputs, the weight-only Frobenius error $\\|W-\\hat W\\|_F^2$ that the RI score descends from matches Eq. 1 only if every input channel has the same activation norm $\\|X_{j,:}\\|_2$, i.e. $XX^\\top=\\sigma^2 I$.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 1 is written with the layer input X, but the RI score of Eq. 2 (Table 2, row 'RI') never reads X, and the paper only remarks on 'its reliance solely on weight information' as a convenience; chain node C3/3.1 reaches the weight-only objective only under equal $\\|X_{j,:}\\|_2$, and Sec. 3.3 itself multiplies RI by $(\\|X_i\\|_2)^{a}$ in RIA (Eq. 3).",
+      "consequence": "With outlier input channels (which the paper documents in Figs. 7-8), weights on large-activation channels are under-protected and the output error of Eq. 1 grows far beyond the weight error; Table 2 shows the cost (LLaMA-13B 6.57 for RI against 6.08 once activations enter as RIA).",
+      "tree_id": "Q8"
+    },
+    {
+      "label": "Top-k of fixed scores solves Eq. 1",
+      "text": "The authors call Eq. 1 NP-hard and replace it by Eq. 4, $\\max_M \\sum M\\odot S$ s.t. $\\|M\\|_0\\le k$, which keeping the $k$ largest $\\mathrm{RI}_{ij}$ solves exactly; RI is computed once from the dense row and column sums and never re-normalised as weights are removed.",
+      "kind": "explicit",
+      "evidence": "A common surrogate is to maximize the sum of retained weight importance scores as follows",
+      "consequence": "After half of a row or column is cut, the survivors' true shares change, but nothing re-scores or compensates, so the one-shot top-k of Eq. 4 can sit far from the Eq. 1 minimiser."
+    },
+    {
+      "label": "Layer-wide threshold keeps channels alive",
+      "text": "The score is compared across the whole matrix $W_l$ with a single threshold (official code, per-output-neuron thresholding off), so channel protection must come from the normalisation alone rather than from a per-row or per-column budget.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 2 defines the score but the paper never names the unstructured comparison group; the official implementation prunes the lowest $\\lfloor s n_k\\rfloor$ scores of the whole matrix (I13, per_outneuron = False). The paper's no-corruption claim ('Conversely, RIA ensures that no channels undergo corruption', App. E, Fig. 6) is shown for RIA with activations, never for RI alone.",
+      "consequence": "If a channel's RI values all fall below the single layer threshold (e.g. a row of near-uniform magnitudes whose row shares all sit at $1/d_{in}$ and whose column shares are small), it is emptied anyway, which is the corruption RI was built to prevent."
+    },
+    {
+      "label": "Row and column shares are commensurable",
+      "text": "Eq. 2 adds the column share (mean $1/d_{out}$ down a column) and the row share (mean $1/d_{in}$ along a row) with equal weight, which presumes the two are on the same scale so that input- and output-channel protection balance.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 2 is an unweighted sum of the two shares and Table 2 ablates |W|_in and |W|_out separately; for LLaMA's non-square MLP matrices (11008 x 4096) one share is on average 2.7x the other, which the paper never discusses.",
+      "consequence": "In rectangular layers the larger share dominates the ranking, so one side's channels are protected and the other side's can still be corrupted."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "RI gain transfers across sizes and sparsities — skeptic right: it concerns how far the paper's experiments reach, not a premise that the Eq. 1 model or the score-plus-top-k solver needs, and RI has no hyper-parameter or calibration statistic to transfer. The 'parity with Wanda' detail was also wrong: on LLaMA-13B RI scores 6.57 against Wanda's 6.15 (Tables 1-2), and only at 30B are they close (5.27 vs 5.24).",
+      "fp16 scores preserve the ranking — skeptic right: this is a port detail of I13, not the paper's solver, and it has no material effect. Our own re-run used fp16 shares with fp32-accumulated sums and the official '<=' threshold against an exact fp32 top-k, on Gaussian 4096x4096, 11008x4096 and 4096x11008 matrices with heavy columns. It changes 0.01-0.05 % of mask entries and gives a realised sparsity of at most 0.5005, the same order as the skeptic's 0.009-0.021 %."
+    ],
+    "added": [
+      "Input channels are uncorrelated (Q6) — accepted. Eq. 1 expands to $\\sum_i\\delta_i^\\top XX^\\top\\delta_i$, so a per-weight ranking (RI, Eq. 4) needs a diagonal Gram, and Q6 lies on the inherited path C2/2.1 -> C3/3.1. It is placed on the solution side, not the formulation side the skeptic proposed. C13.json's model is Eq. 1 with $X$, which stays faithful whatever the Gram, so the diagonal is what the weight-only solver needs to minimise it. This follows the brief's side rule and the same call in the C2 final, whose model is also the full output error."
+    ],
+    "relabelled": [
+      "Score plus one threshold solves Eq. 1 -> Top-k of fixed scores solves Eq. 1 — skeptic right. Sec. 4.1 calls Eq. 1 NP-hard and substitutes Eq. 4, the sum of retained scores, which top-k solves exactly. The old fragment ('pruning metrics, e.g., magnitude-based pruning, that mask the weight below a certain threshold') only named the practice. The text adds that RI is computed once from the dense sums, and the correlated-input part of the old consequence moved to the new Q6 item.",
+      "Input channel norms are equal — reworded and moved from formulation to solution. Skeptic right on the maths: $\\|(W-\\hat W)X\\|^2=\\sigma^2\\|W-\\hat W\\|_F^2$ needs $XX^\\top=\\sigma^2 I$, so equal norms suffice only with a diagonal Gram, and the text now says so. The item moved (my call, not the skeptic's) because Eq. 1, C13.json's model, already contains $X$, so equal norms are what the weight-only RI solver needs to minimise it; it now sits next to Q6. The evidence also cites 'its reliance solely on weight information', and the consequence adds Table 2's RI 6.57 vs RIA 6.08 (LLaMA-13B). Q8 kept.",
+      "Whole-channel removal is extra harmful — evidence replaced by the Sec. 3.2 premise sentence. Skeptic right: the old App. E fragment compares 25 % structured pruning with N:M, i.e. mass channel removal, not the few corrupted channels RI targets. Text and consequence kept, with no tree_id (Q25 is the solution-side score).",
+      "One-shot pruning needs no retraining — evidence replaced. Skeptic right: the old fragment argued training cost, while the Sec. 3.1 PTP sentence asserts that the pre-trained network has redundant parameters to remove. 'And optionally calibration text' was removed because RI reads no data (I13: CALIBRATION = False). O1 kept, last on its side.",
+      "Layer-wide threshold keeps channels alive — evidence now notes that the paper claims no channel corruption only for RIA (App. E, Fig. 6), never for RI. The consequence was replaced: uneven per-row sparsity is not itself a failure (in our synthetic check at 50 %, rows stay within 0.47-0.52); the failure is a channel emptied anyway.",
+      "Relative shares rank weights by importance — kept, as the skeptic advised; the evidence was swapped to the stronger Sec. 3.2 fragment that states RI's purpose (verbatim)."
+    ]
+  }
+}

@@ -1,0 +1,91 @@
+{
+  "id": "C23",
+  "short": "DenoiseRotator",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "local",
+    "what": "Per decoder block, 2000 Adam steps (lr 0.01, gradient clipping 1.0, bf16 except QR) on one unconstrained $d \\times d$ matrix and one $d_h \\times d_h$ matrix per key-value head whose QR factors are the rotations $R_1, R_2$, minimising the summed row/column entropies of the rotated SparseGPT saliences computed from the frozen block weights and the frozen calibration Gram inverses; the model weights themselves are never trained, blocks are optimised one at a time, and no recovery fine-tuning follows (the appendix LoRA study on 4096 WikiText-2 windows is an optional add-on with rotations frozen, not part of the method).",
+    "evidence": "We trained the orthogonal matrices of DenoiseRotator using the Adam optimizer with a learning rate of 0.01 over 2000 steps. ... During training, only the orthogonal matrices are optimized, while the weights of the original model and input features are kept frozen ... No recovery finetuning was performed after pruning."
+  },
+  "quantities": [
+    {
+      "tag": "local-training",
+      "where": "solution",
+      "detail": "Per decoder block, Adam (lr 0.01, 2000 steps, gradient clipping 1.0, bf16 except the QR) on $A \\in \\mathbb{R}^{d \\times d}$ (init $I$) and one $B_h \\in \\mathbb{R}^{d_h \\times d_h}$ per key-value head, with the block's seven weight matrices and the four stored Gram inverses frozen (code: learn_rotation). Every step forms the rotated weights ($WR$ for q, k, up, gate; $R_2^\\top W R$ for v; $R^\\top W R_2$ for o; $R^\\top W$ for down: about $4d^3 + 3\\,d^2 d_{ff}$ bf16 multiply-adds, roughly 1.7e12 FLOPs per step on LLaMA-7B), the salience denominators $|\\mathrm{diag}(R^\\top H^{-1} R)|$ from the stored inverses, the normalised saliences and their row entropies (q, k, up, gate), column entropies (down) or both (v, o), summed over the block; the lowest-loss $(R_1, R_2)$ is kept. Paper timing on LLaMA-3-8B: 0.124 s per step, i.e. 2000 steps x 32 blocks = about 2.2 h on top of the 1181 s SparseGPT run (9120 s total); 28 h and 30 GB on one A100 for LLaMA-3-70B; our port budgets 14 h and 45 GB for LLaMA-7B. The cost does not depend on the number of calibration windows because only $H$ enters the loss; block-diagonal rotations (appendix, not ported) divide it by block_num.",
+      "cost": "expensive",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "The computation resource cost scales linearly with the number of model parameters. For instance, training on LLaMA 3 70B with SparseGPT took approximately 28 hours and utilized around 30 GB of GPU memory on a single NVIDIA A100 GPU."
+    },
+    {
+      "tag": "gradients",
+      "where": "solution",
+      "detail": "Backward pass of the block entropy loss, 2000 times per block: through the entropies, the row/column normalisation, the squared rotated weights and the $R^\\top H^{-1} R$ diagonals to $Q = \\mathrm{qf}(A)$ and $Q_h = \\mathrm{qf}(B_h)$, then through the QR factor to the unconstrained $A$ ($d \\times d$) and $B_h$ (port: closed-form QR backward with one fp64 triangular solve, step skipped when a gradient is not finite, then clip_grad_norm 1.0; code: QF.backward, learn_rotation). Gradients flow only to the rotation parameters of the current block: no gradient w.r.t. model weights, masks or inputs and no backward through the model. $W$ and the stored $H^{-1}$ are frozen, so each bf16 product needs one gradient matmul (with respect to $R$ only), about 1x the forward FLOPs. On top of that comes the fp64 QR backward ($g^\\top Q$, $Q M$, one triangular solve: about $3d^3$ fp64 multiply-adds per step) after the fp64 forward ($A^\\top A$, Cholesky, triangular solve). Neither the paper nor the code gives a forward/backward time split.",
+      "cost": "moderate",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "During training, only the orthogonal component $Q$ is utilized in the forward pass, while gradients are applied to the underlying matrix $A$."
+    },
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Two uses per block. (a) Rotation learning (code: learn_rotation.hinv), once per block for each of the four input groups (q/k/v share one $d \\times d$ Gram, o $d \\times d$, gate/up $d \\times d$, down $d_{ff} \\times d_{ff}$ = $11008^2$): the fp32 Gram is rounded to bf16, dead channels set to 1, damped by $0.01\\,\\mathrm{mean}(\\mathrm{diag}\\,H)$, inverted with torch.inverse in fp32, damped again (official quirk, DEVIATIONS 5, so the denominator is $|(R^\\top H^{-1} R)_{jj} + \\lambda|$), stored in bf16. Every Adam step forms two dense $d^3$ products, $H_q^{-1}R$ and $H_{gate}^{-1}R$, plus one batched bmm over the $d_h \\times d_h$ head-diagonal blocks of $H_o^{-1}$, and reads $\\mathrm{diag}(R^\\top H^{-1} R)$ as the column sums of $R \\odot (H^{-1}R)$. Down uses the constant $\\mathrm{diag}(H_{down}^{-1})$ because its right rotation is $I$. (b) Pruning (code: sparsegpt, prune_model): Cholesky, cholesky_inverse and upper Cholesky $U$ run in fp32 on the damped Gram inside sparsegpt() for each of the 7 linears per block (k,v,q share one rotated Gram; up,gate share one). The rotated Gram is $R^\\top \\Sigma R$ for q/k/v and up/gate, $\\mathrm{blkdiag}(R_2)^\\top \\Sigma\\, \\mathrm{blkdiag}(R_2)$ for o, and the unrotated $\\Sigma$ for down. Each factorisation is followed by the C1 128-column blocked OBS sweep with lazy rank-1 updates, $O(d_{row} d_{col}^2)$ per layer. No per-row or per-column re-inversion.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "SparseGPT & $W_{ij}^2 ~/~ {H^{-1}_{jj}}$ & $(WR_1)_{ij}^2 ~/~ {(R_1^\\top H^{-1} R_1)_{jj}}$"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Orthogonal reparameterisation and rotation merge. Per Adam step one QR factor $\\mathrm{qf}(A)$ of a $d \\times d$ matrix and $n_{kv}$ factors of $d_h \\times d_h$ matrices (paper: QR is the only operation outside bf16, via torch.qr; official code: torch.linalg.qr on fp32 parameters; port: fp64 Cholesky-QR $A^\\top A = R^\\top R$, $Q = A R^{-1}$, with torch.linalg.qr as fallback; code: QF.forward), i.e. 2000 x 32 = 64k factorisations of a 4096 x 4096 matrix on LLaMA-7B, $O(d^3)$ fp64 each. Around the training loop: closed-form fusion of the RMSNorm scales into q, k, v and up, gate (code: prune_model), rotated weights $L^\\top W R$ handed to the pruner, the rotated Gram $R^\\top \\Sigma R$, and back-rotation $L \\hat W' R^\\top$ of every pruned matrix ($d^3$-class fp32 matmuls per linear). The paper stores rotated sparse weights plus one dense $d \\times d$ rotation per block (6.7 % extra on LLaMA-3-8B). Our port instead writes back the dense effective weights $L \\hat W' R^\\top$ (cast to the model dtype, fp16 for LLaMA-1), so sparsity holds only in the rotated basis. param_ratio = $(\\mathrm{nnz}(\\hat W') + n_{layers} d^2)$ / total, about 58.3 % for LLaMA-7B at 50 %, is computed inside prune_model and must not be measured from the saved weights.",
+      "cost": "moderate",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "For each orthogonal matrix, we define an unconstrained matrix $A$ and compute its QR decomposition: $A = QR$, where $Q$ is an orthogonal matrix and $R$ is an upper triangular matrix."
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "$\\Sigma = \\frac{2}{N}\\sum_{windows} X X^\\top$ in fp32 per input group, accumulated window by window over the 128 windows with forward hooks (code: hessians), dead channels set to $\\Sigma_{dd} = 1$, damping $0.01\\,\\mathrm{mean}(\\mathrm{diag}\\,\\Sigma)$. Our port collects it five times per block: once on the dense RMSNorm-fused block for the four groups that feed rotation learning (hooks on q, o, gate, down), then once per SparseGPT group (k,v,q), (o), (up,gate), (down) on the block with the earlier groups already pruned (true-sequential, paper_vs_code); the group Gram is rotated as $R^\\top \\Sigma R$ rather than recollected from rotated inputs. The paper computes $H$ once per layer and reuses the same matrix for the entropy loss and the pruner. Memory $d_{col}^2$ fp32 per group (485 MB for the 11008-wide down projection). The formulation's importance $S_{ij} = W_{ij}^2 / H^{-1}_{jj}$ and its rotated form both need $H$.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "During training, only the orthogonal matrices are optimized, while the weights of the original model and input features are kept frozen, thus the hessian matrix $H=XX^\\top$ for pruning could be reused."
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are processed in order $b = 1..L$; the 128 calibration windows are captured at block 0 and pushed through the already rotated-and-pruned blocks $1..b-1$, so block $b$'s Grams, rotation loss and pruner all see pruned-model inputs (code: prune_model, core.run_layer then inps, outs = outs, inps). Each block runs six times over the windows: one hooked pass for the four dense Grams, four hooked group passes during true-sequential SparseGPT, and one final pass producing the next block's inputs. Because rotations are merged into the weights, hidden states leave each block in the original basis (DEVIATIONS 1); blocks cannot be processed in parallel. The paper states only a layer-wise pipeline (Algorithm 1); its official llama_sequential runs layer by layer.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "code: prune_model (inps, outs = outs, inps after core.run_layer); paper: 'an example workflow of integrating DenoiseRotator (highlighted in blue) with layer-wise pruning methods'"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "A calibration forward pass per decoder block over the 128 x 2048-token C4 windows with forward hooks on the chosen nn.Linear modules; the (tokens x $d_{col}$) input $X$ is consumed window by window by the Gram accumulator and never stored whole (code: hessians). Six passes per block in our port (see sequential-propagation); in the paper one pass per layer. The formulation's objective $\\|\\mathcal{T}_W(W)\\mathcal{T}_X(X) - \\mathcal{T}_W(\\hat W)\\mathcal{T}_X(X)\\|^2$ is stated on the same inputs, and the rotation loss itself never touches $X$ again.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "For consistency, we use the same calibration dataset as in prior work, consisting of 128 sequences with a context length of 2048 tokens, sampled from the C4 training set"
+    }
+  ],
+  "data": {
+    "calibration": "128 sequences of 2048 tokens sampled from the C4 training set (paper; the same set is used for the entropy ablation and the hyperparameter sweeps) / our chain: 128 random 2048-token C4 train windows, seed 0, captured at decoder block 0. Rotation-training time is independent of the number of windows because only $H$ enters the loss.",
+    "beyond_calibration": "null for the method; the appendix LoRA compatibility study additionally fine-tunes the pruned LLaMA-3-8B on 4096 samples of length 2048 from the WikiText2 train set with the rotations frozen, which is not part of the pruning pipeline and not ported"
+  },
+  "harness_summary": "Beyond SparseGPT's needs (block-sequential calibration pass, damped fp32 Gram per linear group, Cholesky factor of its inverse per linear, blocked OBS sweep), a harness must run a per-block gradient-based optimisation loop: autograd through QR-reparameterised orthogonal matrices (an fp64/fp32 QR of a $d \\times d$ matrix every step), bf16 products of all seven block weights with that rotation plus two dense $H^{-1}R$ products and one head-block bmm from the stored bf16 Gram inverses every step, row/column entropy losses over normalised saliences, and Adam for 2000 steps per block (hours on LLaMA-7B, 28 h on 70B), plus RMSNorm fusion and rotating the Gram and the weights before and after pruning; it must count sparsity in the rotated basis (our port writes back dense effective weights) and needs no model-weight training, no search, no evaluation loop and no data beyond the 128 calibration windows.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "gradients — skeptic right: W (Wb) and the stored H^{-1} (Hi) carry no requires_grad, so each bf16 product needs only the gradient w.r.t. R, about 1x the forward FLOPs, not 2x; added the fp64 QR forward/backward cost from QF; removed the unmeasured claim that the backward is the bulk of the local-training time (neither arxiv_text.tex nor code.py splits it)",
+      "hessian-inverse — skeptic right (checked learn_rotation, sparsegpt, prune_model): each Adam step uses two dense H^{-1}R products (q group, gate group) plus one bmm over the head blocks of H_o^{-1}, not three; down uses the constant diag(H_down^{-1}); hinv rounds the Gram to bf16 before the fp32 inverse (as the official inverse_hessian, which stores H in bf16); SparseGPT's Cholesky chain runs per linear (7 per block on 4 distinct Grams), o's Gram is rotated by blkdiag(R_2) and down's is not rotated",
+      "other — skeptic right: prune_model writes back left @ W'_pruned @ r.T as dense effective weights, so sparsity exists only in the rotated basis and param_ratio is a nominal nnz + n_layers d^2 computed inside prune_model; also (own check) 'paper: torch.linalg.qr in fp32' was misattributed: the paper says only that QR runs outside bf16 (torch.qr), and fp32 comes from the official code's fp32 A parameters",
+      "harness_summary — own check, follows the two fixes above: it said all four stored Gram inverses are multiplied with the rotation every step; now two dense H^{-1}R products plus a head-block bmm, and it says that sparsity must be counted in the rotated basis"
+    ]
+  }
+}

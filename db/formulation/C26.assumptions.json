@@ -1,0 +1,108 @@
+{
+  "id": "C26",
+  "short": "EvoPress",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "KL to dense output measures quality",
+      "text": "The quality of a candidate profile $v$ is the token-averaged KL divergence $D_{KL}(P_M\\|Q_{\\hat M_v})$ from the dense model's next-token distribution on calibration text, computed on the whole stitched model so that cross-layer error interactions are included; low KL to the dense model is taken as low task loss.",
+      "kind": "explicit",
+      "evidence": "We address these challenges by using the base model as the gold standard and focusing solely on the relative degradation of our compressed models. To quantify this degradation, we measure the Kullback-Leibler (KL) divergence between the two models, as it has proven particularly robust with limited data.",
+      "consequence": "If matching the dense distribution is not what the test metrics reward (the dense model's own errors are copied, or KL is dominated by a few high-entropy tokens), the search returns a profile that looks good in KL but not in perplexity or zero-shot accuracy.",
+      "tree_id": "Q426"
+    },
+    {
+      "label": "Independently pruned layers stitch without loss",
+      "text": "Each database entry $\\hat W_k^{(l)}$ is produced by pruning layer $k$ alone, with dense-model inputs, and is reused unchanged in every profile; the best weights for layer $k$ at level $l$ are presumed not to depend on which levels the other layers take.",
+      "kind": "explicit",
+      "evidence": "It is crucial that the units we search over -- specifically layers or blocks -- are compressed independently; otherwise, we risk losing performance when stitching together the compressed model.",
+      "consequence": "If a layer's optimal sparse weights change with the sparsity of its neighbours (its inputs shift), the stitched model is worse than one re-pruned jointly for the same profile, and the KL search can only route around bad entries, not fix them."
+    },
+    {
+      "label": "Equal-step sparsity grid holds optimum",
+      "text": "Per-layer sparsity may only take the values $s_{k,l}=s+lD/n_k$ with a fixed step of $D$ weights ($D=10^6$ in the paper; bounded to $|l|\\le L_{\\max}=8$, i.e. 17 levels, in our port), and the global budget is met exactly by $\\sum_k l_k=0$; a near-optimal profile is assumed to lie on this grid.",
+      "kind": "explicit",
+      "evidence": "Then, we generate both higher and lower compression levels, where the difference between two levels corresponds to a fixed number of weights. In our experiments, we used a ``step size'' of 1M weights uniformly.",
+      "consequence": "If the best allocation needs sparsity changes finer than $D/n_k$ for small layers or beyond $\\pm L_{\\max}D/n_k$ for any layer, the model's optimum is already worse than the true optimum before any search starts.",
+      "tree_id": "Q425"
+    },
+    {
+      "label": "Calibration KL tracks test loss",
+      "text": "The KL objective is evaluated on calibration tokens only (Fineweb-Edu in the paper; the benchmark's 128 C4 windows in our port), and a profile that minimises it is assumed to also minimise WikiText-2/C4 perplexity and zero-shot loss.",
+      "kind": "implicit",
+      "evidence": "implicit: the problem $\\min_v D_{KL}(P_M\\|Q_{\\hat M_v})$ is defined on calibration data while quality is reported on WikiText-2, C4 and five zero-shot tasks; Sec. 4 only calls Fineweb-Edu 'clean and diverse' calibration data and never argues that the calibration-KL minimiser transfers.",
+      "consequence": "If the calibration text under-represents what the test sets contain, the search allocates sparsity to protect the wrong layers and the measured perplexity gain shrinks or reverses."
+    },
+    {
+      "label": "Layer reconstruction picks weights within level",
+      "text": "Within a level, the mask and kept weights of layer $k$ come from SparseGPT's layer-wise reconstruction $\\min_{\\hat W_k}\\|W_kX_k-\\hat W_kX_k\\|_F^2$; the paper rejects additive per-layer error for allocating sparsity across layers but keeps this per-layer surrogate for choosing the weights at each level.",
+      "kind": "implicit",
+      "evidence": "implicit: steps 26.1 and 26.4 of the chain fill every database entry with the SparseGPT layer surrogate; the paper refutes error monotonicity for allocation (Sec. 1) yet adopts SparseGPT for layer pruning without discussing whether the layer-wise $\\ell_2$ error is the right criterion for the weights inside a level.",
+      "consequence": "If output-reconstruction error is a poor guide to which weights matter at high sparsity, every database entry is suboptimal and the global KL search inherits that ceiling."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Smooth near-linear KL landscape",
+      "text": "Elitist $(1+\\lambda)$ search whose offspring apply $\\min(u_1,u_2)$, $u_1,u_2\\sim\\mathcal U\\{1,2,3\\}$, paired $\\pm1$ level switches (mostly a single pair) assumes the KL landscape over level tuples is smooth and close to linear in the per-layer levels, with few local optima, so that purely local hill climbing from one search point (no population, no crossover, no large coordinated moves) reaches a near-optimal profile.",
+      "kind": "explicit",
+      "evidence": "Contrary to many real-world problems, dynamic model compression with a carefully designed level database induces a notably smooth fitness environment, where small changes in the compressed model tend to lead to small changes in performance. ... we expect dynamic model compression to exhibit a smooth fitness landscape with few local optima.",
+      "consequence": "If the landscape has plateaus or local optima where every single switch looks neutral or harmful (for example an improvement that needs many layers to move together), the elitist search stalls at a profile well short of the optimum and no restart or exploration mechanism rescues it.",
+      "tree_id": "Q427"
+    },
+    {
+      "label": "Few tokens rank offspring reliably",
+      "text": "Multi-step selection ranks all $\\lambda=64$ offspring on one shared sample of 2,048 tokens (a single C4 window in our port), keeps 8, re-ranks them on a shared 16,384-token sample, keeps 2, and compares them with the parent on 65,536 tokens; these paired small-sample KL comparisons are assumed to order neighbouring profiles correctly often enough that the truly better offspring survive each cut.",
+      "kind": "explicit",
+      "evidence": "For instance, we may start to evaluate the parent and $\\lambda = 64$ offspring \\emph{on less than a single sample} on the first sub-step ... Empirically, we observed that already around 64K tokens of calibration data (corresponding to $8$ full sample sequences for Llama-3-8B) are sufficient to reliably determine the quality of the lightweight model.",
+      "consequence": "If the KL difference between neighbouring profiles (one 1M-weight switch) is smaller than how much that difference varies from one 2,048-token window to another, stage 1 keeps near-random survivors and the 65,536-token final comparison can accept neutral or slightly worse switches, so the search drifts instead of descending."
+    },
+    {
+      "label": "Uniform start, 400 generations suffice",
+      "text": "The search starts from the uniform tuple $v=(0,\\dots,0)$ and runs a fixed $G=400$ generations with $\\lambda=64$ and stage budgets of 2,048/16,384/65,536 tokens (the paper's unstructured-sparsity setting, chosen by search-space size and called conservative), with no restarts and no stopping rule; our port reuses these settings unchanged on LLaMA-7B with 2,048-token C4 windows, assuming they still reach convergence.",
+      "kind": "explicit",
+      "evidence": "For quantization with available target bitwidth and unstructured sparsity, we simply initialize using the uniform configuration. ... We selected the number of generations, offspring, and tokens based on the search space size but found the search to be highly robust. Even drastic changes in hyperparameter settings yield similar results ... which was chosen conservatively to better understand convergence behavior.",
+      "consequence": "If a model's optimum is many switches away from uniform or its landscape is rougher, 400 generations leave the profile under-converged and the gain over uniform sparsity shrinks."
+    },
+    {
+      "label": "Greedy SparseGPT fills each level well",
+      "text": "Every database entry is filled by SparseGPT's greedy column-block OBS pass (mask by $w_{ij}^2/U_{jj}^2$ per 128-column block, suffix updates, damped Gram); the search can only choose among these entries, so each is presumed close to the best sparse layer at its level.",
+      "kind": "implicit",
+      "evidence": "implicit: steps 26.2-26.4 of the chain build $\\hat W_k^{(l)}$ for all 17 levels of every layer with the SparseGPT heuristic; the paper adopts SparseGPT for layer pruning and never evaluates how far its greedy solutions are from the layer optimum at each level.",
+      "consequence": "If greedy OBS leaves a level badly reconstructed, the search avoids that level rather than repairing it, so the found profile reflects SparseGPT's weaknesses as much as the layers' true sensitivities.",
+      "tree_id": "Q2"
+    },
+    {
+      "label": "Same sparsity in every column block",
+      "text": "Each database entry $\\hat W_k^{(l)}$ masks the $\\lfloor s_{k,l}d_{out}|B_b|\\rfloor$ lowest $w_{ij}^2/U_{jj}^2$ in every 128-column block, so every block of input channels gets exactly the layer's level $s_{k,l}$. EvoPress makes sparsity non-uniform across layers but keeps it uniform across the column blocks inside each layer.",
+      "kind": "implicit",
+      "evidence": "implicit: step 26.4 and I26 (per-block threshold by kthvalue at round(dout*|B_b|*s_{k,l})) fix each block's sparsity to the layer's level. The paper motivates non-uniform allocation with 'However, some layers may be more sensitive to sparsity, which can significantly impact the model's output.' but never asks the same question of input-channel blocks within a layer.",
+      "consequence": "If sensitivity is concentrated in a few input-channel blocks of a layer (for example outlier channels), every level of that layer over-prunes those blocks, so the search can protect them only by lowering the whole layer's sparsity, which spends budget on insensitive blocks.",
+      "tree_id": "Q36"
+    },
+    {
+      "label": "Repeated selection does not overfit pool",
+      "text": "Survivors are chosen by KL on minibatches re-drawn from one calibration pool for 400 generations, taking the best of 64 noisy estimates each time; in our port each generation scores candidates on about 84K tokens of a pool of about 262K (128 C4 windows), the same windows that built the database, and this repeated selection is assumed not to overfit the pool.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 selects by $F_{S_r}(v)$ on subsets of the calibration set $\\mathcal C$ at every generation; the paper checks generalisation only through held-out Fineweb-Edu and C4 perplexity and never bounds the winner's-curse bias of repeatedly picking the best of $\\lambda$ sampled estimates.",
+      "consequence": "If selection exploits idiosyncrasies of the calibration windows, the final profile's KL on those windows understates its true KL and the test-set gain is smaller than the fitness curve shows."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Parameter count is the budget — the skeptic is right: a global count of kept weights is the evaluated pruning task's own constraint (remove a fraction of the weights), so the line-230 sentence fixes the task metric rather than making a modelling assumption, and its latency/bandwidth consequence lies outside the problem and the chain, which measures no speed for unstructured masks.",
+      "Exact-fitness linear proof transfers — duplicate, as the skeptic says: line 507 states the theorem's own premise and the solver does not need the theorem to run; nonlinearity is covered by 'Smooth near-linear KL landscape' (Q427), minibatch noise by 'Few tokens rank offspring reliably', and the fixed $G=400$ by 'Uniform start, 400 generations suffice'.",
+      "Single level switch is enough mutation — duplicate of 'Smooth near-linear KL landscape': its failure (an improvement that needs many coordinated switches) is a local optimum of the $\\pm1$-switch neighbourhood; the mutation-count ablation behind the quote (tab:ablation_mutation) drops twelve blocks of Mistral-7B-v0.3, not sparsity levels. The $\\min(u_1,u_2)$ mutation and the line-779 'few local optima' quote moved into the Smooth item."
+    ],
+    "added": [
+      "Same sparsity in every column block — missing, skeptic accepted: chain node 26.4 carries Q36 and I26 thresholds each 128-column block at round(dout*|B_b|*s_{k,l}), so every block takes the layer's level; the paper argues for non-uniform sparsity across layers (line 371) but never across input-channel blocks. Placed on the solution side with the other database-filling item (Q2)."
+    ],
+    "relabelled": [
+      "Few tokens rank offspring reliably — label kept, text/evidence/consequence reworded: Alg. 1 (selectTopKFittest(offs., tokens[step])) and step 26.5 score all candidates of a stage on one shared token sample, so the draft's 'easy minibatch' mechanism was wrong; the risk is mis-ranking under paired noise. Added the verbatim line-183 fragment 'on less than a single sample' next to the 64K-token quote (line 241).",
+      "Uniform start, 400 generations suffice — label kept, text reworded: the paper picks generations/offspring/tokens 'based on the search space size' and calls the generation count conservative (lines 328, 911), with convergence shown on Llama-2-7B and seed robustness on Llama-3-8B at 70 %, so 'chosen on one model and sparsity' misstated it; the uniform start is explicit for unstructured sparsity (line 328), and Table tab:hyperparameters (line 924) confirms 400/64 and 2,048/16,384/65,536 tokens.",
+      "Smooth near-linear KL landscape — label and tree_id Q427 kept; text now names the $\\min(u_1,u_2)$ paired-switch mutation and evidence adds the verbatim line-779 fragment, absorbing the dropped mutation item.",
+      "Equal-step sparsity grid holds optimum / Repeated selection does not overfit pool — labels kept, text gives the port's numbers ($L_{\\max}=8$, 17 levels; about 84K of about 262K pool tokens per generation). All other skeptic 'keep' verdicts were checked against the paper and the chain and agreed with."
+    ]
+  }
+}

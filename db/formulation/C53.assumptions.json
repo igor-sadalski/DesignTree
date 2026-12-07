@@ -1,0 +1,144 @@
+{
+  "id": "C53",
+  "short": "HASSLE-free",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer output error stands for loss",
+      "text": "Minimising $\\|XW-X(W_S+L)\\|_F^2$, the squared error of one linear layer's output on calibration activations, is taken as an adequate stand-in for the model's next-token loss, and a lower value of this objective is expected to carry over to perplexity and zero-shot accuracy.",
+      "kind": "explicit",
+      "evidence": "The quality of the solution for each subproblem is assessed by measuring the $\\ell_2$ error between the output of the dense layer and that of the compressed one, given a set of input activations.",
+      "consequence": "A decomposition with the lowest layer error can still raise perplexity when the output directions with the largest Frobenius error are not the ones the next-token loss depends on, so the 'approximation-free' gain over OATS on the objective need not reach the benchmarks.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Layers are compressed independently",
+      "text": "The full-model compression problem is split into one subproblem per linear layer, each judged by its own output error; this design drops the block-level transformer-matching refinement of its parent 3BASiL, so no step sees the non-linearities or the interactions between the layers of a decoder block.",
+      "kind": "explicit",
+      "evidence": "A common approach in post-training LLM compression is to decompose the full-model compression problem into layer-wise subproblems.",
+      "consequence": "Errors that would cancel or compound across the layers of a block are invisible to the per-layer objective, so a layer-optimal $W_S+L$ in every layer can give a worse block output than a jointly chosen one.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Sparse plus rank-r sum fits the weight",
+      "text": "Every linear layer is well approximated by a sparse matrix $W_S$ plus a rank-$r$ matrix $L=UV^\\top$ whose stored entries together fit the layer budget, so the residual left after sparsification has a useful low-rank part worth the parameters spent on $U$ and $V$.",
+      "kind": "explicit",
+      "evidence": "The goal of the matrix decomposition algorithm is to find a sum of a sparse weight matrix $\\bfWS$ and a low-rank weight matrix $\\bfM$ that minimizes the reconstruction error between the original and new layer outputs, while satisfying a target sparsity constraint and a low-rank constraint.",
+      "consequence": "If a layer's residual after pruning has a flat spectrum, the parameters spent on $L$ buy little and the error stays above what pure sparsity at the same budget gives; the paper's own $\\rho=50\\%$ table already has SparseGPT-4:8 (C4 14.94, WT2 12.40) beating HASSLE-free 2:8+LR (20.05, 15.03) on Llama3-8B.",
+      "tree_id": "Q125"
+    },
+    {
+      "label": "Calibration windows stand for test text",
+      "text": "The 128 C4 training windows of 2,048 tokens are assumed to produce activations whose Gram matrix $X^\\top X$ matches that of the text the compressed model is evaluated on (WikiText-2, PTB, C4 validation, zero-shot prompts).",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 1 measures the error only on the calibration activations $X$ (Sec. 5.1: 128 segments of 2,048 tokens from the first C4 shard), which presumes their second moments $X^\\top X$ are those of the evaluation text; the paper never states it.",
+      "consequence": "The decomposition fits C4 activation statistics; on text with a different activation covariance the chosen $W_S+UV^\\top$ reconstructs the wrong outputs and the perplexity and zero-shot gaps to dense widen.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Same sparsity in every layer",
+      "text": "Every linear layer of every decoder block takes the same unstructured sparsity $s_S=s+\\gamma(1-s)$ (0.65 in the chain) for its sparse part; the paper explicitly leaves out the OWL per-layer budgets that OATS uses.",
+      "kind": "explicit",
+      "evidence": "The results for this setting do not apply OWL and consider uniform unstructured sparsity throughout layers.",
+      "consequence": "Sensitive layers (outlier-heavy attention projections, early blocks) are over-pruned and robust ones under-pruned, so the model loses more than a non-uniform allocation of the same total budget would."
+    },
+    {
+      "label": "Fixed rank share of the budget",
+      "text": "A fixed rank ratio $\\kappa=\\gamma=0.3$ assigns the same fraction of each layer's retained budget to the low-rank factors, $r=\\lfloor\\kappa(1-\\rho)\\,d_{out}d_{in}/(d_{out}+d_{in})\\rfloor$, and the rest to non-zeros of $W_S$; the value is OATS's default for Llama3-8B, and the chain reuses it untuned on LLaMA-1 7B.",
+      "kind": "explicit",
+      "evidence": "This scheme takes as inputs a compression ratio $\\rho$ (e.g. $50\\%$) and rank ratio $\\kappa$ (e.g. $0.3$; default value in OATS for the Llama3-8B model).",
+      "consequence": "A layer whose pruning residual is far from rank $r$ wastes its low-rank parameters, while one with a strongly low-rank residual is starved of rank, and no per-layer or per-model search corrects the split.",
+      "tree_id": "Q126"
+    },
+    {
+      "label": "Stored entries measure compression",
+      "text": "Compression is counted in stored entries, one non-zero of $W_S$ the same as one entry of $U$ or $V$ ($k+r(d_{in}+d_{out})\\le(1-\\rho)d_{in}d_{out}$), and an equal count is taken to make the design comparable with pruning-only methods at the same $\\rho$. In this chain the count is the only compression: code.py writes the dense sum $S^*+B^*A^*$ into one fp16 matrix, and the run's measured sparsity is about 0.",
+      "kind": "explicit",
+      "evidence": "hence the comparison to other pruning methods matched at the same compression ratio $\\rho$",
+      "consequence": "The 50 % is a parameter count, not a property of the evaluated model: realising it needs a 35 %-dense unstructured $S$ and a rank-307 (attention) or rank-447 (MLP) product as two operators per linear, an extra kernel and activation pass that the pruning-only designs ranked beside it at 50 % do not pay."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Alternating steps reach a good decomposition",
+      "text": "Alternating 80 times between a sparse step on $W-UV^\\top$ and a low-rank step on $W-W_S$, from $B=0$ and a random $A$ (the paper: $U=0$, Gaussian $V$), is assumed to converge to a near-optimal decomposition although each step is solved inexactly and no convergence or optimality result is given; $T_{AM}=80$ is copied from OATS.",
+      "kind": "explicit",
+      "evidence": "We aim to decompose the problem into two 'friendlier' subproblems and iteratively minimize each one of them.",
+      "consequence": "The objective is not monotone under inexact steps (the released code keeps the best of the 80 iterates rather than the last), and the alternation can stall near the first SparseGPT solution with $L$ only mopping up its residual, far from the joint optimum.",
+      "tree_id": "Q1206"
+    },
+    {
+      "label": "Greedy OBS approximates the sparse step",
+      "text": "SparseGPT's column-by-column OBS, which masks once per 128-column block on partially updated weights, zeroes exactly a fraction $s_S$ of every block and corrects only each row's suffix through the Cholesky factor of $H^{-1}$, is taken as an adequate solver of $\\min_{W_S\\in\\mathcal C_S}\\mathrm{tr}((W'-W_S)^\\top H(W'-W_S))$ with $W'=W-UV^\\top$. The per-block quota makes it solve a stricter problem than the layer-level unstructured $\\mathcal C_S$ of Eq. 1.",
+      "kind": "explicit",
+      "evidence": "\\citet{frantar2023sparsegpt} are the first to use the full Hessian of the local layer-wise reconstruction objective \\Pone at the scale of LLMs for pruning using approximations at the algorithmic level (as opposed to an approximation at the optimization formulation level).",
+      "consequence": "The greedy mask is far from the joint optimum of the sparse residual at 65 % sparsity and can never keep more weights in column blocks that carry more of the output error; because the mask is rechosen every iteration, the low-rank factors also keep fitting a moving support.",
+      "tree_id": "Q1207"
+    },
+    {
+      "label": "50 Adam steps fit the low-rank part",
+      "text": "At every alternating step, $T_{LR}=50$ Adam steps at rate $\\eta_t=10^{-2}/(t+10)$, warm-started from the previous factors, are assumed to bring $UV^\\top$ close to the low-rank minimiser, although for the damped, positive-definite $H$ it has the closed form $M^\\star=H^{-1/2}C_r(H^{1/2}(W-W_S))$ (the paper's Theorem 1 argument with $H^{1/2}$ in place of $D$). The parent 3BASiL takes this exact rank-$r$ step; this design replaces it with Adam.",
+      "kind": "explicit",
+      "evidence": "we use $\\bfU^{(t-1)}$ and $\\bfV^{(t-1)}$ as initializations for the optimizer, as they are close to the minimizers of \\Ptwo at iteration $t$.",
+      "consequence": "The rate falls from $10^{-3}$ at $t=0$ to about $1.1\\times10^{-4}$ at $t=79$, so late low-rank steps barely move the factors; if they stay far from $M^\\star$, the next sparse step prunes against a wrong residual and the final error stays above what the exact step reaches.",
+      "tree_id": "Q1209"
+    },
+    {
+      "label": "Diagonal rescaling conditions the low-rank step",
+      "text": "Rescaling the residual and the input factor by $D=\\mathrm{diag}(H)^{1/2}$ so the Gram matrix has unit diagonal is assumed to equalise channel curvatures enough for first-order Adam to converge; it needs the paper's Assumption 1 (no identically zero input column), which the code enforces by zeroing dead columns.",
+      "kind": "explicit",
+      "evidence": "This scaling, which sets the diagonal of the new Hessian to $\\mathbf{1}_{\\Nin}$, only modifies the steps of Gradient Descent and leads to faster convergence in practice.",
+      "consequence": "Layers whose rescaled Gram matrix is still ill-conditioned (strong off-diagonal correlations) make Adam diverge or crawl; the code's guard that restarts with a tenfold smaller rate on a non-finite loss is the symptom.",
+      "tree_id": "Q1208"
+    },
+    {
+      "label": "One learning rate for all layers",
+      "text": "The single rate $\\eta=10^{-2}$ (decayed as $\\eta/(t+10)$), which the paper says only works with the diagonal scaling and reports only on Llama-3-8B and Llama-3.2, is assumed to transfer untuned to every layer of LLaMA-1 7B at $\\rho=0.5$. The paper reports neither that model nor, for the unstructured setting, that ratio: its unstructured table covers 60/70/80 % on Llama3-8B and Llama3.2-3B only.",
+      "kind": "explicit",
+      "evidence": "It is also worth noting that this scaling allows to use the same learning rate $\\eta$ for Gradient-Descent type methods for all layers and all models.",
+      "consequence": "On LLaMA-1 7B layers where the rate is mis-sized the low-rank step oscillates or barely moves, so the chain's 50 % result can be worse than a tuned run, and the paper's tables cannot say by how much."
+    },
+    {
+      "label": "Damped Gram matrix is well conditioned",
+      "text": "Adding a damping term to $H=X^\\top X$ is assumed to make the one-off inverse and its Cholesky factor accurate without materially changing the objective both subproblems minimise. The chain uses $0.005\\,\\mathrm{diag}(H)+0.005\\,\\overline{\\mathrm{diag}(H)}\\,I$; the paper's $\\lambda=0.01\\,\\mathrm{tr}(H)$, which it calls SparseGPT's default, is $d_{in}$ times SparseGPT's $0.01\\,\\overline{\\mathrm{diag}(H)}$.",
+      "kind": "explicit",
+      "evidence": "(Hessian of \\eqref{eq:matrix-decomposition}, plus a regularization term for numerical stability)",
+      "consequence": "Too little damping gives a noisy or failing Cholesky factor and wild OBS suffix updates; too much (as the paper's literal $0.01\\,\\mathrm{tr}(H)$ would be) shrinks the OBS correction toward magnitude pruning and makes the low-rank step fit a different quadratic from the one evaluated.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "Inputs from already-compressed blocks",
+      "text": "Each decoder block is compressed on calibration activations pushed through the compressed blocks $1..b-1$, but all seven linears of block $b$ take their Gram from the dense block $b$ (official new_llama.py collects them in one pass; chain I53), so o_proj, gate/up and down_proj never see their own block's compressed q/k/v or attention output. The paper's 'previous $\\ell-1$ compressed layers' overstates what the code does.",
+      "kind": "explicit",
+      "evidence": "For a given layer $\\ell$, the input activation matrix $\\bfX$ introduced in \\cref{sec:optimization-formulation} is the output of the previous $\\ell - 1$ compressed layers (sparse plus low-rank) using $N$ calibration samples.",
+      "consequence": "Errors from compressing q/k/v are not compensated by o_proj or the MLP of the same block, and errors still accumulate across blocks, so later layers fit inputs that differ from those they receive in the compressed model.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Off-diagonal Gram entries are reliable",
+      "text": "The full $H=X^\\top X$ ($4096\\times4096$ for the attention, gate and up projections of LLaMA-1 7B, $11008\\times11008$ for down_proj), estimated from $128\\times2048=262{,}144$ calibration token rows, is assumed accurate enough in its off-diagonal entries for the full-Hessian objective to beat the diagonal relaxation that OATS uses.",
+      "kind": "implicit",
+      "evidence": "implicit: both subproblems (Eqs. 4-5 and 7) weight the residual by the full calibration Gram matrix $H$, and the paper's case against OATS rests on using its off-diagonal part, which only the 262k calibration token rows estimate; the paper never states that these entries are well estimated.",
+      "consequence": "Noisy off-diagonal entries make the OBS corrections and the low-rank fit chase sampling noise, so the exact objective's advantage over the diagonal approximation shrinks or reverses on held-out text."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [],
+    "relabelled": [
+      "Layer output error stands for loss — tree_id P5 added (C1/S1, on the path since C16 branches at C1/S1; the pseudocode's Gram line cites it); text, evidence (l.105, verbatim) unchanged.",
+      "Layers are compressed independently — tree_id P4 added (C1/1.1, upstream of S1 on this path); text and evidence unchanged.",
+      "Calibration windows stand for test text — tree_id P1 added (C1/1.1); kept implicit, since Sec. 5.1 only says how the 128 C4 segments are sampled.",
+      "Sparse plus rank-r sum fits the weight — kept (skeptic: keep); the consequence now cites the paper's rho=50% table (SparseGPT-4:8 C4 14.94 / WT2 12.40 vs HASSLE-free 2:8+LR 20.05 / 15.03), checked in tab:slr-fixed-compression and tab:supp-slr-fixed-compression.",
+      "Fixed rank share of the budget — kept; text adds that kappa=0.3 is OATS's Llama3-8B default (l.512) reused untuned on LLaMA-1 7B (code.py RANK_RATIO).",
+      "Stored entries measure compression — evidence replaced: the bare formula k = ... is now the verbatim l.302 fragment 'hence the comparison to other pruning methods matched at the same compression ratio $\\rho$'. Text and consequence are now chain-specific: code.py deviation 1 writes the dense S*+B*A* into one fp16 matrix (result sparsity 1.3e-6, param_ratio ~0.5). Skeptic NOT followed on index overhead, and that clause of the draft is removed: S keeps 35 % of the entries, so it needs fewer indices than a 50 %-pruned matrix, and the MAC count is also matched; the real gap is the second (low-rank) operator per linear and the fact that the evaluated weight is dense.",
+      "Greedy OBS approximates the sparse step — reworded: code.py sparsegpt_prune (and C1/D1) thresholds every 128-column block at exactly s_S (tmp <= sort(tmp)[int(numel*s)]), so the sparse step solves a stricter per-block-quota problem than Eq. 1's layer-level unstructured C_S; Q1207 already says 'B-column blocks of sparsity s_S'. Consequence updated.",
+      "50 Adam steps fit the low-rank part — 'generalised SVD' replaced by the exact minimiser $H^{-1/2}C_r(H^{1/2}(W-W_S))$ (the paper's Theorem 1 proof with $H^{1/2}$ for $D$; valid as $H$ is damped, positive definite), noting the parent 3BASiL takes this exact rank-r step (C16 pseudocode: randomized SVD of $(W-S)\\Sigma^{1/2}$). Consequence gives the decayed rate, $10^{-2}/89\\approx1.1\\times10^{-4}$ at t=79. Evidence (l.221) kept.",
+      "One learning rate for all layers — refocused on transfer, removing the T_LR/T_AM repetition: eta 'only works well with the scaling' (l.460) and is reported only on Llama-3/3.2; the chain applies it to LLaMA-1 7B at rho=0.5, while the unstructured table (tab:supp-slr-unstructured) covers 60/70/80 % on Llama3-8B and Llama3.2-3B only. Skeptic's 'tuned it on Llama-3/3.2' softened to 'reports only on': the paper does not say how eta was chosen. kappa stays in the formulation item to avoid a cross-side duplicate.",
+      "Damped Gram matrix is well conditioned — kept; text adds that the paper's lambda=0.01 tr(H) (l.460, 'default value in SparseGPT') is d_in times SparseGPT's 0.01 x mean diagonal (C1 pseudocode: (alpha/d_in) tr(H)), and the over-damping branch of the consequence names it.",
+      "Inputs from already-compressed layers -> Inputs from already-compressed blocks — the draft's 'every layer sees its test-time inputs' was false: official new_llama.py sets sequential = [list(full.keys())] and the harness seq_loop (ext_bench.py) runs the dense block b on the compressed-stream inputs before any linear of block b is compressed, so all seven linears get dense-block Grams. Text says so and notes that the paper's 'previous ell-1 compressed layers' (l.450) overstates it; R1 (block-level) kept.",
+      "Off-diagonal Gram entries are reliable — sizes corrected to the chain's LLaMA-1 7B (4096x4096; 11008x11008 for down_proj; 128x2048 = 262,144 token rows) in place of Llama-3-8B's 14336; the Wanda mention is dropped to keep the item on the OATS comparison the paper makes (the paper does tie Wanda to the diagonal approximation, so the mention was not wrong, only off-target). Still implicit."
+    ]
+  }
+}

@@ -1,0 +1,128 @@
+{
+ "id": "C9",
+ "short": "RIA",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Layer l2 error proxies loss",
+   "text": "The quality of a mask for layer $\\ell$ is measured by $\\|W_\\ell X_\\ell-(M_\\ell\\odot W_\\ell)X_\\ell\\|_2^2$ on calibration inputs (Eq. 1), i.e. every output direction of the layer is taken to matter equally for the model loss.",
+   "kind": "explicit",
+   "evidence": "that minimizes the ℓ2 distance error between the original and pruned layer",
+   "consequence": "Output directions that later layers amplify count the same as directions they ignore, so a mask with a lower layer error can still give a higher perplexity.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Layer errors add without interaction",
+   "text": "Eq. 1 is posed for one linear layer and solved layer-by-layer, so the loss increase is treated as a sum of independent per-layer errors with no interaction or compensation between layers.",
+   "kind": "explicit",
+   "evidence": "minimizing the discrepancy square error between the dense and pruned model layer-by-layer recursively",
+   "consequence": "Errors of early layers compound through later ones and no layer can offset another's, so the total loss increase exceeds what the per-layer objectives predict, most visibly at high sparsity.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Mask only, kept weights unchanged",
+   "text": "The only decision variable is the binary mask $M_\\ell$; the retained weights keep their dense values. The paper tries OBS-style reconstruction (Eq. 7, App. D) and leaves it out of the main method.",
+   "kind": "explicit",
+   "evidence": "we have chosen not to employ this weight reconstruction approach",
+   "consequence": "Every removed weight's contribution is lost instead of being absorbed by the kept weights; Table 8 shows reconstruction would lower RIA's WikiText-2 perplexity from 5.75 to 5.57 when WikiText-2 is both calibration and evaluation text, a gain the mask-only model gives up (with C4 calibration it brings none, 5.83 vs 5.86)."
+  },
+  {
+   "label": "Same sparsity in every layer",
+   "text": "Every linear layer of every decoder block gets the same budget $k=(1-s)\\,rc$ (embeddings and head stay dense); the budget may move between rows and columns inside a matrix but not between matrices.",
+   "kind": "explicit",
+   "evidence": "apply uniform pruning to all linear layers, with the exception of embeddings and the head",
+   "consequence": "Sensitive layers lose as many weights as robust ones, so the pruned model's loss is set by its most fragile layers while others keep weights they do not need.",
+   "tree_id": "Q1"
+  },
+  {
+   "label": "Calibration channel ranking carries to test",
+   "text": "The input $X_\\ell$ of Eq. 1 is 128 C4 windows of 2048 tokens; the paper assumes only that channel activations on C4 are positively rank-correlated with those on the evaluation text (Fig. 2), which it calls a necessary condition and says always holds.",
+   "kind": "explicit",
+   "evidence": "This positivity is a necessary condition to incorporate the activation into our RIA formula. And indeed it is always satisfying.",
+   "consequence": "A positive but weak correlation still lets the calibration text rank channels differently from the deployment text; Table 7 shows that calibrating on C4 instead of WikiText-2 raises LLaMA2-13B WikiText-2 perplexity from 5.75 to 5.83.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Dense weights suffice without retraining",
+   "text": "A good sparse model is assumed to be reachable by masking the pre-trained weights using only the dense model and unlabelled calibration text; no gradient step, fine-tuning or retraining is allowed.",
+   "kind": "explicit",
+   "evidence": "and does not need end-to-end fine-tuning",
+   "consequence": "When no mask of the dense weights sits near a good sparse model, nothing in the formulation can recover the loss: unstructured RIA on LLaMA2-7B goes from perplexity 6.81 at 50 % sparsity to 267.61 at 75 % (Table 10).",
+   "tree_id": "O1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Row/column L1 shares rank importance",
+   "text": "A weight's importance is its magnitude relative to the L1 sum of its input column and of its output row, $RI_{ij}=|W_{ij}|/\\sum_p|W_{pj}|+|W_{ij}|/\\sum_q|W_{iq}|$. The paper justifies this by the premise that every channel carries unique information, so pruning away a whole input or output channel (channel corruption) must be avoided.",
+   "kind": "explicit",
+   "evidence": "Given that well-trained LLMs contain unique information in the input and output channels, it is critical to avoid channel corruption in post-training pruning",
+   "consequence": "RI is scale-free per channel, so a channel whose weights are all small gets the same share mass as a strong one; the budget then keeps weak weights to avoid corrupting it and prunes larger, more useful weights elsewhere.",
+   "tree_id": "Q25"
+  },
+  {
+   "label": "Tempered activation exponent transfers",
+   "text": "Multiplying RI by $\\|X_{j,:}\\|_2^{a}$ with $a=0.5$ is assumed to temper activation outliers correctly; the exponent chosen on LLaMA2-7B and LLaMA-13B at 50 % sparsity (C4 calibration, WikiText-2 evaluation) is reused for every model and sparsity.",
+   "kind": "explicit",
+   "evidence": "Our empirical results in Figure 9 show that a = 0.5 works generally well for different LLMs",
+   "consequence": "On a model with a different outlier profile or at another sparsity, $a=0.5$ over- or under-weights activations and a retuned exponent would give a better mask; Table 2 shows $a=1.0$ versus $0.5$ already moves LLaMA-13B by 0.06 perplexity.",
+   "tree_id": "Q26"
+  },
+  {
+   "label": "Input channels uncorrelated",
+   "text": "Treating Eq. 1 as a sum of independent per-weight errors $w_{ij}^2\\|X_{j,:}\\|_2^2$, which the score refines, requires the input Gram matrix $X_\\ell X_\\ell^\\top$ to be diagonal, i.e. the input channels to be uncorrelated on the calibration set.",
+   "kind": "implicit",
+   "evidence": "implicit: the RIA score of Eq. 3 uses only the per-channel norm $\\|X_{j,:}\\|_2$, the diagonal of $X_\\ell X_\\ell^\\top$ in Eq. 1; the cross-channel terms that couple the errors of weights in the same output row are dropped and the paper never discusses them.",
+   "consequence": "Pruning two weights of one row whose input channels co-vary adds cross terms $2w_{ij}w_{il}\\langle X_{j,:},X_{l,:}\\rangle$ to the Eq. 1 error that no per-weight score sees, so the top-k mask can have a larger layer error than a mask chosen with the full Gram matrix $X_\\ell X_\\ell^\\top$.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Top-k on summed score solves Eq. 1",
+   "text": "Finding the Eq. 1 mask is NP-hard; the paper instead keeps the $k$ weights with the largest scores, which exactly maximises the summed retained score (Eq. 4), and assumes this additive surrogate with the heuristic RIA score tracks the output error.",
+   "kind": "explicit",
+   "evidence": "A common surrogate is to maximize the sum of retained weight importance scores",
+   "consequence": "Because RIA is not derived from Eq. 1 and Eq. 4 does not bound it, a mask with a larger retained-score sum need not have a lower layer error; the solver cannot see this gap."
+  },
+  {
+   "label": "Row and column shares equally scaled",
+   "text": "Eq. 2 adds a weight's input-channel share and its output-channel share with weight 1 each, which assumes the two shares are on a common scale. For $W\\in\\mathbb{R}^{r\\times c}$ the shares average $1/r$ down a column and $1/c$ along a row, so the two match only for square matrices.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 2 sums $|W_{ij}|/\\sum_p|W_{pj}|$ and $|W_{ij}|/\\sum_q|W_{iq}|$ with no balancing factor and the paper never discusses non-square matrices; lib/prune.py (line 239) applies the same unweighted sum to LLaMA-7B's 11008x4096 MLP up/gate and 4096x11008 down projections. Later tree designs balance the two shares (Q1429 in C70, Q1512 in C71).",
+   "consequence": "In rectangular MLP matrices one share is on average about 2.7 times the other (11008 vs 4096), so RI acts largely as a row-normalised (up/gate) or column-normalised (down) magnitude and the smaller share protects its channels from corruption much less than in the square attention matrices."
+  },
+  {
+   "label": "128 windows fix channel norms",
+   "text": "The per-channel norms $\\|X_{j,:}\\|_2$ accumulated over 128 windows of 2048 C4 tokens are assumed to be stable statistics of each input channel's activity; the paper's Fig. 4(b) sample-size sweep on LLaMA-30B is its support.",
+   "kind": "explicit",
+   "evidence": "while both Wanda and RIA demonstrate robust performance across varying sample sizes",
+   "consequence": "Channels whose activity is driven by rare tokens get noisy norms, and with $a=0.5$ the ranking between weights of similar RI flips from one calibration draw to the next."
+  },
+  {
+   "label": "Scores use the pruned activation stream",
+   "text": "Collecting $\\|X_{j,:}\\|_2$ from calibration text pushed through the already pruned blocks $1,\\dots,b-1$, with block $b$ still dense for all its linear layers, is assumed to reflect the final pruned model better than dense-model activations.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 1 only calls $X_\\ell$ 'the input of the l-th linear layer' and never says whether it comes from the dense or the partly pruned model; the official code (lib/prune.py) and I9 feed each decoder block the outputs of the pruned blocks before it, and the text hints at this only with 'layer-by-layer recursively'.",
+   "consequence": "If upstream pruning shifts channel activity, the norms seen by later blocks match neither the dense nor the final pruned model, so late-layer masks are tuned to a transient activation distribution.",
+   "tree_id": "R1"
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Unstructured sparsity is the target — skeptic right: the brief's real problem (keep the loss low after removing a fraction of the weights) already allows any mask pattern, so the unstructured constraint of Eq. 1 is not a modelling gap. The quoted Sec. 5.3 sentence ('explore the upper bounds of performance achievable through one-shot PTP') is a scope remark, and the consequence rested on speed (Table 5) and on the 2:4 + channel-permutation stage (Table 4) that chain C9 does not run (C9.json note)."
+  ],
+  "added": [
+   "Row and column shares equally scaled — accepted as an implicit solution assumption. Eq. 2 has no balancing factor; grep finds no 'square', 'rectangular' or 'aspect' discussion in paper_text.txt; lib/prune.py line 239 computes torch.abs(W)/torch.sum(torch.abs(W), dim=0) + torch.abs(W)/torch.sum(torch.abs(W), dim=1) for every linear layer. With $r$ = outputs and $c$ = inputs the column shares average $1/r$ and the row shares $1/c$, a 11008/4096 = 2.7 ratio in LLaMA-7B MLPs. Q1429 (C70, DB-RIA, child of C9) and Q1512 (C71) exist and balance the shares, but neither is on C9's chain, so no tree_id. The consequence was softened from 'little say' to 'protects ... much less'."
+  ],
+  "relabelled": [
+   "Layers pruned one at a time -> Layer errors add without interaction — skeptic right: the old label named the procedure (the sequential activation stream is R1's item), while the text and P4 state the no-interaction assumption. Text, verbatim evidence (l.139-140), consequence and P4 kept.",
+   "Calibration activations match test activations -> Calibration channel ranking carries to test — skeptic right: lines 207-210 claim only that the Spearman correlation between datasets is positive, 'a necessary condition', and App. C concedes 'different datasets exhibit varying data distributions'. Text, evidence (now both sentences, l.209-210, verbatim) and consequence rewritten; the Table 7 numbers (RIA, WikiText-2 eval: 5.75 WikiText-2 calib vs 5.83 C4 calib, LLaMA2-13B) were checked. P1 and kind explicit kept.",
+   "Dense weights suffice without retraining — consequence reworded: Sec. 5.2 says only Magnitude degrades at 60 % and that RIA is 'robust ... across all tested sparsity levels' in Fig. 4(a), so the draft misread the figure. Replaced by Table 10 (unstructured RIA, LLaMA2-7B: 6.81 at 50 %, 267.61 at 75 %). Label, evidence and O1 kept.",
+   "Row/column L1 shares rank importance — evidence switched from the RI definition sentence to the stated premise (l.181-183, verbatim with whitespace removed); the text now says channel corruption 'must be avoided' as the paper does, instead of 'hurts more than Eq. 1 shows'. Label, consequence and Q25 kept.",
+   "Input channels uncorrelated — consequence reworded: the draft's 'attention and MLP inputs are strongly correlated' has no support in this paper and the SparseGPT-compensation comparison mixed in a weight update this design does not make; the new consequence names the dropped cross term $2w_{ij}w_{il}\\langle X_{j,:},X_{l,:}\\rangle$. Norms now written $\\|X_{j,:}\\|_2$ as in the chain. Q6 kept.",
+   "Mask only, kept weights unchanged — label, evidence and no tree_id kept (P520 is not on C9's path); consequence sharpened with Table 8 as the skeptic suggested, also giving the C4-calibration case where reconstruction brings no gain (5.83 vs 5.86), so the claim is not overstated.",
+   "Top-k on summed score solves Eq. 1 — kept; evidence extended to the full fragment 'A common surrogate is ...' (l.249-250, verbatim with whitespace removed).",
+   "Layer l2 error proxies loss (P5), Same sparsity in every layer (Q1), Tempered activation exponent transfers (Q26), 128 windows fix channel norms, Scores use the pruned activation stream (R1) — kept unchanged as the skeptic said; quotes re-checked verbatim, Fig. 9 caption (LLaMA2-7B, LLaMA-13b, C4 128 samples, 50 %) and Table 2 (6.14 vs 6.08) confirmed, and prune_ria in lib/prune.py confirmed to hook all inputs of block b before pruning it and then recompute the block outputs with the pruned weights (lines 415-424). No skeptic verdict was rejected."
+  ]
+ }
+}

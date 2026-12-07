@@ -1,0 +1,86 @@
+{
+ "id": "C53",
+ "short": "HASSLE-free",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "local",
+  "what": "Adam on the two low-rank factors of one linear layer at a time with the rest of the model frozen: $T_{LR}=50$ steps per alternating iteration, $80\\times 50=4{,}000$ steps per linear, each step one fp32/TF32 evaluation and autograd gradient of the Gram-weighted quadratic reconstruction error of a $d_{out}\\times d_{in}$ matrix (no forward or backward pass over calibration data or through the model: the Gram $H$ summarises the 128 windows), so it is a gradient-based solver for a fixed quadratic rather than training on data; the sparse part is solved by SparseGPT's closed-form OBS updates; no fine-tuning or retraining of the model.",
+  "evidence": "we show results with the SparseGPT ... algorithm to minimize (P1) and the Adam algorithm ... to minimize (P2) reparametrized and rescaled ... We also consider one-shot compression results, without retraining."
+ },
+ "quantities": [
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "Alternating minimisation per linear layer with $T_{AM}=80$ outer iterations (the OATS default); each iteration = (i) one full SparseGPT OBS column sweep on the residual $W-BA$ with the upper Cholesky factor of $H^{-1}$, re-masking each 128-column block to $s_S=0.65$ (listed under hessian-inverse); (ii) $T_{LR}=50$ Adam steps on the low-rank factors (listed under local-training); (iii) code only: one full-Gram evaluation $\\frac12\\operatorname{tr}(MHM^\\top)$, $M=W-S-BA$, a $d_{out}\\times d_{in}\\times d_{in}$ matmul, to keep the best iterate (the paper returns the last; in our run.log the best was $t=79$, the last, on all 224 linears). Measured over all 32 blocks of our H100 run (run.log, results JSON): q/k/v/o ($4096\\times 4096$) 49-84 s per linear (mean 69 s), gate/up 76-138 s (mean about 109 s), down 158-233 s (mean 194 s), 562-772 s per decoder block (mean 687 s, about 11.5 min); the per-linear solver sums to 21,982 s of the 22,148 s (6.2 h) prune time, about 99 %, with 18.2 GB peak GPU memory for LLaMA-7B at $\\rho=0.5$. down takes about 2.8x and gate/up about 1.6x the time of q, while the Adam matmul work $d_{out}d_{in}^2$ would predict about 7x and 2.7x, which points to the 80 column-loop sweeps, not the Adam steps, as the dominant wall-clock term (inferred from these ratios; the two parts are not timed separately).",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "we propose to optimize problem ... using an Alternating-Minimization approach ... We aim to decompose the problem into two 'friendlier' subproblems and iteratively minimize each one of them. ... HASSLE-free uses the same number of Alternating-Minimization steps as OATS ... which is $80$."
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Most expensive use: repeated per-column solves with the inverse Hessian. Once per linear layer (7 per decoder block, $d_{in}=4096$ or $11008$), after damping, the code takes the Cholesky factor of $H$, cholesky_inverse to get $H^{-1}$, then the upper Cholesky factor $U$ with $H^{-1}=U^\\top U$, all in fp32 (code: scale_sparsegpt_gd; paper Alg. 2: $H^{-1}\\leftarrow\\mathrm{inv}(H)$ passed to Prune). $U$ is then read by all 80 SparseGPT sweeps of the alternating loop (code: sparsegpt_prune): each sweep scores $w_{ij}^2/U_{jj}^2$ and thresholds per 128-column block, then runs $d_{in}$ per-column OBS steps (error $e=(w-q)/U_{jj}$, in-block row update $-e\\,U_{j,j:}$) plus $d_{in}/128$ block-suffix updates $-E\\,U_{\\text{block},\\text{rest}}$. That is $80\\times d_{in}$ inverse-Hessian column steps per linear against $1\\times d_{in}$ for SparseGPT, about 2.85 M per block and 91 M for LLaMA-7B; the one-off $O(d_{in}^3)$ factorisation is amortised, the sweeps are not, and the timing ratios under iterative-solver point to them as the main wall-clock cost.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "pruning algorithms that use the entire Hessian information ... need the Hessian inverse in their algorithm update. This inversion and associated costs of Hessian construction are done only once and then amortized throughout iterations. ... $\\mathbf{H}^{-1} \\gets \\texttt{inv}(\\mathbf{H})$ ... Inverse the Hessian."
+  },
+  {
+   "tag": "local-training",
+   "where": "solution",
+   "detail": "Adam on the low-rank factors $U\\in\\mathbb R^{d_{in}\\times r}$, $V\\in\\mathbb R^{d_{out}\\times r}$ (code: $A=U^\\top$, $B=V$; $r=307$ for $4096\\times 4096$ and $447$ for the MLP projections at $\\rho=0.5$, $\\kappa=0.3$) of one linear layer, everything else frozen: $T_{LR}=50$ steps per alternating iteration at rate $\\eta_t=10^{-2}/(t+10)$, warm-started from the previous iteration's factors, i.e. $80\\times 50=4{,}000$ Adam steps per linear and 28,000 per decoder block (about 896k for LLaMA-7B). The loss is the column-rescaled Gram quadratic $\\frac12\\operatorname{tr}((D\\bar W-UV^\\top)^\\top D^{-1}HD^{-1}(D\\bar W-UV^\\top))$ with $\\bar W=W-W_S$ and $D=\\sqrt{\\operatorname{diag}(H)}$; the gradient is autograd of this matrix-level quadratic with respect to the two factors (closed form $-(\\bar R-B\\tilde A)\\bar\\Sigma\\tilde A^\\top$ and $-B^\\top(\\bar R-B\\tilde A)\\bar\\Sigma$, $\\bar R=(W-W_S)D$, $\\bar\\Sigma=D^{-1}HD^{-1}$; code: low_rank_adam, loss.backward()), so each step is about two $d_{out}\\times d_{in}\\times d_{in}$ matmuls in TF32, with no forward pass over calibration data, no backward through any transformer layer and no gradient with respect to the dense weights, masks or inputs. On a non-finite loss the code re-initialises $A$, $B$ and the Adam optimiser from the warm-start factors with lr/10 and spends the remaining steps of that call. Not timed separately: a FLOP estimate puts it at roughly 10 % of the run (about 30-45 min on one H100, still 20-30x a whole Wanda run of 85 s), the rest of the per-linear time being the SparseGPT sweeps.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$T_\\text{LR} = 50$; we propose this default value for all experiments. $\\eta = 1e^{-2}$; we propose this default value for all experiments (only works well with the scaling introduced in ...). ... we use $\\mathbf{U}^{(t-1)}$ and $\\mathbf{V}^{(t-1)}$ as initializations for the optimizer, as they are close to the minimizers of (P2) at iteration $t$."
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "$H=X^\\top X$ per linear layer accumulated over the 128 x 2048 calibration tokens of the compressed stream, once per block, invariant across the 80 alternating iterations (paper: SparseGPT's construction plus $\\lambda I$ with $\\lambda=0.01\\operatorname{Tr}(H)$ as stated; code: $\\frac2N\\sum X^\\top X$ in fp32 from the harness gram statistic, dead diagonal set to 1, damped by $0.005\\,\\mathrm{diag}(H)+0.005\\,\\mathrm{mean}(\\mathrm{diag}\\,H)\\,I$). It is the Hessian of the formulation's objective $\\operatorname{tr}((W-W_S-M)^\\top H(W-W_S-M))$ and the only data statistic either subproblem reads; its diagonal gives the per-input-channel scales $D=\\sqrt{\\operatorname{diag}(H)}$ (Wanda's $\\|X_j\\|_2$) that rescale the low-rank subproblem to unit diagonal, so no separate activation-norm statistic is needed; the rescaled Gram $D^{-1}HD^{-1}$ (unit diagonal) is formed once per linear and read by every Adam step.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "To construct the Hessian $\\mathbf{X}^\\top\\mathbf{X}$, we follow the approch of ... : we use 128 segments of 2048 each, randomly sampled from the first shard of the C4 training dataset ... $\\lambda = 0.01 \\operatorname{Tr}\\left(\\mathbf{H}\\right)$; default value in SparseGPT."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Decoder blocks are compressed in forward order and block $b$'s calibration inputs are the outputs of the already compressed blocks $1..b-1$ (paper: sequentially, layer by layer; code: harness seq_loop per decoder block, all 7 linears of block $b$ take inputs from the dense block $b$, then the 128 windows are re-run through the compressed block to feed block $b+1$; the compressed weight is stored as the dense sum $S+BA$ in fp16). Forces a serial schedule of 32 blocks; a block takes 562-772 s (mean 687 s, about 11.5 min) in our run, almost all of it the per-linear solver; the calibration passes and everything else outside the solver come to about 166 s of the 22,148 s. No extra passes beyond the one per block.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "we minimize ... sequentially, layer by layer. For a given layer $\\ell$, the input activation matrix $\\mathbf{X}$ ... is the output of the previous $\\ell - 1$ compressed layers (sparse plus low-rank) using $N$ calibration samples."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One hooked forward pass of each decoder block over the 128 x 2048-token C4 windows to accumulate every linear's input Gram (harness seq_loop with needs=('gram',)); the activations $X\\in\\mathbb R^{NL\\times d_{in}}$ are consumed on the fly and never stored, since both subproblems read only $H$ and its diagonal; no dense-output targets are kept because the objective is the quadratic form in $H$ around the dense weight.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "Given a set of $N$ calibration samples, the input activation matrix can be represented as $\\mathbf{X} \\in \\mathbb{R}^{NL \\times N_{\\text{in}}}$, where $L$ is the sequence length of an LLM. It corresponds to the output of the previous layer $\\ell - 1$."
+  }
+ ],
+ "data": {
+  "calibration": "128 segments of 2048 tokens randomly sampled from the first shard of the C4 training set, the SparseGPT set (paper) / our chain: the harness's 128 random 2048-token C4 train windows, seed 0; only their Gram matrices are kept.",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A harness must run a sequential block-by-block calibration loop over 128 x 2048 C4 windows that accumulates each linear's Gram $H=X^\\top X$, damp and Cholesky-invert it once per linear (keeping the upper factor of $H^{-1}$ and the diagonal-rescaled Gram), then drive an 80-iteration alternating loop per linear that re-runs a full SparseGPT OBS column sweep with that factor on the residual $W-BA$ (80 x $d_{in}$ column steps, the dominant cost) and 50 autograd Adam steps on two low-rank factor matrices against the rescaled Gram (4,000 steps per linear), about 6.2 h and 18 GB on one H100 for LLaMA-7B, before writing $S+BA$ back and propagating; no backward pass through the model, no stored activations or outputs, no SVD and no data beyond the calibration windows.",
+ "review": {
+  "dropped": [
+   "gradients — skeptic right: the only backward is autograd of the closed-form matrix quadratic inside each low_rank_adam step, which is the local-training computation itself (same steps, same cost, shared wall clock); no backward through any transformer layer, so a separate entry double-counts. Unlike C23, where the backward runs through entropies and a QR factor, here the gradient is one extra Gram matmul; that fact now sits in the local-training detail."
+  ],
+  "added": [],
+  "changed": [
+   "hessian-inverse — skeptic right (checked scale_sparsegpt_gd and sparsegpt_prune in code.py, Alg. 2 'Inverse the Hessian.' and 'Prune' with $H^{-1}$ inside the loop): the most expensive use is the 80 SparseGPT sweeps per linear that each run $d_{in}$ per-column solves with the upper factor of $H^{-1}$, the brief's expensive band and the same cost C1 SparseGPT gets for one sweep; cost moderate -> expensive, moved to second place, detail rewritten around the sweeps, the $D^{-1}HD^{-1}$ sentence moved to gram-hessian, Alg. 2 fragment added to the evidence.",
+   "iterative-solver — skeptic right: the timing sentence came from blocks 0-1 only. Recomputed from all 224 'hassle layer' lines of run.log: q/k/v/o 49-84 s (mean 69), gate/up 76-138 s (mean about 109), down 158-233 s (mean 194), 562-772 s per block (mean 687), solver total 21,982 s of 22,148 s; best AM iterate 79 on all 224 linears confirmed; added the down/q 2.8x and gate/q 1.6x ratios against the 7x and 2.7x the Adam matmul work predicts, labelled as an inference since the parts are not timed separately.",
+   "sequential-propagation — skeptic right: 'about 9.5 min each' replaced by the whole-run 562-772 s per block (mean 687 s) and the about 166 s spent outside the solver (22,148 - 21,982 s).",
+   "local-training — kept (tag, cost expensive, scope, evidence unchanged); detail fixes the skeptic's nit (a non-finite loss re-initialises A, B and Adam from the warm start at lr/10, not 'the step'), absorbs the closed-form-gradient fact from the dropped gradients entry, and replaces 'part of the iterative-solver measurement' with a FLOP-based estimate of roughly 10 % of the run (about 30-45 min, 20-30x the 85 s Wanda run), so expensive still holds; now placed after hessian-inverse.",
+   "gram-hessian — kept; only gained the sentence that the rescaled Gram $D^{-1}HD^{-1}$ is formed once per linear and read by every Adam step (moved from hessian-inverse, where it was not an inverse).",
+   "training.what — added that each Adam step is one fp32/TF32 quadratic evaluation and gradient on a $d_{out}\\times d_{in}$ matrix; level local unchanged (skeptic agrees)."
+  ]
+ }
+}

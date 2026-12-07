@@ -1,0 +1,19 @@
+{
+ "id": "C23",
+ "short": "DenoiseRotator",
+ "competes": [
+  "per column block"
+ ],
+ "optimiser": [
+  "OBS (SparseGPT-type)",
+  "gradient training"
+ ],
+ "output": "extra parameters",
+ "how": "One threshold per block of 128 columns over all rows, block by block (SparseGPT-style), so rows can differ. It rotates the weights before pruning.",
+ "notes": {
+  "competes": "",
+  "solver_class": "gradient descent / Adam + greedy OBS with weight update"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

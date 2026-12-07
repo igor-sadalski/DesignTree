@@ -1,0 +1,49 @@
+{
+  "id": "C30",
+  "short": "MaskPro",
+  "author": "claude-harness",
+  "source": "papers/MaskPro/arxiv_text.tex, Sec. 3.1 (Eq. 1), Sec. 4.1-4.2 (Eq. 4-12, Algorithm 1)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Poses N:M sparsity as combinatorial minimisation of the expected loss over masks with N kept weights per group of M, weights frozen, then relaxes it to learning per-group categorical distributions sampled N times without replacement.",
+    "quote": "More specifically, we can formulate the semi-structured sparsity as the following combinatorial optimization problem:",
+    "problem": "$\\min_{m}\\ \\mathbb E_{\\xi\\sim\\mathcal D}\\,[f(m\\odot w,\\xi)] \\;\\text{s.t.}\\; m_i\\in\\{0,1\\}^{M},\\ \\|m_i\\|_1=N\\ \\forall i$",
+    "variables": "binary mask $m$, relaxed to softmax logits $\\pi$ of one categorical distribution per group; weights frozen",
+    "objective": "expected language-model loss on calibration minibatches; relaxed: $\\mathbb E_{m\\sim p(m|\\pi)}\\mathbb E_{\\xi}[f(m\\odot w,\\xi)]$",
+    "constraints": "strict N:M per group of M consecutive weights (2:4 here); no weight update",
+    "scope": "whole model",
+    "problem_class": "mask learning (2:4)",
+    "symbols": "$w$: flattened frozen weights; $m_i$: mask of the $i$-th group of $M$ consecutive weights; $f$: loss; $\\xi$: minibatch; $\\pi$: logits; $p(m|\\pi)$: probability of $N$-way sampling without replacement; $\\delta$: moving-average residual; $C$: logit magnitude",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 1",
+      "paper_latex": "\\label{objective}\n\\mathbf{m}^\\star=\\mathop{\\arg\\min}_{\\mathbf{m}=\\left\\{\\mathbf{m}_i|\\mathbf{m}_i\\in\\mathcal{S}^{N:M}\\right\\}}\\mathbb{E}_{\\xi\\sim\\mathcal{D}}\\left[f(\\mathbf{m}\\odot \\mathbf{w},\\xi)\\right],",
+      "renamed": "\\mathbf{m} -> m, \\mathbf{m}_i -> m_i, \\mathbf{w} -> w, \\mathcal{D} -> \\mathcal D; \\mathbb{B}^{1\\times M} -> \\{0,1\\}^{M}",
+      "differences": "Objective identical (E_{xi~D}[f(m o w, xi)]). Our line writes a bare min over m where Eq. 1 writes m^* = argmin (the optimal mask m^* is dropped). Our constraint 's.t. m_i in {0,1}^M, ||m_i||_1 = N for all i' spells out the paper's set m_i in S^{N:M} using the definition S^{N:M} = {m_i in B^{1xM} : ||m_i||_1 = N} given in the sentence right after Eq. 1 (Sec. 3.1), not inside the equation itself.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Minimises the relaxed expected loss over the logits with a forward-only policy gradient whose reward is the loss residual against an initial mask minus a moving-average tracker; the final mask keeps the top-N logits per group.",
+    "quote": "We propose an enhanced policy gradient that substitutes the raw loss in standard policy gradients with per-minibatch loss residuals.",
+    "solver_class": "policy gradient",
+    "steps": [
+      "Initial mask $m_0$ from a one-shot method (SparseGPT 2:4); logits $\\pi_0=C\\,m_0$.",
+      "Each step: sample $N$ of $M$ per group without replacement from $\\mathrm{softmax}(\\pi_i)$; forward a minibatch.",
+      "$\\pi\\leftarrow\\pi-\\eta\\,(f(m_t\\odot w,\\xi)-f(m_0\\odot w,\\xi)-\\delta)\\,\\nabla\\log p(m_t|\\pi)$.",
+      "$\\delta\\leftarrow\\alpha\\delta+(1-\\alpha)\\,$residual; at the end keep the top-$N$ logits of each group."
+    ],
+    "exactness": "approximate",
+    "gap": "Stochastic policy gradient on a nonconvex relaxation for a finite budget from an initial mask; local, sampled solution, and top-$N$ rounding of the logits is not guaranteed optimal."
+  },
+  "note": "Chain: $m_0$ from SparseGPT 2:4 on the pruned stream; the code precomputes the baseline losses $f(m_0\\odot w,\\xi)$ on 16 fixed 32x128 C4 batches, updates $\\delta$ before the logit step (Alg. 1: after) and pads SparseGPT groups with fewer than 2 nonzeros to 2; 2:4 only.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: the relaxation and policy-gradient equations are Eq. 4-12, not 4-10",
+      "note: 'applies masks to the original dense weights' is also what the paper does (frozen w); replaced by the true code differences (fixed 16 batches, tracker update order, padding of SparseGPT groups)"
+    ]
+  }
+}

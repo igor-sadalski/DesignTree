@@ -1,0 +1,46 @@
+{
+  "id": "C31",
+  "short": "OATS",
+  "author": "claude-harness",
+  "source": "papers/OATS/arxiv_text.tex, Abstract, Sec. 2 (Eq. 1, Alternating Thresholding, Alg. 1-2, Incorporating Outlier Information, OATS Parameters)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper poses compression of each weight matrix as Robust PCA: approximate the input-norm-scaled weight by a sparse plus a low-rank matrix in Frobenius norm, with rank and nonzero budgets set by the compression rate.",
+    "quote": "compresses the model weights by approximating each weight matrix as the sum of a sparse matrix and a low-rank matrix. Prior to the decomposition, the weights are first scaled by the second moment of their input embeddings, so as to ensure the preservation of outlier features recently observed in large transformer models.",
+    "problem": "$\\min_{S,L} \\|WD - S - L\\|_F^2 \\;\\text{s.t.}\\; \\mathrm{rank}(L) \\le r,\\ \\|S\\|_0 \\le k$, then $\\hat W = (S + L)D^{-1}$",
+    "variables": "sparse term $S$ and low-rank term $L$ of each scaled layer weight",
+    "objective": "Frobenius error between the input-scaled weight $WD$ and $S + L$ (weight space, not layer outputs)",
+    "constraints": "rank $r$ and nonzeros $k$ from compression rate $\\rho$ and rank ratio $\\kappa$ so that $k + r(d_{out}+d_{in}) = (1-\\rho)d_{out}d_{in}$; $S$ sparse layer-wise, row-wise or n:m",
+    "scope": "per layer",
+    "problem_class": "sparse + low-rank decomposition",
+    "symbols": "$D = \\sqrt{\\mathrm{diag}(X^\\top X)}$: input second-moment scaling; $X$: layer calibration inputs; $S$: sparse term; $L$: low-rank term; $r$: rank; $k$: nonzeros of $S$; $\\rho$: compression rate; $\\kappa$: rank ratio",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "unnumbered display in Sec. 2.3 (Incorporating Outlier Information): the D-scaled 'alternative optimization problem' to Eq. 1 (eqn:rpca); plus the unnumbered display W_compressed = (S+L)D^{-1} four lines later in the same subsection",
+      "paper_latex": "\\min_{\\mS, \\mL \\in \\mathbb{R}^{d_{out} \\times d_{in}}} \\| \\mW \\mD - \\mS - \\mL \\|_F^2 \\; \\text{ s.t. } \\; \\text{Rank}(\\mL) \\leq r, \\; \\|\\mS\\|_0 \\leq k.",
+      "renamed": "\\mS -> S, \\mL -> L, \\mW -> W, \\mD -> D, \\text{Rank} -> \\mathrm{rank}; the domain subscript \\mS, \\mL \\in \\mathbb{R}^{d_{out} \\times d_{in}} under \\min is dropped (same variables); \\hat W stands for \\mW_{\\text{compressed}}",
+      "differences": "The objective and both constraints are, term by term, the unnumbered D-scaled display of Sec. 2.3 (Eq. 1 eqn:rpca is the same problem without \\mD). Our one-liner appends 'then \\hat W = (S + L)D^{-1}', which is the separate display '\\mW_{\\text{compressed}} =  (\\mS + \\mL)\\mD^{-1},' four lines later in the same subsection (also Alg. 2, line 'W <- (L + S)D^{-1}'). Nothing else added or dropped; the optimisation part alone would be 'copied'.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "OATS runs alternating thresholding on the scaled weight: a truncated SVD for the low-rank term, then hard-thresholding of the residual for the sparse term, repeated a fixed number of iterations, block by block on compressed-model inputs.",
+    "quote": "OATS first scales the weights by the second moment of their input embeddings prior to applying an alternating thresholding algorithm.",
+    "solver_class": "alternating minimisation",
+    "steps": [
+      "Collect $D = \\sqrt{\\mathrm{diag}(X^\\top X)}$ from inputs through already compressed blocks; set $r, k$ from $\\rho, \\kappa$.",
+      "Repeat $N$ times: $L = \\mathrm{TruncatedSVD}(WD - S, r)$.",
+      "$S = \\mathrm{HardThreshold}(WD - L, k)$, keeping the largest-magnitude entries (row-wise in our chain).",
+      "Return $\\hat W = (S + L)D^{-1}$ and propagate calibration data through the compressed block."
+    ],
+    "exactness": "approximate",
+    "gap": "Alternating projections on the non-convex rank/L0 problem reach a local solution after a fixed number of iterations; the weight-space objective only proxies the output error."
+  },
+  "note": "Our chain uses the row-wise hard-threshold variant; its rank ratio $\\gamma$ plays the role of the paper's $\\kappa$.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": []
+  }
+}

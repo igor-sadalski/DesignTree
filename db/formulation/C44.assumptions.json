@@ -1,0 +1,142 @@
+{
+ "id": "C44",
+ "short": "ISC",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Layer output error stands in for loss",
+   "text": "Each weight matrix is pruned to minimise the unweighted squared error $\\|WX-\\hat WX\\|_2^2$ between dense and pruned outputs on calibration inputs (Eq. 1); this layer-wise error, not the cross-entropy loss, is what the mask and the OBS update optimise.",
+   "kind": "explicit",
+   "evidence": "the objective is to ensure that the optimally pruned weights $W^*$ satisfy equation \\eqref{eq:eq1}, where $X$ is the input data used for calibration purpose",
+   "consequence": "If the loss weighs some output channels or tokens far more than others, a matrix with small reconstruction error can still raise perplexity sharply, and the ISC mask optimises the wrong target.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Hessian trace measures matrix sensitivity",
+   "text": "A matrix's sensitivity is the curvature trace of the cross-entropy loss at the dense weights (paper: the per-element average $sen_{i,j}=\\frac1n\\mathrm{Tr}(H)_{i,j}$, Eq. 9; chain: the unnormalised $|\\mathrm{tr}(\\nabla^2_p\\mathcal L_{\\mathcal C}(\\theta))|$, ranked together with the RMSNorm vectors). It ignores the weights actually removed, curvature across weights and how much the OBS update repairs, and the absolute value treats a trace lowered by negative curvature of the generally indefinite cross-entropy Hessian like a positive one.",
+   "kind": "explicit",
+   "evidence": "For each weight matrix, we select the average trace of the Hessian as its sensitivity $sen$",
+   "consequence": "Matrices are ranked by mean (in the chain, size-weighted) curvature rather than by the loss their pruning causes, so the $11008\\times4096$ MLP matrices (2.7 times the weights of the $4096\\times4096$ attention matrices) gain rank by size alone and high-curvature matrices whose removed weights are small or easily compensated are spared, while low-curvature matrices that lose large weights are pruned harder."
+  },
+  {
+   "label": "Sparsity linear in sensitivity rank",
+   "text": "Only the rank of a matrix's sensitivity matters: Algorithm 1 spreads the per-matrix sparsities evenly over $[p-\\alpha,p+\\alpha]$ in rank order, so the gap between two matrices' sparsities is fixed by their positions in the ranking, not by how different their sensitivities are.",
+   "kind": "explicit",
+   "evidence": "We rank the sensitivity of the weight matrices, then assign a corresponding sparsity to each one, ensuring that the overall sparsity of this mixed sparsity approach equals a pre-defined overall sparsity level $p$.",
+   "consequence": "When sensitivities are skewed (Fig. 2: value and down projections stand out) the most sensitive matrices are spared by at most $\\alpha$ and the error concentrates there; when sensitivities are nearly equal the rule imposes spurious differences of up to $2\\alpha$.",
+   "tree_id": "Q965"
+  },
+  {
+   "label": "Matrix errors add, no interaction",
+   "text": "Eq. 1 is posed one matrix at a time and Eq. 9 gives each matrix its own sensitivity (the layer-level variant simply sums them), so the loss increase of the pruned model is treated as the sum of independent per-matrix contributions.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 1 and the sensitivity $sen_{i,j}$ of Eq. 9 are defined per weight matrix, and layer-level sensitivity is obtained by 'sum the sensitivities of all weight matrices in the same layer'; nothing in the formulation couples the pruning of one matrix to another.",
+   "consequence": "If errors of consecutive matrices compound (or cancel) through the residual stream, the per-matrix optimum and the rank-based allocation are not the model-level optimum and perplexity rises more than the matrix errors suggest.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Dense-model curvature predicts large removals",
+   "text": "The sensitivity of Eq. 9 is the loss curvature at the dense weights, computed once before any block is pruned, yet it decides whether a matrix loses about $p-\\alpha$ or $p+\\alpha$ (40-60 % at $p=0.5$) of its weights. This presumes the second-order expansion around the dense model stays accurate for perturbations that large.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 7 and Eq. 9 evaluate $\\mathrm{Tr}(H)$ only at the dense model (I44 computes $\\tau_p$ on $\\theta$ before block 1 is pruned), and Algorithm 1 maps it directly to sparsities in $[p-\\alpha,p+\\alpha]$; the paper never bounds the higher-order terms of the loss change when half of a matrix is removed.",
+   "consequence": "If higher-order terms dominate at 50 % removal (and more so at the high sparsities of Fig. 3), the dense-model trace misorders the matrices and the allocation spares the wrong ones.",
+   "tree_id": "P2"
+  },
+  {
+   "label": "C4 calibration windows represent test text",
+   "text": "The reconstruction inputs $X$ of Eq. 1 come from 128 random 2048-token C4 windows and the chain's Hessian trace from just one of them (I44, $N_w=1$), while quality is judged on WikiText2, PTB and zero-shot tasks as well as C4 validation text, so the calibration statistics must match the evaluation distribution.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3.1 only states the data ('These segments are randomly selected from the first partition of the C4 dataset') and that no task-specific data is seen; the paper never argues that C4 activations or curvature match the evaluation text.",
+   "consequence": "If the calibration distribution misses features that matter at test time, both the masks and the sensitivity ranking are tuned to the wrong inputs and the gain over SparseGPT need not carry over.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Dense model is a stationary point",
+   "text": "Using the Hessian trace alone as the loss change from perturbing a matrix drops the first-order term $\\nabla\\mathcal L^\\top\\delta$, which requires the dense weights to be at a stationary point of the calibration loss (the OBD assumption the sensitivity inherits).",
+   "kind": "implicit",
+   "evidence": "implicit: the sensitivity of Eq. 9 is built only from $\\mathrm{Tr}(H)$, the curvature of the loss, and Sec. 2.3 defines it as 'the degree to which perturbations in model weights would affect the output error' with no gradient term; this is OBD's second-order model, which assumes zero gradient.",
+   "consequence": "If the gradient on the calibration text is not negligible for some matrices, their loss change is first-order and the trace ranking misorders them, so the mixed allocation protects the wrong matrices.",
+   "tree_id": "P3"
+  }
+ ],
+ "solution": [
+  {
+   "label": "OBD plus OBS saliency ranks weights",
+   "text": "The mask is chosen by $ISC=w_m^2(H_{mm}+1/[H^{-1}]_{mm})$ (Eq. 6), the unweighted sum of the uncompensated OBD error and the compensated OBS error, presumed to rank weights better than either alone although neither the sum nor its weighting follows from Eq. 1. In the paper's form the OBD term is always the larger ($H_{mm}[H^{-1}]_{mm}\\ge1$, so ISC lies within $(1,2]$ times OBD), while the chain's code scores $w_{ij}^2((H_k)_{jj}+1/U_{jj})$ with $H_k^{-1}=U^\\top U$, whose two terms scale differently ($\\propto c$ and $\\propto\\sqrt c$ under $H\\to cH$).",
+   "kind": "explicit",
+   "evidence": "We show that fusing the two criteria of OBS and OBD yields a better option for selecting the weights to be pruned, as observed in our experiments.",
+   "consequence": "The OBD term prices an uncompensated error that is never incurred, because OBS compensation is always applied, so the mask spares weights the update could repair cheaply and drops ones it repairs less well; in the chain's $1/U_{jj}$ form the OBD/OBS weighting also changes from channel to channel and layer to layer with the activation scale and the $2/N$ factor, with no tuning.",
+   "tree_id": "Q966"
+  },
+  {
+   "label": "One Hutchinson probe ranks matrices reliably",
+   "text": "The trace of Eq. 7 is estimated once on the dense model by $\\frac1N\\sum_i z_i^\\top Hz_i$; the chain's code uses a single Rademacher probe $v$ over all of $\\theta$ on a single calibration window, so $v_p^\\top(Hv)_p$ also carries zero-mean cross-block terms $v_p^\\top H_{pq}v_q$. This noisy estimate must still preserve the rank order of the 224 linear matrices of LLaMA-7B (288 tensors in the code).",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 7 approximates $\\mathrm{Tr}(H)$ by $\\frac1N\\sum_i z_i^\\top Hz_i$ without giving $N$ or an error bound (Sec. 2.3 says only that Hutchinson is used 'for efficient approximation'), and Algorithm 1 uses only the rank of the result; I44 uses $N_p=1$ Rademacher probe on $N_w=1$ window.",
+   "consequence": "If the one-probe, one-window error (including the cross-block terms) is comparable to the gaps between matrices' traces, their ranks and hence sparsities flip with the probe seed and part of the allocation is noise."
+  },
+  {
+   "label": "Greedy saliency mask near joint optimum",
+   "text": "Inside each matrix, weights with the lowest ISC are pruned by thresholding at the matrix's sparsity $s_\\ell$ and then compensated; weights that are individually cheap to remove are presumed jointly cheap, with nothing bounding the gap to the best mask at that sparsity.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 2.1 selects 'the weight elements associated with the smallest $p\\%$ (sparsity level) of $\\varepsilon_m$' and Sec. 2.2 replaces $\\varepsilon_m$ by ISC; no result relates this per-weight thresholding to the joint minimiser of Eq. 1 under the sparsity constraint.",
+   "consequence": "If removing several individually cheap weights that share correlated inputs is expensive together, the mask is far from optimal and the OBS update cannot repair it.",
+   "tree_id": "Q2"
+  },
+  {
+   "label": "Suffix-only OBS compensation loses little",
+   "text": "The paper writes the full-row update $\\delta W_m=-\\frac{w_m}{[H^{-1}]_{mm}}H^{-1}_{:,m}$ (Eq. 3), but the chain follows the released SparseGPT-style code: columns are swept in index order and column $j$ is compensated only by columns $j+1,\\dots,d_{in}$ through the Cholesky factor $U$, which must give up little compensation capacity.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 3 and 'We also apply error compensation following the approach in \\ref{sec:methodology_mask}' never mention column order or restricted updates; the suffix sweep (nodes 44.2-44.3, inherited from SparseGPT) is the code's choice.",
+   "consequence": "Weights pruned late in the column order have few columns left to absorb their error, so the reconstruction is worse than exact per-row regression for the same mask and sensitive late features bear the loss.",
+   "tree_id": "Q3"
+  },
+  {
+   "label": "Block-wise masks at the matrix's sparsity",
+   "text": "The mask is selected once per 128-column block from the already-updated weights and every block of matrix $\\ell$ is pruned to exactly $s_\\ell$; the frozen block mask must track how earlier updates shift ISC, and block-uniform sparsity must cost little.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper prunes 'the smallest $p\\%$' of a matrix with no mention of blocks; the code (D44) masks $\\lfloor s_\\ell d_{out}|B_b|\\rfloor$ weights per block and freezes the mask during the block's updates.",
+   "consequence": "If updates inside a block change the saliency, or if a matrix's sensitive input features cluster in a few blocks, those blocks still lose $s_\\ell$ of their weights and the error concentrates there.",
+   "tree_id": "Q5"
+  },
+  {
+   "label": "Damped Gram from 128 windows is faithful",
+   "text": "$H=XX^\\top$ built from 128 calibration windows and damped by 1 % of its mean diagonal (code) is treated as a well-conditioned, faithful curvature for both the ISC score ($H_{mm}$ and $1/[H^{-1}]_{mm}$) and the OBS update.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 2.1 uses $H^{-1}$ of $H=XX^T$ with no damping or sample-size discussion, and Sec. 3.1 only reports 'we utilized 128 2048-token segments'; the damping $\\lambda_k I$ and its inclusion in $H_{jj}$ come from the released code (I44).",
+   "consequence": "Too little damping makes $H^{-1}$ unstable on wide layers; too much biases both ISC terms towards plain magnitude and the compensation towards zero, so the ISC ranking changes with $\\lambda$.",
+   "tree_id": "R2"
+  },
+  {
+   "label": "Pruned-stream inputs for later blocks",
+   "text": "Decoder blocks are pruned in order and the inputs $X$ of block $b$ come from the already pruned blocks $1,\\dots,b-1$ (code), so each matrix is reconstructed against activations that include upstream pruning error, taken to be closer to the deployed model than the dense activations.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper never says whether $X$ in Eq. 1 is computed by the dense model or by the partly pruned one; the implementation (I44) feeds the pruned stream, which presumes upstream error is better absorbed than ignored.",
+   "consequence": "If upstream errors shift activations away from what the dense matrix expects, every matrix is fitted to a drifting target and error accumulates through depth.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "Interval half-width 0.1 transfers everywhere",
+   "text": "The paper gives a single typical half-width $\\alpha=0.1$ (the chain's code uses 0.1 at $s=0.5$) and reports no per-model or per-sparsity value and no study of $\\alpha$. The same spread of matrix sparsities is therefore presumed to suit LLaMA, LLaMA2 and Baichuan at 7B-13B and the higher sparsities of Fig. 3.",
+   "kind": "explicit",
+   "evidence": "For example, the typical value for sparsity interval's half-width $\\alpha$ is 0.1.",
+   "consequence": "If the best spread of sparsities differs by model or grows with $p$, a fixed $\\alpha=0.1$ either caps how much a sensitive matrix can be spared or over-prunes robust ones, and the reported gain over SparseGPT is specific to the tested setting."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Mean of matrix sparsities equals overall sparsity — skeptic right: the record's problem imposes $\\sum_\\ell s_\\ell n_\\ell=s\\sum_\\ell n_\\ell$ and chain 44.1/D44 add the shift $s-\\frac1{N_{lin}}\\sum_m\\tilde s_m n_m$ (about +0.022 in I44), so this design's model sparsity equals $s$ whatever the matrix sizes; the unweighted-mean issue and its unfair-comparison consequence belong to the paper's Algorithm 1 and experiments, not to the chain."
+  ],
+  "added": [
+   "Dense-model curvature predicts large removals (P2) — skeptic right: Eq. 7/9 and I44 evaluate the trace only on the dense $\\theta$ before block 1 is pruned, yet Algorithm 1 turns it into 40-60 % removals (line 147: 'falls within the interval [0.4, 0.6]'); the paper never bounds the higher-order terms, and the inherited P2 (Taylor remainder negligible, C1/1.1) says the same thing. It is distinct from the stationary-point item (first-order term)."
+  ],
+  "relabelled": [
+   "Hessian trace per weight measures sensitivity -> Hessian trace measures matrix sensitivity — skeptic right (reworded, still explicit with the verbatim line-109 sentence): the chain ranks the unnormalised $|\\mathrm{tr}(\\nabla^2_p\\mathcal L_{\\mathcal C})|$ with the RMSNorm vectors in the pool (chain paper_vs_code), so the text now states both forms up front and the consequence names the size bias ($11008\\times4096$ vs $4096\\times4096$, 2.7x) and the absolute value of an indefinite cross-entropy Hessian ('under cross-entropy loss', line 99).",
+   "Few Hutchinson probes rank matrices reliably -> One Hutchinson probe ranks matrices reliably, explicit -> implicit — skeptic right: line 99 only says Hutchinson is used 'for efficient approximation'; the paper never gives $N$, an error bound or a rank-preservation claim. Text now names I44's one Rademacher probe over all of $\\theta$ on one window and the zero-mean cross-block terms $v_p^\\top H_{pq}v_q$ it adds.",
+   "OBD plus OBS saliency ranks weights — consequence corrected (skeptic right on the maths): under $H\\to cH$ both $H_{mm}$ and $1/[H^{-1}]_{mm}$ scale by $c$, so the paper's Eq. 6 is scale-free, and $H_{mm}[H^{-1}]_{mm}\\ge1$ makes OBD the larger term; the scale dependence exists only in the chain's code form, where $1/U_{jj}\\propto\\sqrt c$ against $(H_k)_{jj}\\propto c$. Label, evidence (line 32) and Q966 kept.",
+   "Interval half-width 0.1 transfers everywhere — text reworded, still explicit (skeptic right): grep finds $\\alpha$ only at line 146 ('the typical value ... is 0.1') and in Algorithm 1, so the paper never says which $\\alpha$ each experiment used; the text no longer claims 0.1 was reused for every model and sparsity, only that one typical value is given and presumed to suit all.",
+   "C4 calibration windows represent test text — text corrected (skeptic's small fix accepted): the chain takes the Hessian trace on a single C4 window (I44, $N_w=1$), not on all 128; C4 validation text added to the evaluation sets (line 185). Kind, evidence and P1 kept."
+  ]
+ }
+}

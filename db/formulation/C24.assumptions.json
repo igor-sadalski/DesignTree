@@ -1,0 +1,129 @@
+{
+  "id": "C24",
+  "short": "DuoGPT",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Dense output is the right target",
+      "text": "Each row of the pruned layer, fed the activation-sparsified inputs $\\hat X$, must reproduce the dense model's output $w\\tilde X$ on dense inputs; the dense-sparse residual $r = w(\\tilde X-\\hat X)$ is treated as an error that re-weighting the kept weights should cancel, not as a property of the sparse network to keep.",
+      "kind": "explicit",
+      "evidence": "Given $\\tilde{\\bn{X}}$ as the dense output from the dense model, the target becomes $||(\\Delta\\bn{ w} + \\bn{w})\\hat{\\bn{X}} - \\bn{w}\\tilde{\\bn{X}}||^{2}_F$.",
+      "consequence": "If the best dual-sparse network is not the one that mimics the dense outputs layer by layer (downstream layers could adapt instead), the row-wise fit spends its weight budget chasing an unnecessary target.",
+      "tree_id": "Q365"
+    },
+    {
+      "label": "Static update cancels per-token residual",
+      "text": "The residual $r=w(\\tilde X-\\hat X)$ changes from token to token with the entries the per-token top-$k$ zeroes, and it carries the drift of the already-pruned upstream layers; one static $\\Delta w$ fitted by least squares on $\\hat X$ is presumed to cancel most of it, the part outside the row space of $\\hat X$ being small.",
+      "kind": "explicit",
+      "evidence": "we extend the Optimal Brain Compression (OBC) framework~\\citep{frantar2023sparsegpt} to compensate for runtime errors introduced by activation sparsity",
+      "consequence": "If the zeroed entries vary strongly across tokens (high $p^x$, deep layers with large upstream drift), the irreducible residual dominates and the update chases calibration-specific noise instead of lowering the loss."
+    },
+    {
+      "label": "Same magnitude top-k sparsifier at test",
+      "text": "The activation mask zeroes the $p^x$ fraction of smallest-$|x|$ entries of each token at every linear layer, ranked by $|x|$ alone and fixed before (not jointly with) the weight mask; the same operator produces the calibration $\\hat X$, hence $H$ and $r$, and runs at evaluation.",
+      "kind": "explicit",
+      "evidence": "we enforce that each column of the input has a sparsity level of $\\mathtt{p^x}$. Activations are pruned based on their absolute magnitude on the fly.",
+      "consequence": "If small-$|x|$ entries hit large-norm weight columns, or test-time zeroing differs from the calibration operator, the kept weights are tuned to an error the deployed model does not make."
+    },
+    {
+      "label": "Uniform sparsity levels in every layer",
+      "text": "Both sparsity levels are preset and identical in every layer, $p^x$ for activations and $p^w$ for weights (50 %/50 % in the chain), so neither the per-layer allocation of activation sparsity nor that of weight sparsity is a decision variable of the problem.",
+      "kind": "explicit",
+      "evidence": "we investigate a simpler  setting in which uniform sparsity is applied across all transformer layers.",
+      "consequence": "Layers that are more sensitive to zeroed activations or weights take the same cut as robust ones, so a non-uniform allocation at the same overall sparsity could reach lower loss for the same SRAM traffic."
+    },
+    {
+      "label": "Layer output error stands for loss",
+      "text": "The unweighted squared Frobenius error of each linear layer's output against the dense stream, summed over rows and calibration tokens, stands in for the model's loss increase; minimising it layer by layer in forward order is presumed to keep perplexity low.",
+      "kind": "explicit",
+      "evidence": "converts dense weight matrices $\\bn{W}$ to a sparse one $\\hat{\\bn{W}}$ through a calibration process to preserve model performance",
+      "consequence": "A layer with small output error can still raise perplexity if the loss depends on a few channels or tokens that the unweighted Frobenius norm weighs like all the others."
+    },
+    {
+      "label": "C4 activations represent test text",
+      "text": "The pairs $(\\hat X, \\tilde X)$ collected on 128 random 2048-token C4 training windows, including which activations get zeroed, are taken to represent the activations and residuals the pruned model meets on WikiText2 and the zero-shot tasks.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. lagrangian is posed on $\\hat X$ and $\\tilde X$ from the C4 calibration windows while the model is judged on WikiText2 and zero-shot tasks; the paper never argues that C4 activation magnitudes, sparsity patterns and residuals match those at test time.",
+      "consequence": "If activation magnitudes or sparsity patterns differ on the evaluation text, the row updates cancel residuals that never occur at test and the pruned model degrades there."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Residual decomposes per input channel",
+      "text": "In the score for column $p$ and in the update, the row residual $r = \\sum_j w_j\\Delta X_{j,:}$ is replaced by its single-channel term $w_p\\Delta X_{p,:}$ (Eq. 7's $a_p - b_p + 2c_p$ and the matrix $D$), so residual information evolves only through the already-updated $W_{:,p}$ and is never recomputed.",
+      "kind": "explicit",
+      "evidence": "with the only approximation being the decomposition of $\\bn{R}$—the pruning score remains a faithful surrogate to $\\mathcal{L}$, ensuring a close approximation to the exact closed-form solution.",
+      "consequence": "If cross-channel residual contributions dominate, the score ranks weights by the wrong residual error and the compensation $w_{ij}P_{j,j+1:}$ over- or under-corrects, which is why the code has to damp these terms.",
+      "tree_id": "Q366"
+    },
+    {
+      "label": "Fixed column order, shared Hessian",
+      "text": "All rows are swept over columns in one fixed order (descending $H_{jj}$, act-order) with a single shared inverse $H^{-1}$ and compensation restricted to the not-yet-processed suffix, instead of each row's own optimal removal order with its own updated inverse; this is assumed to cost little accuracy.",
+      "kind": "explicit",
+      "evidence": "The key insight is to process all rows in parallel by iterating through columns in a fixed order, rather than strictly following the optimal pruning order.",
+      "consequence": "Rows whose cheapest weights sit late in the order prune them with few columns left to compensate, and the shared inverse ignores per-row mask differences, so the reconstruction error exceeds the per-row optimum of the closed-form update.",
+      "tree_id": "Q367"
+    },
+    {
+      "label": "Score-picked mask decoupled from updates",
+      "text": "The mask of each 128-column block is fixed from the score $S$ on the current weights before any weight in the block is removed, decoupling mask selection from the OBS and residual updates; refreshing once per block is assumed to capture how earlier updates shift which weights are cheap.",
+      "kind": "explicit",
+      "evidence": "assume that all weights to be pruned have already been selected, i.e., a fixed pruning mask $\\bn{M}^\\text{w}$ is provided.",
+      "consequence": "If the updates inside a block change which weights are cheap, the frozen mask removes weights that have become important and the score's claimed adaptivity is lost.",
+      "tree_id": "Q5"
+    },
+    {
+      "label": "Every 128-column block equally sparse",
+      "text": "Algorithm 1 zero-masks exactly the $p^w$ fraction of each $n\\times B$ block ($B=128$) of act-ordered columns, so weight sparsity is forced to be equal across column blocks of a layer instead of being set by one layer-wide threshold on $S$; this lost freedom is assumed to cost little accuracy.",
+      "kind": "explicit",
+      "evidence": "Given lazy batch and mask selection block size $B$, each consecutive $B$ columns will be $\\mathtt{p^w}$ sparse.",
+      "consequence": "Because act-order puts the high-$H_{jj}$ channels in the first blocks, they must drop as many weights as the low-curvature blocks, so zeros cannot move to where they are cheapest and the reconstruction error exceeds that of a layer-wide mask.",
+      "tree_id": "Q4"
+    },
+    {
+      "label": "Residual scale alpha = 0.125 transfers",
+      "text": "The chain, following the released code, multiplies the residual score terms $a-b+2c$ and the residual update matrix $D$ by a fixed $\\alpha = 0.125$ that the paper's Eq. 7 and Algorithm 1 do not contain; this one constant is assumed to be the right strength for every layer, model family and sparsity level.",
+      "kind": "implicit",
+      "evidence": "implicit: chain steps 24.3 and 24.4 scale the residual terms by $\\alpha$ whereas the paper's Eq. 7 and Algorithm 1 have no such factor; nothing in the paper calibrates or justifies the value.",
+      "consequence": "Too large an $\\alpha$ lets the single-channel residual approximation over-correct and destabilise the sweep, too small reduces DuoGPT to SparseGPT on sparse inputs, and the best value may differ per model and sparsity."
+    },
+    {
+      "label": "Damped sparse-input Gram stays faithful",
+      "text": "$H=\\hat X\\hat X^\\top+\\lambda I$, built from inputs whose per-token top-$k$ zeroes some channels on almost every token, is assumed invertible after damping (0.1 of the mean diagonal in the paper, 0.01 plus a dead-channel guard in the code) without distorting the OBS step or the terms that divide by the Cholesky diagonal ($1/L_{jj}^2$, $c$).",
+      "kind": "explicit",
+      "evidence": "The dampening ratio for the Hessian is set to 0.1 for numerical stability.",
+      "consequence": "Too little damping gives tiny $L_{jj}$ that blow up $c$ and the updates; too much makes $H^{-1}$ near-isotropic so the score and updates fade toward magnitude pruning.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "Single-weight errors rank joint mask",
+      "text": "The score $S_{:,p}$ is the loss of removing weight $p$ alone with the rest of its row intact; masking the lowest-$S$ fraction presumes that weights which are individually cheap to remove are also jointly cheap.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 7 scores each weight by its single-removal loss $\\mathcal{L}_p$ and Algorithm 1 masks the lowest $p^w$ fraction per block; the paper's efficiency, adaptivity and fidelity criteria ask the score to match $\\mathcal{L}_p$, never that a set of low-$\\mathcal{L}_p$ weights is jointly cheap.",
+      "consequence": "Weights on correlated input channels that are each cheap to drop can be expensive to drop together, and the OBS update cannot repair a mask chosen that way.",
+      "tree_id": "Q2"
+    },
+    {
+      "label": "128 windows estimate residual statistics",
+      "text": "The statistics $H$, $\\Delta X\\hat X^\\top$ and $a = \\mathrm{diag}(\\Delta X\\Delta X^\\top)$ estimated from 128 windows of 2048 tokens are assumed accurate enough for the residual correction in every layer; the paper checks this only on LLaMA-2-7B.",
+      "kind": "explicit",
+      "evidence": "The results demonstrate that at least 128 calibration samples provide reasonable performance for our calibration procedure.",
+      "consequence": "With fewer windows or larger hidden sizes the cross term $\\Delta X\\hat X^\\top$ is noisy and the residual correction fits sampling noise; the paper's own sweep shows perplexity worsening below 128 samples."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Weight zeros spread evenly across rows — it concerns the spMspV SRAM-traffic and speed claim, which the paper reports as an empirical finding ('Empirically, however, we found that incorporating activation sparsity ... helps distribute weight sparsity more uniformly across rows'); the loss-preserving reconstruction model neither needs nor constrains it, and the chain measures only perplexity, not the efficiency stage."
+    ],
+    "added": [
+      "Every 128-column block equally sparse — explicit in the Algorithm 1 caption ('each consecutive $B$ columns will be $\\mathtt{p^w}$ sparse', grep -F: 1 hit), and the chain's D24 node already carries tree assumption Q4 ('Every contiguous block of $B$ input channels in a layer has the same fraction $s$ of zero weights'), which the draft left out; it is distinct from the per-layer uniform levels (formulation) and from Q5's within-block staleness."
+    ],
+    "relabelled": [
+      "Residual small and recoverable -> Static update cancels per-token residual — the old evidence came from the proof of Theorem 1 (App., where it only justifies bounding $\\|r\\hat X^\\top\\|^2$), a stage the chain does not run, and said nothing about the row space of $\\hat X$; the text now says one static $\\Delta w$ must cancel a token-varying residual that also carries upstream pruning drift ($\\hat X$ is 'the output from the previously pruned layer', Sec. 4.2), with main-text evidence from the introduction (grep -F: 1 hit).",
+      "Per-token magnitude sparsifier fixed at test -> Same magnitude top-k sparsifier at test — removed the TEAL-transfer clause (the paper's test-time compatibility experiment, 'our method is agnostic to how activation sparsity is induced', which the chain does not run: it uses the same per-token top-$k$ at calibration and evaluation); added that entries are ranked by $|x|$ alone and the activation mask is fixed before the weight mask, as the chain's pre-hooks do.",
+      "Layer output error stands for loss (label kept, reworded) — removed 'their errors are presumed not to interact': $\\hat X$ comes from the already-pruned stream while the target stays dense, so each layer is asked to absorb upstream error by design; evidence switched to the Sec. 3 fragment that ties the layer-wise calibration to model performance (grep -F: 1 hit).",
+      "Damped sparse-input Gram stays faithful (label kept, reworded) — corrected the claim that $b$ divides by $L_{pp}$: $b=\\mathrm{diag}(UU^\\top)$ has no such division, only the SparseGPT term $1/L_{jj}^2$ and $c=\\mathrm{diag}(Q)\\oslash\\mathrm{diag}(L)$ do (Sec. 4.3); named the near-dead-channel risk of per-token top-$k$ inputs that the code's dead-channel guard (chain I24 specifics) addresses."
+    ]
+  }
+}

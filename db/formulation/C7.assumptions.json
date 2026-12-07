@@ -1,0 +1,143 @@
+{
+ "id": "C7",
+ "short": "DSnoT",
+ "status": "final",
+ "author": "claude-harness",
+ "source": "papers/DSnoT/arxiv_text.tex, Sec. 3 (Eq. 1-3, Alg. 1), Sec. 4.1, Sec. 4.4, Appendix (robustness); chain C7 (7.1, 7.2, D7, I7) with inherited trunk ids from C1/C2",
+ "formulation": [
+  {
+   "label": "Unweighted output error stands for loss",
+   "text": "The pruned model's quality is taken to be the unweighted $\\ell_2$ discrepancy between dense and sparse outputs (Eq. 1), with every output coordinate and calibration token counting equally, as a stand-in for the language-modelling loss; no gradient or Hessian of the loss enters.",
+   "kind": "explicit",
+   "evidence": "with the objective of achieving minimal discrepancy between the output of the sparse and dense models",
+   "consequence": "If the loss is not equally sensitive to every output coordinate and token, a mask with a smaller output error can still have a higher perplexity, as the paper's own criteria ablation shows: 'pruning weights that could bring the most reduction in reconstruction error actually led to a significant performance decrease' (11.24 against 10.72).",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Layers reconstructed independently",
+   "text": "The whole-model discrepancy is replaced by one reconstruction problem per linear layer, each solved on its own; interactions between the pruning errors of different layers are ignored and only the inputs are passed forward.",
+   "kind": "explicit",
+   "evidence": "it is more practical to formalize LLM pruning as a layer-wise reconstruction problem",
+   "consequence": "Errors that cancel or amplify across layers are invisible to the per-layer objective, so per-layer improvements need not add up to a better model.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Calibration tokens represent test text",
+   "text": "The error $\\Delta$ and all channel statistics are measured on the $N\\times L$ tokens of 128 random C4 segments, assumed to represent the WikiText-2 and zero-shot inputs on which the pruned model is evaluated.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 1 is evaluated on the calibration activations $\\mathbf A\\in\\mathbb R^{C_{in}\\times NL}$ drawn from C4 (Sec. 4.1), while the result is judged on WikiText-2 perplexity and six zero-shot tasks; the paper only remarks that unlimited swaps over-fit the calibration data.",
+   "consequence": "A mask tuned to the calibration distribution lowers the calibration error but not the test perplexity; the paper's own over-fitting observation (Fig. 3) is this failure mode.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Mask is the only decision",
+   "text": "Although Eq. 1 is written as $\\min_{M,W}$, the kept weights stay at their dense values; the reconstruction error is to be reduced by re-selecting the support alone, without any weight update.",
+   "kind": "explicit",
+   "evidence": "strips weights updating in DST and keeps the pruning-and-growing by converting the optimization objective to the reconstruction error of each weight row",
+   "consequence": "When the remaining error is mostly due to the values of the kept weights (correlated inputs, outlier channels), no mask swap can remove it and a weight update of the SparseGPT kind would be needed."
+  },
+  {
+   "label": "Small perturbation around a dense optimum",
+   "text": "Measuring a mask only by the size of the dense-versus-sparse output deviation tracks the loss only if the dense model sits at a minimum of the calibration loss (no first-order term) and the pruning perturbation is small enough for a quadratic picture. DSnoT is applied mainly at 60 % sparsity, where neither is obviously true.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 1 scores a mask only by $\\|\\Delta\\|_2$ and the paper never relates it to the loss; the main results (Table tab:main_results) are at 60 % sparsity, where Wanda raises LLaMA-7B WikiText perplexity from 5.68 to 10.69 (Table tab:robust), far from a small perturbation.",
+   "consequence": "At high sparsity the loss change is no longer governed by the squared output error, so lowering the reconstruction error can stop paying off in perplexity.",
+   "tree_id": "P2"
+  },
+  {
+   "label": "Same pruning rate in every layer",
+   "text": "Every linear layer of every decoder block is pruned to the same rate $p$ (embedding and classification head excluded), so the single constraint $1-\\|M\\|_0/(C_{out}C_{in})=p$ is applied layer by layer.",
+   "kind": "explicit",
+   "evidence": "a uniform sparsity is imposed for all layers with the first embedding layer and the final classification head skipped",
+   "consequence": "If layers differ in sensitivity, a uniform rate over-prunes the fragile ones and the refinement cannot move budget between layers to compensate.",
+   "tree_id": "Q1"
+  },
+  {
+   "label": "Each row keeps its initial budget",
+   "text": "Eq. 1 constrains only the layer total $\\|M\\|_0$, but every row keeps the $(1-p)C_{in}$ non-zeros of its initial Wanda row mask, because each grow is paired with a prune in the same row.",
+   "kind": "explicit",
+   "evidence": "we need to select another weight for pruning in order to maintain a fixed sparsity rate",
+   "consequence": "Rows whose error is dominated by a few outlier channels cannot borrow budget from easier rows, so the equal per-row count caps the attainable reconstruction gain.",
+   "tree_id": "Q7"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Mean row error stands for its norm",
+   "text": "The grow and prune criteria and the stopping test act only on the signed mean error $\\mathbb E[\\Delta_r]=\\sum_{k:M_{r,k}=0}W_{r,k}\\,\\mathbb E[A_k]$, driven towards zero, whereas Eq. 1 asks for a small $\\|\\Delta_r\\|_2$ and $\\|\\Delta_r\\|_2^2=NL(\\mathbb E[\\Delta_r]^2+\\mathrm{Var}_t(\\Delta_r))$ has a token-variance term that is never targeted. The sign of this mean, estimated from $128\\times 2048$ calibration tokens, is also taken to be stable under resampling of the calibration set.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 2 and Eq. 3 branch on the sign of $\\mathbb E[\\Delta_r]$ and Alg. 1 updates $\\Delta_r$ by adding and subtracting $W_{r,k}\\mathbb E[A_k]$; the code stops at $|\\mathbb E[\\Delta_r]|<\\epsilon$. On resampling, the paper only reports the perplexity spread over 5 calibration seeds ('The variance across random seeds is very low, suggesting the stability of'), not the stability of the mask or of the swap signs.",
+   "consequence": "A row can reach zero mean error while its token-wise errors stay large with opposite signs, and near zero the sign that sets each swap's direction is sampling noise, so the loop can stop with no real gain or even raise $\\|\\Delta_r\\|_2$ relative to the Wanda mask."
+  },
+  {
+   "label": "Greedy swaps from Wanda mask near optimum",
+   "text": "Starting from the Wanda mask, at most $T$ one-for-one swaps per row, each picked by the current sign of the mean error from pre-sorted lists, are assumed to reach a mask close to the best support at fixed weights; no joint re-selection is ever tried.",
+   "kind": "implicit",
+   "evidence": "implicit: Alg. 1 grows index $i$ (Eq. 2) and prunes index $j$ (Eq. 3) one pair at a time from the mask produced by an existing criterion; the code scans the initial pruned and kept sets once with two pointers and never revisits a swapped weight.",
+   "consequence": "If the Wanda mask is far from a good support, or a good mask needs several coordinated swaps, the greedy loop stalls at a nearby local optimum or stops after $T$ cycles with little improvement."
+  },
+  {
+   "label": "Input channels act independently",
+   "text": "Every grow and prune decision is priced from the chosen channel's own statistics $\\mathbb E[A_k]$, $\\mathrm{Var}(A_k)$, $\\|A_k\\|_2$, as if input channels were uncorrelated on the calibration set (a diagonal Gram matrix); the covariance between the swapped channels and the remaining row error is never computed.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 2 and Eq. 3 score weight $k$ from channel $k$ alone, but the change in $\\|\\Delta_r\\|_2^2$ from a swap also contains the cross terms $W_{r,k}\\langle A_k,\\Delta_r\\rangle$ and $W_{r,i}W_{r,j}\\langle A_i,A_j\\rangle$; the variance of the new row error likewise depends on $\\mathrm{Cov}(A_k,\\Delta_r)$, not on $\\mathrm{Var}(A_k)$; the starting Wanda mask (chain node 2.1) already assumes a diagonal input Gram matrix.",
+   "consequence": "With correlated channels, a swap that per-channel statistics rate as good can raise the true row error, and the variance term misjudges how stable the revival is.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Mean over variance ranks regrowth",
+   "text": "The pruned weight whose expected contribution $W_{r,k}\\,\\mathbb E[A_k]$ counters the row error, divided by the channel variance $\\mathrm{Var}(A_k)$ (code: $\\mathrm{Var}^{\\gamma}$, $\\gamma=1$), is assumed to give the most reliable error reduction across tokens. The paper's argument names the variance of the weight's influence, $W_{r,k}^2\\mathrm{Var}(A_k)$, but the score divides by $\\mathrm{Var}(A_k)$ only, so it grows linearly in $W_{r,k}$ and as $1/\\mathrm{Var}(A_k)$ rather than like a signal-to-noise ratio.",
+   "kind": "explicit",
+   "evidence": "if the influence of weight on $\\Delta_r$ exhibits high variance across different inputs, restoring it may not result in stable error reduction",
+   "consequence": "Channels with a tiny variance but a small mean get regrown first and reduce little, while high-variance outlier channels that would cut the error most are never revived.",
+   "tree_id": "Q19"
+  },
+  {
+   "label": "Wanda score prices the pruned weight",
+   "text": "Among kept weights whose mean contribution opposes the row error, the one with the smallest $|W_{r,k}|\\,\\|A_k\\|_2$ is removed, assuming this Wanda score measures its removal cost so the swap lowers the mean error without losing an outlier-channel weight.",
+   "kind": "explicit",
+   "evidence": "we mandate that the selected weights should also contribute positively towards the reduction of reconstruction error when being pruned",
+   "consequence": "If the Wanda score does not measure what removing the weight costs the row's output, each swap can raise $\\|\\Delta_r\\|_2$ even as the mean falls; the paper's ablation shows the price matters, since pruning by Eq. 2 instead of Eq. 3 gives 10.84 against 10.22.",
+   "tree_id": "Q20"
+  },
+  {
+   "label": "Early stop avoids calibration overfit",
+   "text": "Halting a row once $|\\mathbb E[\\Delta_r]|<\\epsilon=0.1$ or after $T=50$ cycles, with the one-pass pointer scan, is assumed to stop before the mask over-fits the calibration tokens and to prevent cycling (the paper motivates $T$ itself only as a guard for rows that never reach $\\epsilon$). This one setting, picked on LLaMA-7B pruned by Wanda at 60 % sparsity, is used in all experiments, for every layer, model and sparsity.",
+   "kind": "explicit",
+   "evidence": "most likely due to over-fitting of calibration data",
+   "consequence": "Too large an $\\epsilon$ or too small a $T$ leaves rows unrefined while no stop over-fits the calibration set; since $\\epsilon$ is in units of $W\\cdot\\sum_t A_t$, a layer with a different error scale lands in the wrong regime.",
+   "tree_id": "Q21"
+  },
+  {
+   "label": "Attention layers carry the gain",
+   "text": "The chain refines only the q/k/v/o projections and leaves the MLP layers at their Wanda mask (code default skip_layer = mlp), assuming most of the reconstruction gain lies in the attention projections.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper applies Alg. 1 to every linear layer; the released code and our chain skip the feed-forward layers by default, so the MLP masks, which hold about two thirds of the weights, are never refined.",
+   "consequence": "If MLP rows have the larger reconstruction error, most of the attainable gain is left on the table and the result stays close to plain Wanda.",
+   "tree_id": "Q22"
+  },
+  {
+   "label": "Pruned-prefix inputs match deployment",
+   "text": "Blocks are refined in forward order, and the inputs $A$ of block $b$ with their channel means, variances and norms come from the calibration set pushed through the already pruned and refined blocks $1,\\dots,b-1$, with block $b$ itself still dense (so the output projection sees the dense query/key/value path); these inputs are assumed closer to the deployed sparse model than dense activations.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 4.1 only says each layer is fine-tuned in a progressive manner, mostly following SparseGPT/Wanda; the code (I7) feeds block $b$ the calibration set pushed through the already pruned blocks $1,\\dots,b-1$ (block $b$ itself still dense) and computes $\\mathbb E[A_k]$, $\\mathrm{Var}(A_k)$, $\\|A_k\\|_2$ from those inputs.",
+   "consequence": "Statistics taken on the wrong input distribution misjudge the sign of $\\mathbb E[\\Delta_r]$ and the regrowth ranking, and errors of early blocks propagate into every later block's decisions.",
+   "tree_id": "R1"
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Unstructured mask is the target — skeptic right: in this paper 'fine-grained' includes N:M ('dedicated fine-grained sparse patterns, such as \\textit{N:M} sparsity', Related Work), a plain weight count is the base problem itself, and the consequence concerned the N:M variant, which chain C7 (D7/I7, unstructured per row) does not run.",
+   "128 windows fix the channel statistics — kept in substance but folded into 'Mean row error stands for its norm' (stability of the calibration mean's sign) to stay at 8 solution items after adding Q6; as the skeptic asked, its evidence is now the appendix seed-robustness sentence ('The variance across random seeds is very low, suggesting the stability of'), with the note that only the perplexity spread was measured."
+  ],
+  "added": [
+   "Input channels act independently — skeptic right: Eq. 2/3 price each swap from channel k's own mean, variance and norm and ignore the cross terms of the true row-error change; on the chain path (pseudocode '# 2.1, Q6, 7.1'), so tree_id Q6.",
+   "Small perturbation around a dense optimum — skeptic right: the output-discrepancy objective tracks the loss only near a stationary dense model under a small perturbation (tree_id P2, also covers P3); the paper never says so and works at 60 % sparsity, where Wanda moves LLaMA-7B from 5.68 to 10.69 perplexity (tab:robust)."
+  ],
+  "relabelled": [
+   "Pruned-prefix inputs match deployment — explicit -> implicit: 'fine-tune each layer in a progressive manner' only says layers are processed in sequence, not that statistics come from the pruned prefix; the evidence now cites the code (I7), and the text notes that block b itself is still dense; tree_id R1 kept.",
+   "Unweighted output error stands for loss (was 'Layer output error stands for loss') — reworded to P5's content only (unweighted l2 discrepancy, as the line 113 sentence is about the whole model), leaving the per-layer split to 'Layers reconstructed independently'; the consequence now quotes the criteria ablation (11.24 against 10.72).",
+   "Each row keeps its initial budget (was 'Rows decouple with fixed per-row count') — skeptic right: row decoupling is exact once each row has its own budget, so the assumption is the fixed per-row count (Q7); the evidence is now the verbatim 'maintain a fixed sparsity rate' sentence."
+  ]
+ }
+}

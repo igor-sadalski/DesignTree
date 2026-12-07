@@ -1,0 +1,15 @@
+{
+ "problem": "$\\min_{\\tilde C} \\|W - \\mathrm{iHWT}(\\tilde C)\\|_F$ s.t. $\\|\\tilde C_u\\|_0 \\le \\lfloor\\kappa n_u\\rfloor$ for each sub-band $u$",
+ "inputs": "$W$ only (no data); $\\kappa$",
+ "output": "$\\tilde C$",
+ "assembly": "$\\hat W = \\mathrm{iHWT}(\\tilde C)$ (dense)",
+ "kind": "extra parameters / not a mask on W",
+ "base_pruner": null,
+ "same_problem_as": null,
+ "score": "$\\|\\Delta W\\|_F$ (no data)",
+ "score_variables": "wavelet coefficients $\\tilde C_\\ell$; $\\hat W_\\ell = \\mathrm{iHWT}(\\tilde C_\\ell)$",
+ "score_constraints": "$\\|\\tilde C_{\\ell,u}\\|_0 \\le \\lfloor\\kappa n_u\\rfloor$ for each sub-band $u$",
+ "removed": null,
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

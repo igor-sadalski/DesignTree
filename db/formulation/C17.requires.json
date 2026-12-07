@@ -1,0 +1,76 @@
+{
+ "id": "C17",
+ "short": "ARMOR",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "local",
+  "what": "Per linear layer, joint Adam (lr $10^{-4}$) on the block-diagonal wrappers $A$, $B$ and the dense core $W'$ against the closed-form $\\mathrm{diag}(XX^\\top)$-weighted proxy loss with the rest of the model frozen: 20,000 iterations in the paper (sequential gradient descent with $\\beta$-smoothness step sizes in the convergence proof), at most 10,000 iterations with patience-100 early stopping in our port (all 224 LLaMA-7B linears ran the full 10,000 in our run); no data passes through the model during the optimisation and no global fine-tuning or distillation.",
+  "evidence": "In practice, we replace these sequential steps with a joint Adam ... optimization that updates $A$, $B$, and $W'$ simultaneously / the compression is completed in a single pass over the network's layers without any global retraining"
+ },
+ "quantities": [
+  {
+   "tag": "local-training",
+   "where": "solution",
+   "detail": "Joint Adam (lr $10^{-4}$) on $(A, B, W')$ of every linear layer independently against the layer proxy loss $\\sum_{ij}(\\bar W_{ij}-[A(W'\\odot M)B]_{ij})^2\\|X_j\\|_2^2$ (our port divides it by $\\sum_{ij}\\bar W_{ij}^2\\|X_j\\|_2^2$): 20,000 iterations in the paper, up to 10,000 with patience 100 (rtol $10^{-6}$, atol $10^{-8}$) in our port. Each iteration forms $A(W'\\odot M)B$ with two batched $128\\times128$ block-diagonal products over the full $d_{out}\\times d_{in}$ matrix, then the three gradients of the proxy loss with respect to $A$, $B$ and $S=W'\\odot M$ (closed form in our port, code: gradients(); autograd on the layer loss in the official code, the paper's 'one forward/backward pass per iteration'; no backward pass through the model or over the calibration tokens) and the Adam update; only $\\bar W$ and the $d_{in}$ vector $h$ enter. Measured on our H100 run: 28,157 s (7.8 h) for LLaMA-7B, peak 16.7 GB (results/ARMOR__llama-7b__2of4__sp50__seed0.json), against minutes for Wanda; the patience test never fired, all 224 linears ran the full 10,000 iterations (runs/ARMOR__llama-7b__2of4__sp50__seed0/run.log), about 12.6 ms per iteration on average with the sparse-core step included.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "For optimization, we used a learning rate of $10^{-4}$ for ADAM, and ran for 20,000 iterations."
+  },
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "The alternating block coordinate descent loop per layer: after every Adam step a greedy sparse-core step runs in all $(d_{out}d_{in})/b^2$ block pairs in parallel (1,024 for a $4096\\times4096$ LLaMA-7B projection, 2,752 for the $4096\\times11008$ MLP matrices at $b=128$): recompute the residual $R=A(W'\\odot M)B-\\bar W$ and $\\nabla_S\\mathcal L$ (closed form, code: core_step), sample one 4-group per pair with probability proportional to its $\\ell_1$ gradient norm, remove it from the residual, and solve six $2\\times2$ weighted least squares $(B_C\\,\\mathrm{diag}(h)\\,B_C^\\top+\\lambda I)^{-1}f_C$ (Cholesky, $\\lambda=10^{-9}$) to pick the 2-of-4 support with the lowest loss and its values. Repeated for all $T$ iterations; the passes are over weight-sized matrices and $h$, never over $X$, and no layer Hessian $XX^\\top$ or its inverse is formed.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "algorithm that alternates between updating the continuous parameters $A,B,W'$ and the sparse core $W'\\odot M$"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per input channel $j$ the diagonal of $XX^\\top$, $\\|X_j\\|_2^2$ over all calibration tokens (code: $h_j=\\frac{2}{n_{tok}}\\sum_t x_{j,t}^2$ accumulated in fp64, cast to fp32, non-positive or non-finite entries replaced by the mean of the valid ones): one vector of length $d_{in}$ per linear layer, computed once and reused in the NoWag-P initial mask (top-2 of $\\bar W_{ij}^2\\|X_j\\|_2^2$ per 4-group), in every loss and gradient evaluation and as $\\mathrm{diag}(h)$ inside each least-squares Gram.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "weights the squared Frobenius norm by the magnitude of the corresponding input activations, which focuses the optimization on preserving weights that are most influential for the given calibration data"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One calibration forward pass of the dense model (paper: 128 SlimPajama samples; our port: 128 random 2048-token C4 train windows, seed 0) through the decoder blocks in order with a hook on every nn.Linear that accumulates $\\sum_t x_{j,t}^2$ on the fly. The stream stays dense: each block is run with its original weights before its layers are compressed and the compressed weights are written back afterwards (code: prune_model), so the block-input hidden states of the 128 windows are held in two buffers (code: core.capture_inputs, inps/outs of $128\\times2048\\times4096$, about 2.1 GB each in fp16, pinned host memory with act_device cpu as in our run) and advanced one block at a time; the per-linear inputs $X$ are never stored (hooks only accumulate $\\sum_t x_{j,t}^2$), and the pruned model is never re-forwarded.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "This loss quantifies the approximation error using a small calibration dataset"
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "The paper's calibration set is 128 SlimPajama-627B samples of 4096 tokens for Llama-2 (524K tokens) or 8192 tokens for Llama-3 / Qwen (1.05M tokens), 2-4x the usual 128 x 2048-token budget; the paper's own ablation finds under 1 % perplexity change down to 16 samples, and our port uses the standard 128 x 2048 C4 windows.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "By default, we use 128 samples from the SlimPajama-627B dataset, with sample length = 4096 for Llama-2 and 8192 for Llama-3 and Qwen models. This amounts to 524.29K and 1.049M tokens respectively."
+  }
+ ],
+ "data": {
+  "calibration": "paper: 128 samples of SlimPajama-627B, 4096 tokens each for Llama-2 (8192 for Llama-3, Qwen 2.5 and Qwen 3) / our chain: 128 random 2048-token C4 train windows, seed 0, statistics of the dense model",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A harness must run one hooked dense-model calibration forward pass (two block-input buffers, no stored per-linear inputs) to get each linear layer's input-channel squared norms (the diagonal of $XX^\\top$), then for every layer independently drive a long alternating loop (10,000-20,000 iterations) of joint Adam steps on $128\\times128$ block-diagonal wrappers plus a dense core, using closed-form or layer-local autograd gradients of the weight-space proxy loss, and a parallel greedy sparse-core step per block pair (gradient-weighted 4-group sampling, six $2\\times2$ weighted least squares via Cholesky); no layer Hessian or inverse, no backward pass through the model, no sequential propagation and no global training, but 7.8 h for LLaMA-7B on our H100 run instead of minutes.",
+ "review": {
+  "dropped": [
+   "gradients — accepted after re-checking code.py and the paper: the only gradients are of the per-layer weight-space proxy loss with respect to $A$, $B$ and $S$ (code: gradients(), three block-diagonal products of a $d_{out}\\times d_{in}$ matrix), with no backward pass through the model or over calibration tokens. Their Adam use is the local-training loop. Their other use, the $\\ell_1$ group norm of $\\nabla_S\\mathcal L$ as the sampling weight, is in the iterative-solver detail. A separate entry counted the same T-iteration loop twice and would suggest model backprop. One correction to the skeptic: a layer-local backward does run in the official code ('one forward/backward pass per iteration', paper Sec. 3.2), and the local-training detail now says so."
+  ],
+  "added": [],
+  "changed": [
+   "local-training — replaced the inconsistent run-time sentence ('48 ms per iteration' from the TIMEOUT comment and '5-9 h' from the DEVIATIONS estimate; 48 ms x 10,000 x 224 linears is about 30 h) with the measured 28,157 s (7.8 h) and 16.7 GB peak from results/ARMOR__llama-7b__2of4__sp50__seed0.json. Added how the gradients are computed (closed form in our port, autograd on the layer loss in the official code, no backward through the model). Did NOT adopt the skeptic's 'patience-100 early stopping ends most layers well before 10,000 iterations': run.log shows all 224 linears stopped at 10,000 iterations (about 12.6 ms per iteration on average).",
+   "forward-activations — 'the activations are never stored' was false: core.capture_inputs keeps the 128-window block-input hidden states in two $128\\times2048\\times4096$ buffers (about 2.1 GB each in fp16, pinned host memory with act_device cpu as in our run), swapped block by block. Only the per-linear inputs $X$ go unstored.",
+   "activation-norms — kept as the skeptic said; renamed the token count from $M$ to $n_{tok}$ in $h_j$ so it no longer clashes with the mask $M$ (skeptic nit).",
+   "iterative-solver — kept as the skeptic said; replaced 'about $10^3$ block pairs per layer' with the exact 1,024 / 2,752 for LLaMA-7B at $b=128$, and tied the $\\nabla_S\\mathcal L$ recompute to code: core_step, since the gradients entry is dropped.",
+   "training.what and harness_summary — added that our LLaMA-7B run used the full 10,000 iterations on every linear and took 7.8 h; the summary now says the gradients are layer-local and that two block-input buffers are held."
+  ]
+ }
+}

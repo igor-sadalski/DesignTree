@@ -1,0 +1,47 @@
+{
+  "id": "C3",
+  "short": "Magnitude",
+  "author": "claude-harness",
+  "source": "papers/Magnitude/arxiv_text.tex, Abstract, Sec. 3 (Learning Connections in Addition to Weights), Sec. 4 (threshold choice)",
+  "formulation": {
+    "stated": "none",
+    "summary": "Our reading: the paper poses no optimisation problem; it states the goal of keeping only the important connections without accuracy loss and takes small absolute weight value as the sign of an unimportant connection.",
+    "quote": "we describe a method to reduce the storage and computation required by neural networks by an order of magnitude without affecting their accuracy by learning only the important connections.",
+    "problem": "$\\hat W_\\ell = W_\\ell \\odot \\mathbf{1}(|W_\\ell| > \\tau_\\ell)$ (pruning rule only; the verbal goal is fewest connections with no accuracy loss)",
+    "variables": "binary mask of each layer, set by a per-layer threshold $\\tau_\\ell$",
+    "objective": "none written; implicit goal: as few connections as possible while keeping accuracy (after retraining)",
+    "constraints": "per-layer threshold $\\tau_\\ell$ (paper: quality parameter times the layer's weight standard deviation, tuned by layer sensitivity); unstructured",
+    "scope": "per layer (threshold per layer in the paper; uniform sparsity $s$ per linear layer in our chain)",
+    "problem_class": "importance score (no explicit problem)",
+    "symbols": "$W_\\ell$: dense weight of layer $\\ell$; $\\tau_\\ell$: pruning threshold of layer $\\ell$; $\\hat W_\\ell$: pruned weight",
+    "problem_source": {
+      "status": "ours",
+      "equation": null,
+      "paper_latex": null,
+      "renamed": null,
+      "differences": "The paper writes no pruning equation. Its only two equations (eq_param: C_i = N_i N_{i-1}; eq_dropout: D_r = D_o \\sqrt{C_{ir}/C_{io}}) rescale the dropout ratio for retraining. The pruning rule is prose only: 'All connections with weights below a threshold are removed from the network' (Sec. 3) and 'The pruning threshold is chosen as a quality parameter multiplied by the standard deviation of a layer's weights' (Sec. 4). Our one-liner writes that prose as a mask: the indicator, the Hadamard product and the symbol tau_ell are ours.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "The paper zeroes every connection whose absolute weight falls below a per-layer threshold, then retrains the surviving weights, optionally repeating prune and retrain; no proof of optimality is given.",
+    "quote": "All connections with weights below a threshold are removed from the network",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Train the dense network normally to learn which connections are important.",
+      "Score each weight by $|W_{ij}|$ and remove those below the layer threshold $\\tau_\\ell$ (in our chain: the $s$ fraction with smallest $|W_{ij}|$ per layer).",
+      "Paper only: retrain the remaining sparse weights, and iterate prune + retrain to reach higher sparsity."
+    ],
+    "exactness": "heuristic",
+    "gap": "Magnitude is a proxy for importance; no loss is minimised by the mask choice, and accuracy is recovered by retraining rather than by the pruning step."
+  },
+  "note": "Our chain ports only the one-shot pruning step: per-layer uniform sparsity $s$ by sorting $|W_{ij}|$, no retraining, no std-based threshold or per-layer sensitivity tuning.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "scope: 'per weight' -> 'per layer' (paper threshold and chain sorting are both per layer)"
+    ]
+  }
+}

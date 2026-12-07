@@ -1,0 +1,146 @@
+{
+  "id": "C22",
+  "short": "DSF",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Two sparse factors beat one",
+      "text": "Replacing each weight matrix by a product $AB$ of two sparse factors with a shared budget $\\|A\\|_0+\\|B\\|_0\\le z$ is taken to approximate $W$ better than one sparse matrix with $z$ nonzeros, even though a plain sparse matrix needs an extra identity factor in this form.",
+      "kind": "explicit",
+      "evidence": "the double sparse representation represents the original dense matrix much better than an ordinary sparse matrix with the same number of non-zeros",
+      "consequence": "If a layer is best approximated by a plain sparse matrix, the nonzeros spent on a near-identity $A$ are wasted and DSF reconstructs worse than ADMM or magnitude pruning at the same budget.",
+      "tree_id": "Q305"
+    },
+    {
+      "label": "Layer output error stands for loss",
+      "text": "Minimising the squared output error $\\|XW-XAB\\|_2^2$ of each linear layer on calibration inputs is taken as the goal, standing in for keeping the model's perplexity low; nothing in the objective says which outputs or tokens matter more for the loss.",
+      "kind": "explicit",
+      "evidence": "looking for sparse $A,B$ such that the reconstruction error $|| XW - XAB ||_2^2$ is minimized",
+      "consequence": "Layers or output directions to which the loss is insensitive get the same reconstruction effort as critical ones, so a low layer error can still coincide with a large perplexity increase.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Layer errors do not interact",
+      "text": "The network is treated as a set of separate layer problems, each preserving its own outputs on the calibration inputs; no term couples the factorisation error of one layer to the loss contribution of another.",
+      "kind": "explicit",
+      "evidence": "We extend it for the layer-wise pruning scenario where one wants to preserve layer behavior for a given set of calibration inputs.",
+      "consequence": "When layer errors interact, individually small reconstruction errors can add up to a much larger end-to-end error than the per-layer objectives suggest.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Same sparsity in every layer",
+      "text": "Every linear layer keeps the same total density of its two factors (50 %, 40 % or 30 % of the original weights), fixed beforehand rather than chosen by the method; only the split between the two factors varies with the layer's shape.",
+      "kind": "explicit",
+      "evidence": "this is the first time when a uniformly layer-wise pruned network has better perplexity than its dense counterpart ... One drawback of our solution is that individual layer-wise sparsities need to be determined manually beforehand",
+      "consequence": "Layers that tolerate sparsity poorly are pruned as hard as robust ones, so a non-uniform allocation at the same total size would give lower perplexity."
+    },
+    {
+      "label": "Nonzero count measures cost",
+      "text": "The constraint $\\|A\\|_0+\\|B\\|_0\\le z$ treats the total nonzero count as the cost of the layer, so two sparse factors with $z$ nonzeros are compared against one sparse matrix with $z$ nonzeros; the second mask and the second sparse kernel call are taken to be cheap.",
+      "kind": "explicit",
+      "evidence": "Note, that the total number of multiplications is $bz$, the same as in typical neural network pruning. ... Here, we argue that doing computation with two sparse matrices needs resources comparable to doing computation with one sparse matrix with the same total number of nonzeros.",
+      "consequence": "At equal nonzeros the DSF model is about 0.4 GiB larger and its layers 10-20 % slower, so the equal-$z$ comparison overstates the gain at equal storage or latency."
+    },
+    {
+      "label": "C4 windows represent test text",
+      "text": "The calibration input $X$ (128 windows of C4 training text) is taken to have the same input statistics as the text on which the pruned model is judged, so minimising $\\|XW-XAB\\|_2^2$ on C4 keeps WikiText-2 perplexity and zero-shot accuracy.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 4.3 minimises $\\|XW-XAB\\|_2^2$ on $X$ drawn from 128 C4 training windows (Sec. 5.1, Setup) while quality is read off WikiText-2 perplexity and seven zero-shot tasks; the paper only says it follows the Wanda/ADMM setup and never argues that C4 statistics transfer.",
+      "consequence": "If the test distribution activates input features that are rare in C4, their columns are scaled down and pruned, and the refit $B$ corrects errors the test text never shows.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Inner width equals the smaller side",
+      "text": "The first factor is square: $A$ is $n\\times n$ and $B$ is $n\\times m$ with $n\\le m$ the smaller side of $W$ (transposing $W$ otherwise), so the intermediate width equals the smaller layer dimension and is never widened or narrowed.",
+      "kind": "explicit",
+      "evidence": "Usually, we assume that $A$ is a matrix with shape $n \\times n$, $B$ is a matrix with shape $n \\times m$, and $n \\leq m$; if not, we transpose the matrix $W$.",
+      "consequence": "If a wider (more paths per nonzero) or narrower intermediate would approximate $W$ better at the same budget, the fixed square factor cannot express it."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Alternating ADMM nears the joint optimum",
+      "text": "Alternating between the two $L_0$-constrained least-squares subproblems, started from $A=I$ and $B$ = magnitude-pruned $W'$ (to half its budget in the chain, which also runs the $A$ step first where paper Alg. 1 runs $B$ first) and warm-started with the previous step's sparse factor and ADMM duals, is taken to reach a factorisation close to the joint optimum of a problem that is NP-hard even with fixed masks.",
+      "kind": "explicit",
+      "evidence": "we propose an efficient heuristic based on alternating minimization via ADMM that achieves state-of-the-art results",
+      "consequence": "If the alternation settles in a poor local optimum, $AB$ can end little better than its magnitude-pruned start, or worse than a single sparse matrix with the same nonzeros, so the second mask is pure cost.",
+      "tree_id": "Q308"
+    },
+    {
+      "label": "Few damped ADMM steps solve L0 regression",
+      "text": "Each inner subproblem (fix $A$, find $B$ with $\\|B\\|_0\\le z_b$) is solved by $m=5$ warm-started ADMM steps on the unit-norm-preconditioned fixed factor, re-choosing the support from the largest entries of $\\widehat W^{(k+1)}+U^{(k)}$ only in the first 2 steps, and is assumed to return a near-optimal sparse regression. Its first step inverts $A^TA+\\rho_0 I$ with the annealed $\\rho_0\\approx 0$ in early outer iterations (exactly 0 at the first in code), which the paper never discusses and the code keeps invertible only by a ridge of 1 % of the mean diagonal.",
+      "kind": "explicit",
+      "evidence": "This problem is just an $L_0$ constrained linear regression. We solve it using an iterative ADMM solver \\citet{boza2024fast} mentioned in preliminaries, which heuristically finds matrix mask and corresponding values. ... Instead of using $\\rho$ in the first iteration, we use smaller $\\rho_0$ (we use default $\\rho = 1$ in the remaining steps of ADMM).",
+      "consequence": "A support mis-chosen from the thresholded iterate, or a near-singular first step on a sparse factor with empty rows, is handed to the other factor's update, so the alternation converges to a worse point and the per-layer error stops falling with more outer iterations.",
+      "tree_id": "Q310"
+    },
+    {
+      "label": "Cubic annealing escapes local optima",
+      "text": "Lowering the first-step penalty to $\\rho_0=\\min(1,k/(n-3))^3$ in outer iteration $k$, with $n=40$ outer and $m=5$ inner iterations and $\\rho=1$ otherwise, is assumed to let the factors escape the local optima plain alternation falls into. The schedule and the 40x5 split were ablated on 25 %-density projections and the iteration count on Llama2-7B at 50 % density; that the same settings suit every layer, model and density is left unstated.",
+      "kind": "explicit",
+      "evidence": "We found that our algorithm is often quickly stuck in some local optima. To prevent that, we propose a simple annealing scheme. ... We also found that using more outer iterations ($n$) and fewer inner iterations ($m$) leads to better results.",
+      "consequence": "With a schedule mismatched to the layer, the early iterations either stay tethered to the magnitude-pruning start (no gain over single-matrix pruning) or drift so far that the warm start is wasted and the error rises.",
+      "tree_id": "Q309"
+    },
+    {
+      "label": "Hand-fixed factor densities are near-best",
+      "text": "The first factor gets a fixed density, 16 % for a square layer and 25 % for the smaller factor of a rectangular one (the Setup calls these sparsities; the code uses them as densities), and the other factor takes the rest. Its share of the nonzeros thus moves with the target (32 %, 40 %, 53 % for square layers at 50 %, 40 %, 30 % density; about 19 % for a 4096x11008 layer at 50 %), and this hand choice is assumed near-best everywhere.",
+      "kind": "explicit",
+      "evidence": "These allocations were determined manually in our experiments. In general, we found that it is beneficial to give one of the matrices approximately 1/3 of the nonzeros and 2/3 to the other one.",
+      "consequence": "If the paper's one-matrix ablation (best first-factor density slightly below half the target, on a 4096x4096 o_proj at 40 %) holds at other densities, the fixed 16 % under-feeds the square factor at 50 % and over-feeds it at 30 %, raising reconstruction error.",
+      "tree_id": "Q307"
+    },
+    {
+      "label": "Input norms suffice to pick masks",
+      "text": "For LLMs the masks of both factors are chosen on the projection of $W'_{ij}=\\|X_i\\|_2 W_{ij}$, i.e. the calibration Gram $X^TX$ is replaced by its diagonal throughout the alternating search; correlations between input features are assumed to matter little for which entries to keep.",
+      "kind": "explicit",
+      "evidence": "However, for the pruning of LLMs, we found that it is better to project the weight matrix multiplied by input feature norms.",
+      "consequence": "In layers with strongly correlated input features the diagonal-scaled projection misranks weights, and the finalisation can only refit values on the wrong supports.",
+      "tree_id": "Q306"
+    },
+    {
+      "label": "One global threshold per factor",
+      "text": "Inside every inner ADMM solve, each factor keeps its $z_a$ (or $z_b$) largest entries of $|\\widehat W+U|$ over the whole factor, with no per-row or per-output comparison group. Magnitudes of the column-normalised iterate are assumed comparable across rows and intermediate channels, so one cut spreads the nonzeros sensibly.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.1 and 4.2 say only that the inner solver heuristically finds the mask by dropping the smallest values of $W^{k+1}+U^{k}$ and never name a comparison group; chain D22 scores entries by $|(G+\\bar U)_{ij}|$ 'globally per factor' and code.py (find_other2) thresholds (B + U).abs().flatten().sort() over the whole factor.",
+      "consequence": "Some output columns or intermediate channels can be left with almost no nonzeros, cutting every path through $AB$ for them, and the finalisation cannot restore them because it keeps both masks fixed."
+    },
+    {
+      "label": "Refitting only B recovers correlations",
+      "text": "With both masks fixed, refitting only the output-side factor $B$ (the chain's $A_b$) by 20 ADMM steps on the true error $\\|XW-XAB\\|_2^2$ (a convex problem per output) is assumed to recover what the diagonal projection lost; $A$ is kept at its rescaled projection value because its Sylvester-type update is judged unnecessary for LLMs.",
+      "kind": "explicit",
+      "evidence": "We found that optimizing $A$ is only helpful for compressing vision models; we do not use it when compressing large language models.",
+      "consequence": "At high sparsity, where the paper notes finalisation matters most, an unrefit $A$ leaves reconstruction error that only a joint or $A$-side refit could remove.",
+      "tree_id": "Q311"
+    },
+    {
+      "label": "Sequential pruning on pruned inputs",
+      "text": "Decoder blocks are factorised in network order: all linear layers of block $b$ are fit on the calibration activations after the already factorised blocks $1..b-1$, with block $b$ itself still dense. The paper states only the sequential order and takes the input propagation from the Wanda/ADMM setup it follows.",
+      "kind": "explicit",
+      "evidence": "We use 128 calibration samples from the C4 training dataset \\citep{c4} and prune layers sequentially in order.",
+      "consequence": "Layers inside a block are fit to inputs from the block's still-dense earlier linears, so error from pruning its attention projections reaches its MLP uncompensated, and drift compounding over 32 or more blocks is invisible to the per-layer objective.",
+      "tree_id": "R1"
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Gram matrices invert stably — merged into 'Few damped ADMM steps solve L0 regression' (Q310, whose chain text already covers ridge-damping) to keep 8 solution items. The skeptic is right that the $(X^TX+\\rho I)$ half is no risk: after unit-norm preconditioning the diagonal is 1 and $\\rho=1$ (Sec. 3.1; code.py finalize also normalises $B\\Sigma B^T$ and adds $I$), so eigenvalues are at least 1. The real risk is the factor Gram $A^TA+\\rho_0 I$ with the annealed $\\rho_0\\approx 0$, which code.py covers only by the 1 % ridge (find_other2 lines 47 and 52). The '128-window Gram is representative' clause is dropped because the C4 item covers representativeness, and with 128x2048 tokens against $d\\le 11008$ the Gram is full rank."
+    ],
+    "added": [
+      "One global threshold per factor — the skeptic is right: code.py thresholds (B + U).abs().flatten().sort() over the whole factor, and chain D22 says 'globally per factor', while the paper never names a comparison group. Its claim that the ADMM pruning DSF builds on uses Wanda's per-output selection cannot be checked in arxiv_text.tex, so it is left out of the evidence."
+    ],
+    "relabelled": [
+      "Layers are separate fixed-budget problems -> Layer errors do not interact — its budget half duplicated 'Same sparsity in every layer', and the old quote ('we fix the number of non-zero entries in each layer') supports only that half. Now restricted to non-interaction of layer errors, with the verbatim 'preserve layer behavior' sentence (Sec. 1) and tree_id P4.",
+      "Hand-set 1/3-2/3 split is near-best -> Hand-fixed factor densities are near-best — the code fixes a 16 %/25 % first-factor density (nza = n^2 * asp), so the budget share moves with the target (32/40/53 % for square layers at 50/40/30 %, about 19 % for 4096x11008 at 50 %). The consequence is now conditional because the 'slightly less than half' ablation is a single 4096x4096 o_proj at 40 % (Fig. abla2).",
+      "Few ADMM steps solve L0 regression -> Few damped ADMM steps solve L0 regression — absorbs the conditioning of the first step with annealed $\\rho_0\\approx 0$ and the 1 % ridge, plus the precision that the support is refreshed only in the first $T_{mask}=2$ of 5 steps. Kept explicit: the solver choice is stated verbatim, and the text marks the conditioning part as something the paper does not discuss.",
+      "Layer output error stands for loss — tree_id P5 added. It is inherited through the C1/S1 branch point (S1 sits on C22's path; same practice as the C2/C3 finals). Content is unchanged.",
+      "C4 windows represent test text — tree_id P1 added, inherited from C1 node 1.1, which sits above the C1/S1 branch point. It moves above 'Inner width equals the smaller side', which is now listed last as low priority.",
+      "Same sparsity in every layer — the evidence now leads with the verbatim 'uniformly layer-wise pruned' sentence (Sec. 5.1) and the text says the uniform quantity is the total density of both factors. No tree_id: Q1 sits on C1 node 1.2, below the C1/S1 branch point, so it is not on C22's path.",
+      "Alternating ADMM nears the joint optimum — the consequence no longer compares against 'the single-matrix ADMM solution it started from'. The run starts from $A=I$ and magnitude-pruned $B$ (half budget in the chain), so the comparison is that start or a single sparse matrix with the same nonzeros.",
+      "Cubic annealing escapes local optima — 'tuned on 25 %-density projections' is corrected: the iteration count was also varied from 1 to 80 on Llama2-7B at 50 % density. The verbatim outer/inner sentence is added, and the transfer across layers, models and densities is marked as unstated.",
+      "Sequential pruning on pruned inputs — the text now says the unit is the decoder block (block b's linears all see inputs from pruned blocks 1..b-1 with block b dense; code.py runs with --true-sequential off), and that the paper takes the input propagation from the cited Wanda/ADMM setup. The consequence no longer repeats the C4 item.",
+      "Nonzero count measures cost — the verbatim '$bz$ multiplications' sentence is added to the evidence; the label is kept."
+    ]
+  }
+}

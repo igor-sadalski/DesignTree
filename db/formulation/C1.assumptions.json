@@ -1,0 +1,137 @@
+{
+  "id": "C1",
+  "short": "SparseGPT",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer output error measures quality",
+      "text": "Per linear layer, the unweighted squared $\\ell_2$ error $\\|W_\\ell X_\\ell - (M_\\ell \\odot \\hat W_\\ell) X_\\ell\\|_2^2$ between dense and pruned outputs on calibration inputs stands in for the model's loss increase, so every output channel and every token counts the same.",
+      "kind": "explicit",
+      "evidence": "whose solution quality is measured in terms of the $\\ell_2$-error between the output, for given inputs $\\mathbf{X_\\ell}$, of the uncompressed layer with weights $\\mathbf{W_\\ell}$ and that of the compressed one",
+      "consequence": "If the loss is far more sensitive to some output channels or tokens than to others, a layer with small $\\ell_2$ error can still raise perplexity sharply.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Layers pruned independently, then stitched",
+      "text": "The full-model problem is split into one subproblem per linear layer and the compressed model is the concatenation of the independently pruned layers; per-layer errors are presumed not to interact or compound through the network.",
+      "kind": "explicit",
+      "evidence": "The overall compressed model is then obtained by ``stitching together'' the individually compressed layers.",
+      "consequence": "If layer errors interact or amplify downstream, the stitched model has a much larger loss than the per-layer errors suggest.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "C4 calibration windows represent test text",
+      "text": "The inputs $X_\\ell$ in Eq. 1 are activations of 128 random 2048-token C4 windows; matching the dense outputs on them is presumed to match them on WikiText2, PTB and the zero-shot tasks.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 1's $X_\\ell$ are activations of 128 random C4 windows (Sec. 4 Setup); faithfulness on WikiText2/PTB/zero-shot tasks presumes those activations transfer, which the paper argues only as 'generic text' and never tests across domains (the App. A seed test resamples C4 only).",
+      "consequence": "If the calibration distribution misses features that matter at test time, the layer-wise error being minimised is the wrong one and the pruned model degrades on the real evaluation.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Same sparsity in every linear layer",
+      "text": "Each linear layer (embeddings and head excluded) gets the same target density; Eq. 1 is posed per layer with a fixed density, so the allocation of sparsity across layers is not a decision variable.",
+      "kind": "explicit",
+      "evidence": "uniformly prune all linear layers, excluding the embeddings and the head, as standard \\cite{2020-sanh, kurtic2022optimal}, to 50\\% unstructured sparsity",
+      "consequence": "If some layers are far more sensitive than others (the paper's own partial 2:4 study finds later layers more sensitive than earlier ones), a uniform 50 % leaves accuracy on the table compared with a non-uniform allocation at the same overall sparsity.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Accurate sparse model near dense weights",
+      "text": "Pruning 50-60 % of every linear layer is assumed to keep the model in a 'close neighborhood' of the dense one, where small per-layer output errors imply a small loss change, so layer-local, gradient-free reconstruction is enough.",
+      "kind": "explicit",
+      "evidence": "the high degree of parametrization of massive GPT models allows pruning to directly identify sparse accurate models in the ``close neighborhood'' of the dense model, without gradient information",
+      "consequence": "For smaller models or higher sparsities, where no such nearby sparse model exists (the paper's smaller OPT models lose far more perplexity at 50 %), even an exact solution of Eq. 1 gives a large perplexity increase that only retraining could recover.",
+      "tree_id": "P2"
+    },
+    {
+      "label": "Well-optimised dense model, no retraining",
+      "text": "The dense model is well optimised and nothing is fine-tuned after pruning, so reproducing each dense layer's outputs is the whole job and the first-order loss term that Eq. 1 ignores is presumed to vanish.",
+      "kind": "explicit",
+      "evidence": "we are given a well-optimized model $\\theta^{\\star}$, together with some calibration data, and must obtain a compressed (e.g., sparse and/or quantized) version of $\\theta^{\\star}$",
+      "consequence": "Because nothing is retrained, any loss increase the layer-wise objective cannot see (e.g. a first-order term when the dense model is not at a minimum) stays in the final model.",
+      "tree_id": "O1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Fixed-order suffix OBS updates lose little",
+      "text": "Columns are processed in their given index order (input features are 'typically arranged randomly'), and when column $j$ is pruned only the not-yet-processed columns $U_j=\\{j,\\dots,d_{col}\\}$ compensate via the shared inverse $(H_{U_j})^{-1}$; the compensation given up by excluding earlier columns, and by not choosing a better order, is assumed small.",
+      "kind": "explicit",
+      "evidence": "the restriction to $\\mathbf{U}$ does not incur any extra approximation error by itself, only the error compensation might not be as effective, as less weights are available for adjustment",
+      "consequence": "If earlier columns would have absorbed much of the error, or sensitive outlier features sit late in the order with few columns left to compensate, the reconstruction is clearly worse than exact per-row regression for the same mask (the paper measures about 20 % extra error on OPT-2.7B).",
+      "tree_id": "Q3"
+    },
+    {
+      "label": "Greedy OBS-error mask near joint optimum",
+      "text": "Inside each block of $B_s$ columns, every weight is scored once, at the block start, by its single-weight OBS error $w_c^2/[(H_{U_c})^{-1}]_{cc}$ (Eq. 3 with the suffix inverse Hessian, the squared Cholesky diagonal in Alg. 1), and the lowest-scoring $p\\%$ are masked together; these errors are presumed to add up, so weights that are individually cheap to remove are jointly cheap.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.2 picks the mask based on the OBS reconstruction error $\\varepsilon$ of Eq. 3 and Alg. 1 masks a whole $B_s$-column block at once from scores taken at the block start; Sec. 2 only notes that the joint mask/weight problem is NP-hard, and nothing bounds the gap between ranking by single-weight error and the best mask.",
+      "consequence": "If removing several individually cheap weights that share input correlations is expensive together, the chosen mask is far from optimal and the later OBS updates cannot repair it.",
+      "tree_id": "Q2"
+    },
+    {
+      "label": "Per-block mask selection tracks updates",
+      "text": "Choosing the mask once per $B_s=128$ columns from the already-updated weights, and freezing it while those columns are pruned, is assumed to capture how earlier updates shift which weights are cheap to remove.",
+      "kind": "explicit",
+      "evidence": "This procedure allows \\emph{non-uniform selection} per column, in particular also using the corresponding Hessian information, while at the same time considering also previous weight updates for selection.",
+      "consequence": "If weight updates inside a block change saliency substantially, the frozen mask prunes weights that have become important; the ablation shows blocksize 1 and near-full blocksize both degrade accuracy.",
+      "tree_id": "Q5"
+    },
+    {
+      "label": "Block-uniform sparsity costs little",
+      "text": "Alg. 1 forces every $B_s$ consecutive columns to the same $p\\%$ sparsity, so sparsity can vary across columns within a block but not across blocks; this tightening of the layer-level density constraint of Eq. 1 is assumed harmless.",
+      "kind": "explicit",
+      "evidence": "each $B_s$ consecutive columns will be $p\\%$ sparse",
+      "consequence": "If sensitive input features cluster in a few column blocks, those blocks must still give up $p\\%$ of their weights and the error concentrates there.",
+      "tree_id": "Q4"
+    },
+    {
+      "label": "Damped Gram matrix stays faithful",
+      "text": "$H = XX^\\top + \\lambda I$ with $\\lambda$ equal to 1 % of the mean diagonal is assumed invertible through a Cholesky factor without distorting the OBS updates relative to the undamped objective; the paper's OPT-2.7B ablation finds that 0.001 to 0.1 'appear to perform quite similar'.",
+      "kind": "explicit",
+      "evidence": "We choose $1\\%$ (i.e. $0.01$) dampening to be on the safe side with respect to inverse calculations also for the very largest models.",
+      "consequence": "Too little damping makes the inverse numerically unstable on large layers; too much biases the updates toward plain magnitude pruning, and the ablation shows accuracy dropping at high damping.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "128 calibration windows suffice for H",
+      "text": "A Gram matrix from 128 windows of 2048 tokens (a small multiple of $d_{col}$ samples) is assumed to estimate every layer's input second moments well enough, up to 175B parameters; the code (not the paper) even zeroes the weight column of any input channel with $[XX^\\top]_{jj}=0$ on these windows, treating it as dead.",
+      "kind": "explicit",
+      "evidence": "we found that taking the number of samples $n$ to be a small multiple of $d_\\text{col}$ is sufficient for good and stable results, even on very large models",
+      "consequence": "If the sample count is too small relative to $d_{col}$, $H$ is rank-deficient or noisy and the inverse-Hessian updates overfit the calibration activations, and any channel that merely stayed silent on these windows (e.g. an OPT ReLU unit feeding fc2) loses its whole weight column."
+    },
+    {
+      "label": "Pruned-model inputs for later layers",
+      "text": "Decoder blocks are pruned in order and each layer's $X_\\ell$ is the calibration set passed through the already pruned blocks, so each layer reproduces the dense layer's response $W_\\ell\\tilde X_\\ell$ to drifted inputs; this is presumed better than reconstructing on dense activations.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 4 Setup says only 'we sparsify Transformer layers sequentially in order, which significantly reduces memory requirements'; feeding pruned-block activations as $X_\\ell$ comes from the code (chain I1), and the paper never argues it is the better target.",
+      "consequence": "Upstream error is never pulled back toward the dense model, so if pruned activations drift far from the dense ones, every later layer faithfully reproduces a drifted signal and error compounds through depth.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Settings tuned on OPT-2.7B transfer",
+      "text": "The mask-selection blocksize $B_s=128$ is ablated only on OPT-2.7B at 50 % sparsity, where 'a wide range of block-sizes appear to work well', then reused unchanged for every model from 125M to 175B and every sparsity up to 80 %; the best granularity is presumed not to move with layer width or sparsity.",
+      "kind": "implicit",
+      "evidence": "implicit: App. A tunes the settings on one model and one sparsity ('For a fast iteration time and making it possible to also explore more compute and memory intensive settings, we focus on the OPT-2.7B model here.'; 'Unless stated otherwise, we always prune uniformly to the default 50\\% sparsity.'). Sec. 3.2 then fixes $B_s = 128$ for all runs, and no transfer check across $d_{col}$ or sparsity is reported.",
+      "consequence": "If the best blocksize changes with layer width or sparsity, the 175B and high-sparsity (up to 80 %) runs select masks at the wrong granularity and lose accuracy that a re-tuned $B_s$ would keep."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Settings tuned on OPT-2.7B transfer — accepted. App. A says 'we focus on the OPT-2.7B model here' and 'we always prune uniformly to the default 50\\% sparsity', Sec. 3.2 fixes $B_s = 128$, and the paper runs 125M-175B and 'Even at 80\\% sparsity' with no transfer check. The brief names hyper-parameter transfer as a solution assumption. No tree_id fits.",
+      "Calibration-silent input channels are dead — accepted as an assumption but folded into '128 calibration windows suffice for H', not added as its own item. code.py's fasterprune runs 'dead = torch.diag(H) == 0; H[dead, dead] = 1; W[:, dead] = 0', the chain's paper_vs_code notes it, and the paper never mentions it (grep). The skeptic proposed the damping item as its home, but the failure mode (a channel silent on 128 C4 windows fires at test time) is calibration coverage, not numerical conditioning. Folding it keeps the solution side at the brief's limit of 8."
+    ],
+    "relabelled": [
+      "C4 calibration windows represent test text — explicit -> implicit. The quoted sentence (Sec. 4 Setup) only says C4 is 'generic text data' and that no task data is seen. It never claims that C4 activations stand in for WikiText2/PTB/zero-shot, and the App. A seed test resamples C4 only. P1 kept.",
+      "Accurate sparse model near dense weights — text reworded. Eq. 1 minimises over any mask and weights, so it is not limited to 'local solutions'. The locality comes from layer-wise, gradient-free output matching (cf. Sec. 1: 'entirely local ... without any global gradient information'). The consequence now cites the paper's own finding that smaller OPT models lose more. Evidence and P2 kept.",
+      "Well-optimised dense model, no retraining — text and consequence reworded. The text now says why 'well-optimized' matters (no first-order term, the chain's P3). The old consequence ('if fine-tuning is in fact available') described a change of setting, not a failure. Evidence and O1 kept.",
+      "Suffix-only OBS updates lose little + Input column order is immaterial -> Fixed-order suffix OBS updates lose little. The two were merged because the tree's Q3 states both halves ('Ordering input channels ... and restricting error compensation ... to the remaining channels'), and the added transfer item would otherwise put the solution side at 9. The skeptic's 'keep' for the order item is right about its distinct failure mode, which the merged consequence keeps (outlier features late in the order). Its paper fragment is now quoted in the text. The suffix fragment stays as the verbatim evidence. Q3 kept.",
+      "Greedy OBS-error mask near joint optimum — reworded. The draft cited the OBS error as Eq. 4, but it is Eq. 3 (eq:obs-update); Eq. 4 is the $U_{j+1}$ recursion. Alg. 1 masks the block's $p\\%$ at once from block-start scores, whose denominator is the squared Cholesky diagonal, i.e. $[(H_{U_c})^{-1}]_{cc}$; the draft implied one-at-a-time removal. Implicit and Q2 kept.",
+      "Pruned-model inputs for later layers — reworded. With pruned-block inputs the target is $W_\\ell\\tilde X_\\ell$, not 'at least as good a target as the dense ones'. The consequence now says the upstream drift is reproduced rather than corrected. Implicit and R1 kept; the evidence quotes the Sec. 4 sentence verbatim.",
+      "Same sparsity in every linear layer — consequence now cites the paper's partial 2:4 finding ('later layers are more sensitive than earlier ones'). Evidence and Q1 kept.",
+      "Damped Gram matrix stays faithful — text now quotes the App. A insensitivity of $0.001$-$0.1$ in support of 'without distorting'. Evidence and R2 kept."
+    ]
+  }
+}

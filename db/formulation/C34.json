@@ -1,0 +1,49 @@
+{
+ "id": "C34",
+ "short": "ProxSparse",
+ "author": "claude-harness",
+ "source": "papers/ProxSparse/arxiv_text.tex, Sec. 2.3-3 (Eq. 1-7, Alg. 1-3)",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "ProxSparse poses 2:4 pruning as choosing a mask on frozen pretrained weights that minimises the end-to-end model loss, then relaxes the combinatorial constraint into a cubic 2:4 regulariser plus a locality regulariser towards the pretrained weights.",
+  "quote": "Our goal is to solve the pruning problem by finding an appropriate semi-structured sparse masks while keeping the weights of the pretrained model frozen.",
+  "problem": "$\\min_M \\mathcal L(W_0\\odot M)$ s.t. $M$ 2:4; relaxed: $\\min_W \\mathcal L(W)+\\lambda_1 R_{2:4}(W)+\\lambda_2 R_{W_0}(W)$",
+  "variables": "binary 2:4 mask M, relaxed to continuous weights W whose support defines the mask; the pretrained weights are restored in the output",
+  "objective": "model loss on calibration data (stochastic gradients); in the relaxation plus the 2:4 and locality penalties",
+  "constraints": "2:4 semi-structured per group of four weights; kept weights equal $W_0$; in the relaxation both become penalties weighted by $\\lambda_1$ and $\\lambda_2$",
+  "scope": "whole model",
+  "problem_class": "mask learning (2:4)",
+  "symbols": "$W_0$: pretrained weights; $\\mathcal L$: (population) loss; $R_{2:4}(w)=|w_1||w_2||w_3|+|w_2||w_3||w_4|+|w_3||w_4||w_1|+|w_4||w_1||w_2|$ per 4-group; $R_{W_0}$: locality penalty towards $W_0$; $\\lambda_1,\\lambda_2$: penalty weights",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. (1) [eq:orig_problem] + Eq. (3) [eq:reg], Sec. 2.3 'Problem setup' and Sec. 3.1 'Relaxation and Structure-inducing regularization'",
+   "paper_latex": "\\begin{aligned}\n\\min_{M} &\\quad \\mathcal{L}(W_0 \\odot M), \\\\\n\\text{s.t.} &\\quad M \\in \\{0, 1\\}^{d},  M \\text{ is 2:4 sparse}, \n\\end{aligned}\n\n\\begin{aligned}\n\\min_{W}& \\quad \\mathcal{L}(W) + \\lambda_1 \\text{Reg}_{2:4}(W) + \\lambda_2 \\text{Reg}_{W_0}(W),\n\\end{aligned}",
+   "renamed": "\\text{Reg}_{2:4}(W) -> R_{2:4}(W), \\text{Reg}_{W_0}(W) -> R_{W_0}(W); \\mathcal{L} -> \\mathcal L; 'M \\text{ is 2:4 sparse}' -> '$M$ 2:4'; aligned two-line display -> one line",
+   "differences": "Two equations joined: the mask problem '$\\min_M \\mathcal L(W_0\\odot M)$ s.t. $M$ 2:4' is Eq. (1) with its explicit Boolean-domain constraint $M \\in \\{0, 1\\}^{d}$ dropped (only the 2:4 constraint kept); the 'relaxed:' part is Eq. (3) term by term (loss + lambda_1 Reg_{2:4} + lambda_2 Reg_{W_0}, unconstrained min over W). The paper's intermediate weight-space reformulation Eqs. (2a)-(2b) (W 2:4 sparse, Mask_W odot (W - W_0) = 0) that links the two is skipped, and the per-block definition of Reg_{2:4} in Eq. (4) is not part of the one-liner.",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Proximal gradient descent on the relaxed objective: a stochastic (Adam) gradient step on the loss and locality term, then the per-group proximal operator of the cubic 2:4 regulariser via EnumALM; finally a top-2 magnitude mask applied to frozen $W_0$.",
+  "quote": "Proximal gradient descent iteratively updates $x$ by alternating between a gradient descent step on $f$ and a proximal operator",
+  "solver_class": "proximal gradient",
+  "steps": [
+   "Gradient step $V = W_k - \\eta_k(g_k + \\lambda_2\\nabla R_{W_0}(W_k))$ with stochastic (Adam) gradients from calibration chunks.",
+   "Proximal step per 4-group: $W_{k+1}=\\arg\\min_W \\frac12\\|W-V\\|^2+\\lambda_1 R_{2:4}(W)$.",
+   "EnumALM: sort $|y|$; compare the 2-sparse $[z_1,z_2,0,0]$, 3-sparse and dense candidates from soft-threshold sweeps; keep the lowest objective.",
+   "Output $W_0\\odot \\mathrm{Mask}(\\mathrm{Proj}_{2:4}(W_k))$: top-2 magnitudes per group, weights reset to pretrained values."
+  ],
+  "exactness": "heuristic",
+  "gap": "Solves a penalised relaxation only to a critical point, then rounds by magnitude and snaps weights back to $W_0$; the authors call it a heuristic for the original mask problem."
+ },
+ "note": "Our chain follows the released code: $\\lambda_2=0$ (no locality regulariser) for LLaMA-2-7B, all parameters updated with Adam and non-pruned parameters restored at the end; ALM sweeps run in reverse order from $w=0$.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "exactness: approximate -> heuristic, the paper's own word for its approach to the stated mask problem (Sec. 2.3: 'efficient heuristics'); critical-point guarantee of the relaxation stays in gap",
+   "source: Eq. 1-7 (the sorted proximal subproblem is Eq. 7)"
+  ]
+ }
+}

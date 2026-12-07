@@ -1,0 +1,104 @@
+{
+ "id": "C16",
+ "short": "3BASiL",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "local",
+  "what": "Transformer matching (TM): per decoder block, Adam (lr 2e-5, cosine to 4e-6, batches of 8 windows) for 20 epochs over the same 128 calibration windows, the first epoch evaluation-only in the official code and our port (19 x 16 = 304 Adam steps per block), on the block's sparse weights (support fixed by masking the gradient, code: m.S.grad.mul_(m.S != 0)), its LoRA factors (stored divided by sqrt(16/r) as peft does) and both RMSNorm weights, with the rest of the model frozen; the paper's LoRA fine-tuning (LFT rows) is a downstream protocol applied to every compared decomposition, not part of the one-shot 3BASiL-TM design and not ported, so it does not raise the level.",
+  "evidence": "We set all parameters in transformer block $T_i$ to be trainable and minimize using Adam the loss $\\|T_i(\\mathbf{X_i}) - T_i^{(ori)}(\\mathbf{X_i})\\|_F^2$ ... the forward/backward passes are limited to only one transformer block."
+ },
+ "quantities": [
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "3-block ADMM per linear layer (7 per block, 224 in LLaMA-7B), capped at T_max = 2000 iterations; measured on our H100 run (runs/3BASiL__llama-7b__unstructured__sp50__seed0/run.log): 250-390 iterations per linear over all 224 linears (mean 314), none near the cap. Each iteration does four full d_in x d_in x d_out matmuls (two in the S-step through the explicit (Hs + rho I)^{-1} built from the cached eigenbasis, two to form the whitened residual H^{1/2}(W - S) for the L-step; the paper counts five), a global top-k projection over all n_k entries (D-step, keeps 37.5 %), the dual update, a rank-r_k randomized SVD plus O(N^2 r) back-projections (L-step), and every 10 iterations an fp64 rebuild of (Hs + rho I)^{-1} = Q diag(1/(Lambda + rho)) Q^T (one more d_in^3 product) after rho is rescheduled from support flips; early stop when the support is stable; the updates run in the ALPS-style column-scaled variable S_bar = S D (code: threebasil).",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "five matrix-matrix multiplications with complexity $O(N^3)$, a Randomized-SVD operation with complexity $O(N^2r)$ ... We update $\\rho$ every $10$ iteration based on a step function"
+  },
+  {
+   "tag": "local-training",
+   "where": "solution",
+   "detail": "TM per decoder block: forward + backward passes through one fp32 copy of the block (S + LoRA factors + 2 RMSNorm weights trainable, S gradient masked to its support), loss = squared error against the dense block's outputs, 20 epochs x 16 batches of 8 windows with the first epoch evaluation-only (official run and our port) = 304 Adam steps per block x 32 blocks; together with the ADMM it dominates the run (measured: 15,616 s, about 4.3 h for the whole run on one H100, peak 24.9 GB; about 6-10 min per block for ADMM + TM together, from the run.log timestamps).",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "Due to the non-linear activations between layers, we use gradient-based optimization methods such as Adam. ... We use 20 epochs (on the $128$ calibration data points selected for compression). The batch size used is $8$. The learning rate is $2e^{-5}$ using a Cosine Annealing Scheduler with $\\eta_\\text{min}=4e^{-6}$."
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Eigendecomposition of the damped Gram H (and, in our port, of the column-scaled D^{-1} H D^{-1}) in fp64 once per distinct linear input (q/k/v share one, up/gate share one, o_proj and down_proj their own: 4 inputs, 8 eighs per block; d_in = 4096 or 11008 for down_proj); it is reused inside the ADMM loop to apply (H + rho I)^{-1} for every rho, and to form H^{1/2} and H^{-1/2} for the reduced-rank regression L-step.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "pre-computing (once) and storing the eigenvalue decomposition $\\mathbf{H}=\\mathbf{U}\\mathbf{\\Sigma}\\mathbf{U}^\\top$. This allows us to efficiently calculate the matrix inverse $(\\mathbf{H} +\\rho \\mathbf{I})^{-1}=\\mathbf{U} (\\mathbf{\\Sigma}+\\rho \\mathbf{I})^{-1}\\mathbf{U}^\\top$ for varying values of $\\rho$ across iterations. ... we store the matrices $\\mathbf{H}^{-1/2}=\\mathbf{U}\\mathbf{\\Sigma}^{-1/2}$, and $\\mathbf{H}^{1/2}=\\mathbf{\\Sigma}^{1/2}\\mathbf{U}^\\top$"
+  },
+  {
+   "tag": "svd-lowrank",
+   "where": "solution",
+   "detail": "Rank-r_k randomized SVD (torch.svd_lowrank, oversampling r_k + 5, default 2 power iterations) of the d_in x d_out whitened residual H^{1/2}(W - S_bar D^{-1})^T, built from the unthresholded S iterate, once per ADMM iteration (measured 250-390 calls per linear, cap 2000) to get the closed-form reduced-rank regression L = B A; r_k = floor(0.25 (1-s) n_k / (d_out + d_in)) = 256 for 4096x4096 at s = 0.5; the final factors are the LoRA init for TM (code: rank_regression).",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "where $P_r$ denotes the best rank-$r$ approximation, which can be computed via SVD. ... employ a randomized-SVD procedure"
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "H = X^T X per linear layer (paper: + lambda I; code: 2/N sum over the 128 windows via forward hooks on every linear, so 7 Grams are accumulated per block of which 4 are distinct because q/k/v and up/gate share inputs; dead diagonal set to 1, damped by 0.005 diag(H) + 0.005 mean diag(H) I where the paper writes Tr), computed once per block from the compressed-stream inputs; the formulation's objective is the quadratic form tr((W-S-L) H (W-S-L)^T) in H; its diagonal also gives the per-input-channel scales sqrt(diag H) + 1e-9 for the ALPS-style column rescaling (code: spectra; the harness's separate sqnorm statistic is requested but unused).",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "we denote $\\mathbf{H}=\\mathbf{X}^\\top \\mathbf{X} +\\lambda \\mathbf{I}$ ... We use $\\mathbf{H}^\\prime = \\mathbf{H}+0.005\\text{diag}(\\mathbf{X}^\\top\\mathbf{X})+0.005\\operatorname{Tr}(\\mathbf{X}^\\top\\mathbf{X})\\mathbf{I}$."
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "The dense-weight block's outputs on the compressed-stream inputs, T_b(X^(b); theta_b), stored for the whole TM stage as regression targets (produced by the same hooked block forward that accumulates the Grams, no extra forward; 128 x 2048 x 4096 fp16 = 2 GB for LLaMA-7B, kept on the activation device, host memory in our H100 run with --act_device cpu, and copied 8 windows at a time to the GPU during TM: harness L['outs_densew']); the paper keeps a copy T_i^ori of the dense block instead and evaluates it per batch.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "we start by creating a copy of $T_i$, termed $T_i^{\\textbf{ori}}$ ... minimize using Adam the loss $\\|T_i(\\mathbf{X_i}) - T_i^{(ori)}(\\mathbf{X_i})\\|_F^2$"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Decoder blocks are processed in order; after ADMM + TM the compressed block is run once more on its inputs to produce the next block's inputs (compressed stream, no dense oracle stream: harness seq_loop with dense_stream=False), so the Gram matrices, TM inputs and TM targets of block b all depend on blocks 1..b-1 being finished; forces a serial schedule of 32 blocks.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "We compress the layers of an LLM sequentially, one at a time by minimizing the reconstruction error between the outputs of pre-trained weights and compressed ones on a set of given input activations. ... The input activations fed into subsequent transformer blocks are $T_i^{(TM)}(\\mathbf{X_i})$"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One forward pass of each decoder block on the 128 x 2048-token C4 windows with hooks on every linear to accumulate its input Gram matrix (core.capture_inputs + core.Stats); the block inputs X^(b) themselves (128 x 2048 x 4096 fp16 = 2 GB) are retained in memory as the TM training inputs for 20 epochs, the per-linear inputs are not stored.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "$\\mathbf{X}$ denote the input activations (i.e., output of previous layers) on a set of $N$ calibration samples ... 128 randomly sampled text segments (2048 tokens each) from the C4"
+  }
+ ],
+ "data": {
+  "calibration": "128 randomly sampled 2048-token segments from the first shard of the C4 train set (paper); our chain: the harness's 128 x 2048 C4 train windows, seed 0; TM re-uses the same 128 windows for 20 epochs (the only training data).",
+  "beyond_calibration": "null for 3BASiL-TM as ported; only the paper's downstream LoRA fine-tuning (LFT rows, not ported) uses extra data: 10 % of the first C4 train shard (over 15 million tokens), Adam lr 2e-5, cosine schedule with warm-up ratio 0.03, no weight decay, effective batch 64 x 1024-token blocks (physical batch 2 x 32 accumulation steps), so about 230 optimizer steps per pass; the epoch count is not stated."
+ },
+ "harness_summary": "A harness must run a sequential block-by-block calibration loop on 128 x 2048 C4 windows that accumulates each linear's Gram matrix X^T X, eigendecompose it in fp64 (4 distinct inputs per block) to apply (H + rho I)^{-1}, H^{1/2} and H^{-1/2} inside a 3-block ADMM (250-390 iterations per linear measured, cap 2000) with a global top-k projection and a rank-r randomized SVD per iteration, store the dense block's outputs as targets, and then run Adam with masked gradients through one fp32 decoder block (304 steps per block over 20 epochs) before propagating the refined block's outputs to the next block; no backward pass through the whole model and no data beyond the calibration windows.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "iterative-solver — detail undercounted the per-iteration work: code threebasil runs four full d_in x d_in x d_out matmuls (two in the S-step, two for H^{1/2}(W-S) in rank_regression) plus an fp64 (Hs + rho I)^{-1} rebuild every 10 iterations (paper: five O(N^3) matmuls); the stale CPU-check count (~300) is replaced by the measured 250-390 iterations per linear over all 224 linears in the H100 run.log",
+   "local-training — the stale port estimate (5-12 h, TIMEOUT 20h) is replaced by the measured run: prune_s = 15,616 s (about 4.3 h on one H100), peak_gpu_gb = 24.9, about 6-10 min per block from the run.log timestamps; tag, cost (304 Adam steps per block = moderate) and evidence unchanged",
+   "svd-lowrank — kept (skeptic: keep); detail now gives the measured call count per linear (250-390, cap 2000) and says the residual uses the unthresholded S iterate (code: rank_regression(sp, W - B.t()/xn, r))",
+   "gram-hessian — kept (skeptic: keep); detail adds that the harness hooks every linear, so 7 Grams are accumulated per block, 4 of them distinct, and that the code damps with mean diag where the paper writes Tr",
+   "dense-targets — kept (skeptic: keep); detail adds that the targets come from the same hooked forward that accumulates the Grams (no extra forward) and sit in host memory under --act_device cpu, copied 8 windows at a time",
+   "training — level stays local (skeptic agrees); 'what' now states that the first TM epoch is evaluation-only in both codes (19 x 16 = 304 steps), the masked S gradient and the sqrt(16/r) LoRA factor scaling. The skeptic's proposed 9th entry global-training (LFT, chain_uses false) was NOT added: the abstract defines 3BASiL-TM as 'an efficient one-shot post-training method' made of 3BASiL + TM, the paper applies LFT as a downstream protocol to every compared decomposition (LFT-OATS, LFT-Hassle-free-SparseGPT, ...), so it is not a stage of this design, and a 9th entry would exceed the brief's 2-8 cap (the skeptic's own fallback); LFT is recorded in training.what and data.beyond_calibration instead",
+   "data.beyond_calibration — LFT settings added from the appendix (lr 2e-5, cosine with warm-up 0.03, no weight decay, effective batch 64 x 1024 tokens, about 230 steps per pass over ~15M tokens, epoch count not stated)",
+   "harness_summary — ADMM iteration count updated to the measured 250-390 per linear (cap 2000)"
+  ]
+ }
+}

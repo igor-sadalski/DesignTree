@@ -1,0 +1,19 @@
+{
+ "id": "C75",
+ "short": "HWSP",
+ "competes": [
+  "per matrix"
+ ],
+ "optimiser": [
+  "score + top-k",
+  "SVD / transform"
+ ],
+ "output": "extra parameters",
+ "how": "One threshold over the whole weight matrix, so rows can end up with different sparsity. It zeroes wavelet coefficients of W, not W itself.",
+ "notes": {
+  "competes": "",
+  "solver_class": "orthonormal transform + per-subband top-k"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

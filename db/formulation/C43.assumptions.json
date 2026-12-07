@@ -1,0 +1,152 @@
+{
+ "id": "C43",
+ "short": "EPTS",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Block output error stands for loss",
+   "text": "The squared error between the dense block output $f^\\ell(W;X)$ and the compensated sparse block output $f^\\ell_s(\\hat W_s\\,|\\,\\Phi_s;X)$ (Eq. 3) stands in for the rise in next-token loss, so the decoder block is the unit whose input-output map must be preserved at every sparsity.",
+   "kind": "explicit",
+   "evidence": "the optimization objective of EPTS can be formalized as minimizing the expected reconstruction error across all target sparsities",
+   "consequence": "If next-token loss depends on output directions that carry little squared mass, factors that lower the block error at every sparsity can still leave perplexity higher than the block error suggests.",
+   "tree_id": "P221"
+  },
+  {
+   "label": "Wanda masks fixed, only compensation learned",
+   "text": "The support at sparsity $s$ is the Wanda mask $M_s=\\mathbf 1(|W_{ij}|\\,\\|X_j\\|_2>\\tau_s)$ and is not a decision variable: Eq. 3 minimises over the factors $\\{\\Phi\\}$ alone, so the formulation presumes the Wanda ranking already picks the right weights at every sparsity from 0 to 70 %.",
+   "kind": "explicit",
+   "evidence": "Based on these scores, the binary mask $M_s$ is derived by determining a threshold to retain the most critical weights",
+   "consequence": "Because all masks are nested cuts of one ranking, a weight that matters to the block output but ranks low in its row is zeroed at every sparsity above its row rank (which can include the deployed 0.5), and no update of the kept weights can restore it, so the elastic model inherits Wanda's mask errors instead of correcting them.",
+   "tree_id": "Q247"
+  },
+  {
+   "label": "Information loss nests across sparsities",
+   "text": "The Nested Information Loss Hypothesis: with one score, the loss at a high sparsity contains the loss at a lower one plus extra degradation, so the compensation for group $k$ is modelled as the cumulative sum $\\Phi_k=\\Phi_{k-1}+B_kA_k$ rather than an independent correction per group.",
+   "kind": "explicit",
+   "evidence": "we posit that under a consistent pruning metric, the information loss incurred at high sparsity levels inherently encompasses the loss observed at lower levels, compounded by additional structural degradation",
+   "consequence": "If the best correction at 70 % is not an extension of the one at 40 %, the inherited $\\Phi_{k-1}$ is a handicap the group-$k$ factors must first undo, and the hierarchy loses to independent LoRA modules (the paper's Case 1).",
+   "tree_id": "Q935"
+  },
+  {
+   "label": "Low-rank residual on frozen weights suffices",
+   "text": "The kept weights change only through the additive low-rank term in $(W+\\Phi_k)\\odot M_s$ with the dense $W$ frozen; the correction that removing up to 70 % of a layer calls for is presumed to have low cumulative rank: 24 at the chain's $s=0.5$ readout (groups 0-2 at rank 8 each) and 56 at 0.7 (seven rank-8 groups; 24+16+16 in the paper).",
+   "kind": "explicit",
+   "evidence": "EPTS learns flexible low-rank residuals $\\Phi_k$ rather than mechanically amplifying the remaining weights. This enables the model to compensate for information loss while preserving the intrinsic statistical distribution of the pre-trained weights.",
+   "consequence": "If the needed update is high-rank, as SparseGPT's full OBS update is, the factors leave a block error that no amount of training removes and that grows with sparsity, in line with the paper's admission that the method does not perform well at 80 % sparsity and above."
+  },
+  {
+   "label": "One summed objective serves every sparsity",
+   "text": "Eq. 3 sums the block errors over the target sparsities and Eq. 6 optimises its group-wise form (one draw per group) under shared factors, whose base module is claimed to capture 'the most robust and general feature representations' (Eq. 8); the minimiser is presumed near-optimal at each single sparsity, in particular at the deployed $s=0.5$. Since $\\Phi$ is constant within a group and each group contributes one term, the weighting is per group, not per sparsity: in the chain 6 of the 7 terms lie in $(0.4,0.7]$ and group 0 alone covers $(0,0.4]$ with one shared $\\Phi_0$.",
+   "kind": "explicit",
+   "evidence": "secures a performance lower bound safeguarded by the base parameters while effectively mitigating parameter competition across disparate sparsity objectives ... EPTS eliminates hours of repetitive single-sparsity training without compromising competitive recovery",
+   "consequence": "Sparsities compete for the shared factors, so the elastic model trails a model reconstructed for one sparsity at the low end (5.95 vs 5.87 WikiText2 perplexity at 30 % on LLaMA-7B, 15.10 vs 14.68 on OPT-1.3B, against per-sparsity Spec-LoRA), and in the chain the wide low interval, one term in seven, is the least served."
+  },
+  {
+   "label": "Blocks decouple; sequential is near global",
+   "text": "The whole-model problem is split into one reconstruction per decoder block solved in forward order; the paper concedes that a global optimisation would be the true optimum and takes the block-wise decomposition as a close, memory-bounded stand-in.",
+   "kind": "explicit",
+   "evidence": "While global optimization theoretically yields a global optimum, EPTS employs a sequential, block-wise reconstruction strategy to maximize practical efficiency.",
+   "consequence": "If later blocks amplify particular residual errors of an earlier block, each block's factors minimise the wrong quantity and the errors compound through the blocks, so whole-model perplexity rises more than the per-block errors suggest.",
+   "tree_id": "P220"
+  },
+  {
+   "label": "Same sparsity in every layer and row",
+   "text": "A deployed sparsity $s$ is applied uniformly to all linear layers of all blocks (and per output row in the chain's mask), so the allocation of sparsity across layers is not part of the problem.",
+   "kind": "explicit",
+   "evidence": "the model supports flexible deployment by simply applying a uniform sparsity across all layers and activating the corresponding LoRA modules",
+   "consequence": "Sensitive layers take the same cut as robust ones; the paper's own non-uniform allocation lowers OPT-1.3B perplexity from 17.74 to 16.40 at 50 %, so the uniform elastic model leaves that accuracy on the table.",
+   "tree_id": "Q7"
+  },
+  {
+   "label": "C4 windows represent test text",
+   "text": "The expectation $\\mathbb E_{X\\sim\\mathcal D}$ in Eq. 3 runs over 128 random 2048-token C4 training windows; reproducing dense block outputs on them is taken to preserve perplexity on WikiText2 and accuracy on the seven zero-shot tasks.",
+   "kind": "explicit",
+   "evidence": "relying on a small amount of calibration data to preserve performance ... we employ 128 samples of 2048 tokens randomly selected from the C4 dataset for calibration",
+   "consequence": "If the calibration text misses features that matter at test time, the factors are fitted to the wrong block error and the pruned model degrades on WikiText2 even as the calibration loss falls.",
+   "tree_id": "P1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Sampled sparsities give a usable gradient",
+   "text": "Each step draws one sparsity per group (stratified uniform draws in the chain, I43), builds that group's mask and loss, and sums the group losses ($K=3$ in the paper, $G=7$ in the chain); the chain's Adam on this stochastic, mask-switching estimate of $\\sum_k\\mathbb E_{s\\sim P_k}[\\mathcal L_{rec}]$ is presumed to converge to factors that are good across each whole interval, not only at the sparsities drawn last.",
+   "kind": "explicit",
+   "evidence": "A uniform generator $P_k(s)$ samples sparsity rates from the defined groups, and the losses are aggregated.",
+   "consequence": "If the loss landscape jumps with the mask, the factors chase the most recent draws and the elastic model is tuned to no sparsity in particular, with the interval edges (0.4, 0.7) worst served.",
+   "tree_id": "Q936"
+  },
+  {
+   "label": "Mixed stream stands for deployed inputs",
+   "text": "Block $b+1$ is trained on the chain's mix $\\tilde X\\gets\\sum_{g=0}^{6}\\lambda_gF_b(\\tilde X;((W_k+\\tilde\\Phi_{k,g})\\odot M_k(s_g'))_k)$ with $\\lambda=(0.1,0.1,0.1,0.1,0.2,0.2,0.2)$ and one $s_g'$ per group drawn once per block (the paper draws per batch); this mix, 60 % of which comes from outputs at $(0.55,0.7]$, is presumed to stand in for the input the block sees when deployed at one sparsity, here $s=0.5$ in group 2 with $\\lambda_2=0.1$.",
+   "kind": "explicit",
+   "evidence": "This fused representation is subsequently propagated as the robust input for the following block.",
+   "consequence": "Deployed at $s=0.5$, the block receives a single-sparsity stream unlike the high-sparsity-weighted mix it was tuned to; the paper's ablations show a sparsity does best when its own group dominates the mix (17.37 vs 17.74 at 50 % on OPT-1.3B) and dense pass-through beating the mixer at 30 % (5.89 vs 5.95 on LLaMA-7B).",
+   "tree_id": "Q939"
+  },
+  {
+   "label": "Factors also cancel upstream error",
+   "text": "Block $b$'s sparse output on the mixed stream $\\tilde X_n$ is matched to the dense block's output on the dense stream $X^{(n)}$ (chain node 43.2 and the code), whereas Eq. 3 and Alg. 1 put both on the same input; the solver therefore presumes the rank-$r$ factors can and should undo the accumulated error of blocks $1..b-1$ as well as this block's own pruning error.",
+   "kind": "implicit",
+   "evidence": "implicit: node 43.2 sets $Y_n=F_b(X^{(n)}_{\\mathcal B_b};\\mathcal W_b)$ from the dense stream but $\\hat Y_g=F_b(\\tilde X_n;\\cdot)$ from the mixed stream; the paper's Eq. 3 and Alg. 1 ($\\hat Y_s=\\hat W_s x$, $Y_{dense}=W^l x$) use one $x$ and never discuss matching across streams.",
+   "consequence": "Part of the low-rank budget goes to cancelling upstream drift that differs by sparsity and by stream, so less remains for this block's own error, and the correction is tuned to an upstream error that deployment at one sparsity does not reproduce."
+  },
+  {
+   "label": "Dense-stream scores rank every sparsity",
+   "text": "The chain ranks each row once, by $|w_{ij}|\\,\\|X_{j,:}\\|_2$ computed on the dense stream $X_{\\mathcal B_b}$, and reuses that one ranking for every sparsity in $(0,0.7]$; since the block is trained on the mixed stream and deployed on $s$-sparse inputs, the solver presumes the dense input norms rank channels the way the pruned model's own inputs would.",
+   "kind": "implicit",
+   "evidence": "implicit: node 43.1 and D43 compute $s_{ij}$ 'on dense inputs $X_k$' (code.py set_rank on the dense-pass second moments, lines 156-171), whereas the paper's Alg. 1 computes $S=|W^l|\\cdot\\|x\\|_2$ on the current batch $x$ of the mixed stream; the paper only says scores are computed 'prior to weight reconstruction' and never says which stream should set the mask.",
+   "consequence": "At 0.5-0.7 sparsity the pruned model's activation norms drift from the dense ones, so channels that matter on the inputs block $b$ actually receives can be cut, and the rank-limited factors must then compensate for a mask chosen on the wrong statistics."
+  },
+  {
+   "label": "One fixed recipe converges everywhere",
+   "text": "Every block of every model is trained with one fixed recipe: 10 epochs over the 128 windows (the only setting the paper states) plus, from the chain's code (I43, not in the paper), Adam at learning rate $10^{-3}$ with cosine decay, $G=7$ groups of rank 8 and seven summed group losses per step (1,280 steps per block); the paper's epoch ablation, run on OPT-1.3B with $K=3$ and ranks $[24,16,16]$, is taken to show this budget converges here too.",
+   "kind": "explicit",
+   "evidence": "EPTS requires as few as 1 epoch to achieve substantial performance recovery, followed by rapid stabilization ... In our experiments, we set the number of epochs to 10.",
+   "consequence": "If the recipe does not transfer to seven rank-8 groups on LLaMA-7B blocks, the factors stop short of convergence, worst at 0.65-0.7, where the paper's own ablation already converges slowest."
+  },
+  {
+   "label": "Group-0 output anchors higher groups",
+   "text": "For $g\\ge1$ the chain's loss averages the error to the dense output with the error to the detached group-0 output $\\operatorname{sg}(\\hat Y_0)$; this presumes the lowest-sparsity output is a closer, reachable target that steadies the high-sparsity factors rather than a second, inconsistent target.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper's Eq. 7 uses the dense target alone ($\\mathcal L_{rec}=\\|WX-\\hat W_sX\\|_2^2$); the half-and-half anchor to $\\operatorname{sg}(\\hat Y_0)$ exists only in the code and in chain node 43.2.",
+   "consequence": "Because $s_0$ is redrawn in $(0,0.4]$ at every step, the anchor $\\operatorname{sg}(\\hat Y_0)$ is a moving target, and an output reachable at $s\\le0.4$ is not reachable under a 0.65-0.7 mask, so half of each higher group's gradient pulls toward a shifting, unattainable target instead of the dense output.",
+   "tree_id": "Q937"
+  },
+  {
+   "label": "128 windows suffice for 1,280 steps",
+   "text": "The 128 calibration windows are reused for 10 epochs of low-rank training in every block; the per-block factors (rank 8-24 per group) are presumed small enough not to overfit the windows, and the sample-count ablation (saturation near 32-64 samples at 50-60 %) is taken as evidence.",
+   "kind": "explicit",
+   "evidence": "This suggests that EPTS can effectively capture the necessary feature statistics for reconstruction with minimal data.",
+   "consequence": "At 70 % the same ablation is still improving at 128 samples (32.24 at 64 vs 30.65 at 128), so the factors fit calibration-specific structure and the high-sparsity model generalises worse than its calibration loss suggests."
+  },
+  {
+   "label": "In-sample gate at one sparsity suffices",
+   "text": "After training, the group-0 adapter is kept only if it lowers the block error at the single sparsity $s_0=0.3$ on the dense stream over the same 128 training windows; this is presumed to detect an adapter that overfits or harms the low-sparsity interval.",
+   "kind": "implicit",
+   "evidence": "implicit: the gate (chain node 43.3, code evaluate_lora_effectiveness) is absent from the paper; it is evaluated on the training windows, so it cannot see overfitting, and at one sparsity, so it cannot see harm elsewhere in $(0,0.4]$.",
+   "consequence": "An adapter that helps at 0.3 but hurts at 0.1, or fits only the calibration windows, passes the gate and a useful one that loses at 0.3 is dropped, but groups $g\\ge1$ keep $B_0A_0$ either way (node 43.3; code.py lines 229-233), so the written weights at the chain's $s=0.5$ readout never change and the gate acts only through the $\\lambda_0=0.1$ group-0 term of the stream fed to later blocks and on readouts at $s\\le0.4$.",
+   "tree_id": "Q938"
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Shared basis learns consensus, not compromise (solution) — skeptic right: Eq. 8 is the gradient of Eq. 6, so 'consensus, not compromise' is a claim about the shared-factor minimiser, the same claim as the formulation item 'One summed objective serves every sparsity'; its verbatim Eq. 8 fragment is moved there. Its consequence was also false: the gate runs after training, is not caused by base drift, and never removes $B_0A_0$ from groups $g\\ge1$ (node 43.3; code.py lines 229-233, 240-245)."
+  ],
+  "added": [
+   "Dense-stream scores rank every sparsity (solution, implicit) — accepted after checking: code.py set_rank ranks rows once from the dense-pass second moments (lines 156-171) and node 43.1/D43 say 'on dense inputs', while Alg. 1 computes $S=|W^l|\\cdot\\|x\\|_2$ on the current batch; grep finds only 'prior to weight reconstruction' in the paper, nothing on which stream sets the mask. Distinct from Q247 (which score, not which inputs)."
+  ],
+  "relabelled": [
+   "One summed objective serves every sparsity — implicit -> explicit (skeptic right): the paper asserts it ('mitigating parameter competition across disparate sparsity objectives', 'without compromising competitive recovery', both verbatim); text now says Eq. 6 weights each group, not each sparsity ($\\Phi$ constant within a group; 6 of 7 chain groups in $(0.4,0.7]$), and absorbs the dropped shared-basis item.",
+   "Ten Adam epochs converge at every sparsity -> One fixed recipe converges everywhere — skeptic right: the paper states only 'we set the number of epochs to 10'; grep finds no Adam, learning rate or cosine, so these are marked as I43/code settings, and the epoch ablation used OPT-1.3B with $K=3$, ranks [24,16,16], not $G=7$, $r=8$.",
+   "Block output error stands for loss — consequence reworded (skeptic right): RIA's 5.86 at 30 % comes from a different mask (Spec-LoRA after Wanda reaches 5.87 and EPTS 5.95 beats its own Wanda mask, 5.99), so the RIA comparison is dropped.",
+   "Wanda masks fixed, only compensation learned — consequence reworded (skeptic right): masks are nested from one ranking (code.py mask: rank < keep(s); Eq. 2 one threshold per $s$), so a low-score weight is zeroed at every $s$ above its row rank, not at every sparsity.",
+   "Low-rank residual on frozen weights suffices — evidence now the Sec. 5 sentence that claims low-rank residuals compensate information loss (the Fig. 1 caption only describes the setup); the rank-allocation ablation is dropped from the consequence (it redistributes a fixed budget in one run). Partly disagree: the 80 % limitation is attributed by the paper to the multi-sparsity optimisation, not to rank, so it is cited as consistent with, not as proof of, a binding rank. Text states the cumulative rank 24 at the $s=0.5$ readout.",
+   "C4 windows represent test text — evidence extended with the Introduction fragment 'relying on a small amount of calibration data to preserve performance', which states the premise; the C4 sentence alone only describes the setup.",
+   "Mixed stream stands for deployed inputs — reworded to the chain's mixer (skeptic right): $\\lambda=(0.1,0.1,0.1,0.1,0.2,0.2,0.2)$ puts 60 % on (0.55,0.7] while the $s=0.5$ readout is group 2 with $\\lambda_2=0.1$, and $s_g'$ is drawn once per block (code.py lines 226-227); cites the fusion-ratio ablation (17.37 vs 17.74 at 50 %).",
+   "Group-0 output anchors higher groups — consequence reworded (skeptic right): the gate runs after training and cannot touch the anchor; the real issue is that $s_0$ is redrawn each step (moving target) and an $s\\le0.4$ output is unreachable under a 0.65-0.7 mask.",
+   "In-sample gate at one sparsity suffices — consequence reworded and moved last (skeptic right): groups $g\\ge1$ keep $B_0A_0$ (code.py lines 229-233, 240-245), so the gate never changes the $s=0.5$ weights and acts only via the $\\lambda_0=0.1$ mixer term and readouts at $s\\le0.4$.",
+   "Sampled sparsities give a usable gradient — kept; text notes stratified draws (I43) and $K=3$ vs $G=7$."
+  ]
+ }
+}

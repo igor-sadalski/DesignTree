@@ -1,0 +1,89 @@
+{
+ "id": "C76",
+ "short": "JSQ",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: the SAR score is closed-form, pruned weights are set to zero, kept weights are only rescaled by the channel-smoothing factors and rounded to 8 bits; the paper's Table 5 'JSQ(finetune)' row (fine-tuning the compressed model on C4) is an optional post-hoc study outside the method, and our port does not run it.",
+  "evidence": "Although we do not use finetuning"
+ },
+ "quantities": [
+  {
+   "tag": "search",
+   "where": "both",
+   "detail": "Paper only: simulated annealing over the editing vector $V=[v_1,\\dots,v_L]$, one activation-clipping strength per edited layer from $R=\\{0,4\\mathrm{e}{-5},5\\mathrm{e}{-5},6\\mathrm{e}{-5},7\\mathrm{e}{-5}\\}$; start from a random $V$, change one element per iteration, accept a worse $V$ with probability $1-\\exp[(P-P_{best})/T]$, cool from $T_i=300$ to $T_f=10$ (Eq. 6, Algorithm 1; iteration count and schedule not stated). Every iteration re-runs the whole compression (Eq. 5 editing, SAR pruning and quantisation of all blocks) before scoring. Not ported: our chain, like the released code, fixes a top-1 % clip ($r_h=0.01$) per window on the statistics copy and skips the search (the paper's '-Search' ablation costs 0.25 WikiText perplexity).",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "and use the simulated annealing search to find an optimal"
+  },
+  {
+   "tag": "model-evaluation-loop",
+   "where": "both",
+   "detail": "Paper only: inside each annealing step the compressed model $\\mathrm{COM}(\\mathrm{LLM};V)$ is evaluated on the calibration set $D$ to obtain the performance $P$ that drives the accept/reject rule, i.e. one full-model forward over the 128 windows per candidate $V$ on top of the full block-by-block re-compression. Our chain evaluates nothing during pruning (one compression pass, no search).",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "Test performance P of the compressed model on D."
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Leave-one-weight-out output ranges (auxiliary salience, Eq. 3): $A_{ij}=\\max_t\\hat Y_{:i}-\\min_t\\hat Y_{:i}$ with $\\hat Y=\\bar X\\,\\Phi(W;i,j)^\\top$ for every weight of every linear layer, on the window-mean clipped input $\\bar X\\in\\mathbb R^{2048\\times c_{in}}$. Port: one fp32 product $Y=\\bar X W^\\top$ ($2048\\times c_{out}$), then in column chunks of $2^{27}$ elements the tensor $Y_{:,i}-\\bar X_{:,j}W_{ij}$ of size tokens $\\times c_{in}\\times c_{out}$ with a max and a min over tokens, about $2048\\,c_{in}c_{out}$ elementwise ops per layer ($\\approx 4\\times10^{11}$ per LLaMA-7B block), rounded to fp16 before the range, $\\infty\\to 100$ (code: generate_ss). The released code instead deep-copies $W$ and runs one full matmul per input column, $c_{in}$ times the work. The score $S_{ij}=|W_{ij}|\\sqrt{\\mathrm{scaler\\_row}_j}+\\rho A_{ij}$ ($\\rho=2.1$; paper $\\lambda=2$) is then sorted stably per row and the lowest $\\lfloor 0.5\\,c_{in}\\rfloor$ zeroed (uniform sparsity for all linear layers).",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "setting the element at ith row and jth column as 0 in W."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Decoder blocks are compressed in forward order: block $b$ is scored on the calibration windows pushed through blocks $1,\\dots,b-1$ after their pruning; the released code and our port recompute the next-block inputs with the pruned but not yet smoothed or quantised block, and apply block $b$'s smoothing and W8A8 only after its outputs have been recomputed (code: prune_model, pending/finalize). One pass over the model in the port; in the paper this whole pass repeats inside every annealing iteration. The paper says only that it sparsifies and quantises “in a layer-by-layer fashion” and never states that the pruned stream feeds the next block (Alg. 1 reads as one forward pass on $D$ followed by compression), so the propagation is established by the code only.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: prune_model"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One hooked calibration forward pass per block (128 random 2048-token C4 train windows, seed 0) capturing the input $X_k^{(n)}$ of every linear layer of the block. A copy of each window's input is clipped to $[-\\tau_n,\\tau_n]$ at the $\\lfloor 0.01\\cdot\\mathrm{numel}\\rfloor$-th largest $|x|$ (one top-k over the window tensor) before any statistic is taken, while the layer output itself uses the unclipped input (code: clip, _update). The paper instead edits the activations themselves, $F_{edit}=\\mathrm{clamp}(F,LB,HB)$ with $LB=r\\max F+(1-r)\\min F$ at the searched strength $r=v_\\ell$ (Eq. 5), and then compresses the edited model.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Forward pass on D to obtain activations."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Three per-layer statistics of the clipped inputs, accumulated on the fly: (i) per input channel the squared $\\ell_2$ norm $\\|\\tilde X_j\\|_2^2$ over tokens, averaged over windows (Wanda's scaler_row, the $I_{ij}=\\|X_j\\|_2\\,|W_{ij}|$ term of Eq. 2); (ii) the window-mean input matrix $\\bar X=\\frac1N\\sum_n\\tilde X^{(n)}\\in\\mathbb R^{2048\\times c_{in}}$, stored in fp32 per linear layer as the input of the range salience (code: st['sum'] / n, the official inp_sum / inp_num); (iii) per input channel $a_j=\\max_t|\\tilde X_{j,t}|$ for the SmoothQuant scales of the q_proj and gate_proj inputs (released code and port: last calibration window only, ACT_SCALES_ALL_WINDOWS = False).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "is the Frobenius norm of the jth channel"
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Channel smoothing and W8A8 fake quantisation, applied to a block after its outputs are recomputed: SmoothQuant scales $d_j=a_j^{0.5}/(\\max_{k\\in g,i}|\\tilde w_{k,ij}|)^{0.5}$ (floored at $10^{-5}$) over the groups (q,k,v) and (gate,up), dividing the preceding RMSNorm weight and multiplying the pruned weight columns (code: smooth_ln_fcs); then symmetric 8-bit absmax fake quantisation of every weight row, $\\hat w_i=\\mathrm{round}(\\tilde w_i/\\Delta)\\Delta$ with $\\Delta=\\max|\\tilde w_i|/127$, plus forward hooks that fake-quantise every linear input per token and the q, k, v outputs, which stay on the model at evaluation (code: absmax_quant, finalize). Weight-only arithmetic apart from $a_j$. The paper puts quantisation of weights and activations into the method (Alg. 1; the record lists the quantised weights and activations as variables and fixed bit-widths as constraints) but never describes the smoothing step or names its default quantiser: code: SmoothQuant smoothing (smooth_ln_fcs); paper Table 4 also runs GPTQ as the subsequent quantiser (JSQ(GPTQ), 11.06 vs 11.04 WikiText).",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "Sparsify and quantization by SAR metric."
+  }
+ ],
+ "data": {
+  "calibration": "paper: 128 samples from C4 at input length 2,048 (Table 8 sweeps 8 to 128 samples) / our chain: 128 random 2048-token C4 train windows, seed 0, the same shard as the released get_c4",
+  "beyond_calibration": "null for the method itself: the paper's annealing scores $P$ on the same calibration data $D$; C4 training text is needed only for the optional Table 5 fine-tuning study, which neither the paper's default JSQ nor our chain runs"
+ },
+ "harness_summary": "A harness needs one block-sequential hooked calibration pass (128 x 2048 C4 windows) with per-layer statistics of the top-1 %-clipped inputs (channel squared norms, channel max, and a stored 2048 x c_in window-mean input), the leave-one-weight-out output-range tensor A_ij from one matmul plus a tokens x c_in x c_out elementwise range per layer, a stable per-row sort, and weight-only channel smoothing plus 8-bit absmax fake-quantisation hooks that stay on for evaluation; no Hessian, inverse, gradients or training, and only the paper's un-ported simulated annealing over per-layer clipping strengths adds a search loop with a full re-compression and calibration evaluation per step.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "sequential-propagation — evidence changed from \"a layer-by-layer fashion\" to \"code: prune_model\": the paper line (160) only says layers are processed in order, Alg. 1 shows one forward pass on D then compression, and nothing states that block b is fed the already-pruned blocks’ activations; that comes from code.py prune_model (seq_loop + pending/finalize). Detail now says so.",
+   "other (channel smoothing + W8A8) — where changed from solution to both: the record’s formulation lists the quantised weights and activations as variables, fixed bit-widths as constraints and joint sparsity + quantization as its class, and Eq. 6’s COM includes quantisation; evidence replaced by the verbatim Alg. 1 line \"Sparsify and quantization by SAR metric.\" (line 312), since the old fragment (line 135) does not mention quantisation by itself; \"SmoothQuant-type by default\" reworded as code-only (the paper never names SmoothQuant as JSQ’s quantiser; Table 4 also runs GPTQ)."
+  ]
+ }
+}

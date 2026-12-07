@@ -1,0 +1,107 @@
+{
+  "id": "C3",
+  "short": "Magnitude",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Small trained weight means unimportant",
+      "text": "A connection whose trained weight has a small absolute value is taken to contribute little, so $|W_{ij}|$ alone ranks importance and the lowest-magnitude connections are the unimportant ones to remove. The paper concedes that the Hessian-based OBD/OBS 'suggest that such pruning is more accurate than magnitude-based pruning' and avoids them only for their extra computation.",
+      "kind": "explicit",
+      "evidence": "First, we train the network to learn which connections are important. Next, we prune the unimportant connections. ... The second step is to prune the low-weight connections.",
+      "consequence": "If magnitude and contribution disagree (a small weight on a channel the output depends on, a large weight that is redundant), the cut removes useful connections and keeps useless ones, and no later step of the one-shot port corrects it."
+    },
+    {
+      "label": "Input channels equally scaled",
+      "text": "Scoring by $|W_{ij}|$ alone treats every input channel $j$ of a layer as carrying activations of the same size, so the output error from zeroing $W_{ij}$ is proportional to $W_{ij}^2$; the paper's pruning rule reads no activation statistic at all.",
+      "kind": "implicit",
+      "evidence": "implicit: chain node 3.1 obtains $|w_{ij}|$ as the exact minimiser of the layer reconstruction error only under $\\|X_{1,:}\\|_2=\\dots=\\|X_{d_{\\text{in}},:}\\|_2$ (Q8); in the paper, activations appear only as the Act% columns of its result tables, never in the rule.",
+      "consequence": "In LLMs a few outlier features have magnitudes 'up to 20 times larger than others' (OWL), so small weights on those channels are cut although they dominate the output; with the same layer-wide comparison, Wanda's ablation scores $|W_{ij}|\\,\\|X_j\\|_2$ at perplexity 7.95 against magnitude's 17.29 on LLaMA-7B at 50 % (its 7.26 also needs per-output grouping).",
+      "tree_id": "Q8"
+    },
+    {
+      "label": "One threshold ranks a whole layer",
+      "text": "All weights of a matrix are compared against a single threshold, which presumes that $|W_{ij}|$ is commensurate across every output row and every input channel of the matrix; importance is judged only relative to the layer's own weight distribution.",
+      "kind": "explicit",
+      "evidence": "All connections with weights below a threshold are removed from the network ... The pruning threshold is chosen as a quality parameter multiplied by the standard deviation of a layer's weights.",
+      "consequence": "Rows and input channels on different scales are ranked against each other at a measured cost: on LLaMA-7B at 50 % magnitude compared within each output row gives perplexity 13.41 (OWL: 13.35) and within each input channel 8.86, against 17.29 layer-wide (Wanda's ablation), so most of the damage comes from comparing weights across input channels of unequal scale."
+    },
+    {
+      "label": "Uncorrelated inputs, no compensation needed",
+      "text": "The error of removing several weights is taken as the sum of their individual errors and the kept weights are best left at their dense values; both hold exactly only when the layer's input Gram matrix is diagonal, which is what lets a cut with frozen survivors stand in for pruning with a weight update.",
+      "kind": "implicit",
+      "evidence": "implicit: chain nodes 2.1 and 3.1 write the layer objective as independent per-weight terms $\\sum_{ij}(w_{ij}-\\hat w_{ij})^2$, which drops the cross terms of $XX^\\top$ (Q6) and makes $\\hat w_{ij}=w_{ij}$ optimal; the paper instead relies on retraining for compensation: 'We then retrain the sparse network so the remaining connections can compensate for the connections that have been removed.'",
+      "consequence": "With correlated inputs the kept weights could absorb much of the removed weights' contribution, which the frozen cut forgoes: in Wanda's weight-update ablation a sequential update of the kept weights after the same layer-wise magnitude cut takes LLaMA-7B perplexity from 17.59 to 12.56 at 50 % and from 42.13 to 21.36 at 2:4.",
+      "tree_id": "Q6"
+    },
+    {
+      "label": "Output errors weigh equally in the loss",
+      "text": "Our chain replaces the language-model loss with each layer's output reconstruction error $\\|(W_k-\\hat W_k)X_k\\|_F^2$, which presumes the loss Hessian in every layer's outputs is the same multiple of the identity, $\\nabla^2_{Y_k}\\mathcal L_{\\mathcal C}=cI$. Magnitude therefore treats an error in any output coordinate of any layer as equally costly.",
+      "kind": "implicit",
+      "evidence": "implicit: chain node S1 derives the layer-wise surrogate under P5. The paper writes no loss model; it reads its thresholds off measured accuracy and only notes that Hessian-based OBD/OBS 'suggest that such pruning is more accurate than magnitude-based pruning', so nothing in its rule distinguishes the outputs the loss is sensitive to.",
+      "consequence": "Output rows the loss reacts to strongly, for example those writing the few residual-stream outlier dimensions, lose weights at the same rate as insensitive ones, so the mask with the smallest Frobenius error can still do disproportionate damage to perplexity.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Every layer takes the same sparsity",
+      "text": "Our port prunes every decoder linear layer to the same fraction $s$ (embeddings, norms and the head stay dense); the paper instead gives each layer its own threshold from a sensitivity sweep, keeping 84 % of AlexNet's conv1 weights but only 9 % of fc1.",
+      "kind": "implicit",
+      "evidence": "implicit: the chain pseudocode sets $\\tau_k$ at index $\\lfloor s\\,n_k\\rfloor$ of every layer's sorted scores (Q1); the paper states the opposite for its own networks: 'Both CONV and FC layers can be pruned, but with different sensitivity.'",
+      "consequence": "Layers that tolerate pruning differently get the same cut, so the loss is higher than with tuned per-layer ratios such as the paper's sensitivity-based thresholds, though only a good allocation helps: a naive global magnitude threshold is far worse than uniform on LLaMA-7B at 50 % (48.63 against 17.29), and OWL's outlier-weighted ratios are reported for Wanda (85.77 to 24.55 at 70 %), not for magnitude.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Layer errors do not interact",
+      "text": "Our chain drops the cross-layer blocks of the loss Hessian (node 1.1) and I3 cuts each matrix from its own dense weights, as if the layers' errors simply added up through the network. The paper's sensitivity curves, pruned 'on a layer-by-layer basis', make the same simplification when it picks thresholds, a stage our port does not run.",
+      "kind": "implicit",
+      "evidence": "implicit: chain node 1.1 sets the off-diagonal layer blocks of $\\nabla^2_\\theta\\mathcal L_{\\mathcal C}(\\theta)$ to zero (P4), and I3 prunes every linear layer in place from its dense $W_k$ with no forward pass; nothing in the paper checks that per-layer effects compose.",
+      "consequence": "Errors compound through depth, and because every matrix is cut in isolation with no calibration pass, nothing in the cut sees or limits the compounding, whereas Wanda and SparseGPT at least see upstream damage through inputs computed on the already pruned blocks (R1).",
+      "tree_id": "P4"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Cut alone suffices without retraining",
+      "text": "Our port stops after the one-shot cut, relying on the paper's observation that halving the connections ($2\\times$, our $s=50\\%$) costs no accuracy even without retraining. Beyond that the paper needs retraining ('If the pruned network is used without retraining, accuracy is significantly impacted.'): without it accuracy starts dropping by the time only a third of the connections remain, and iterating prune and retrain is what lifts AlexNet from $5\\times$ to $9\\times$.",
+      "kind": "explicit",
+      "evidence": "It's interesting to see that we have the ``free lunch'' of reducing $2\\times$ the connections without losing accuracy even without retraining",
+      "consequence": "The free lunch does not transfer to LLMs: on LLaMA-7B the one-shot cut at 50 % raises WikiText-2 perplexity from 5.68 to 17.26 (our run), and at 60 % and 70 % nothing in the port recovers the loss (OWL reports 559 and 48419 for uniform magnitude).",
+      "tree_id": "O1"
+    },
+    {
+      "label": "Pretrained checkpoint replaces pruning-aware training",
+      "text": "The paper's first solver step trains the network so that it learns which connections are important, with the regulariser chosen for pruning: L2 gives the best results overall and L1 the better accuracy when no retraining follows. Our port takes the LLaMA checkpoint as released and assumes its pretraining (AdamW with weight decay) already left the unimportant connections small.",
+      "kind": "implicit",
+      "evidence": "implicit: I3 reads only the released dense weights and skips the paper's step 1 ('First, we train the network to learn which connections are important.'), although the paper states 'Choosing the correct regularization impacts the performance of pruning and retraining.' and 'L1 regularization gives better accuracy than L2 directly after pruning'. The paper's Table 1 references are also off-the-shelf ('Reference model is from Caffe model zoo'), but it retrains afterwards.",
+      "consequence": "If pretraining did not push the to-be-pruned weights toward zero, the lowest-$|W|$ half still carries signal, and a cut with no retraining loses more than the same cut on a network trained for it, as the gap between the paper's L1 and L2 curves before retraining shows."
+    },
+    {
+      "label": "Few ties among fp16 magnitudes",
+      "text": "The code sorts $|W_{ij}|$ in the weight's native fp16 and zeroes every weight with score $\\le$ the value at index $\\lfloor s\\,n_k\\rfloor$, so it hits the target sparsity only if few weights share that fp16 magnitude.",
+      "kind": "implicit",
+      "evidence": "implicit: chain node I3 ('threshold by <= at index floor(n_k * s) of flattened sorted fp16 scores') prunes the threshold weight and all its ties; code.py's docstring records 0.01-0.03 % extra sparsity on LLaMA-7B, and our 50 % run realised sparsity 0.5001.",
+      "consequence": "On fp16 LLaMA the overshoot is negligible, but on weights with few distinct values, such as dequantised low-bit checkpoints, large groups of weights tie at the threshold and the $\\le$ rule prunes well past the target fraction in those layers."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Connection count is the cost — the budget (remove a fraction $s$ of the linear-layer weights) is fixed by the tree's goal for every design, the consequence was about hardware speed and index overhead rather than the pruned model's loss, and the cited sentence states the energy goal; the paper itself sidesteps GPUs ('targeting our pruning method for fixed-function hardware specialized for sparse DNN').",
+      "Greedy cut is near the best mask — under chain node 3.1 the layer objective is a sum of independent $w_{ij}^2$ terms, so the one-shot lowest-$|W|$ cut is its exact minimiser. The paper's greedy sentence concerns iterative prune + retrain, and without retraining repeating the magnitude cut gives the same mask. The $5\\times$ to $9\\times$ iterative gain moved into 'Cut alone suffices without retraining'; the neighbour effect is the cross-term failure covered by Q6.",
+      "Weight std sets a usable threshold — I3 cuts at the exact $s$-quantile of $|W_{ij}|$, so the std-times-quality-parameter rule belongs to the paper's AlexNet/VGG stage that the port does not run; its sentence is now evidence for 'One threshold ranks a whole layer'."
+    ],
+    "added": [
+      "Output errors weigh equally in the loss — P5 sits on C3's chain path (node S1): the layer reconstruction stands in for the loss only with an isotropic output Hessian. The skeptic's 'attention logits through q/k projections' example was left out as unsupported; the outlier-dimension example is hedged.",
+      "Pretrained checkpoint replaces pruning-aware training — the port skips the paper's step 1 (training with a regulariser chosen for pruning) and uses the released LLaMA weights; all four quoted fragments were checked verbatim in arxiv_text.tex."
+    ],
+    "relabelled": [
+      "Cut alone suffices without retraining — implicit -> explicit: the paper's 'free lunch' sentence asserts it for exactly $2\\times$ (our 50 %). Fixed the misread '1/3' (accuracy drops once only a third of the connections remain, not once a third are gone), removed 'far beyond the free-lunch region' (50 % is the free-lunch point), moved in the $5\\times$ to $9\\times$ iterative gain, and the consequence now says the free lunch does not transfer to LLaMA-7B (5.68 -> 17.26, our run). O1 kept.",
+      "Small trained weight means unimportant — reworded: evidence is now the abstract's train/prune-unimportant sentences plus Sec. 3's 'prune the low-weight connections', and the L2 weight-decay clause is gone because the paper finds L1 better directly after pruning; the OBD/OBS concession is quoted in the text.",
+      "Input channels equally scaled — reworded consequence: the score effect at the same layer-wide comparison is 17.29 -> 7.95 (Wanda ablation), not 17 -> 7, and 'tens of times larger' became OWL's 'up to 20 times larger'. Q8 kept.",
+      "Uncorrelated inputs, no compensation needed — reworded: the evidence adds the paper's retraining-for-compensation sentence, and the consequence now uses Wanda's weight-update ablation (17.59 -> 12.56 at 50 %, 42.13 -> 21.36 at 2:4) instead of the SparseGPT comparison, whose gain comes mostly from its score. Q6 kept.",
+      "One threshold ranks a whole layer — reworded: the text names the commensurability it presumes, the evidence is the threshold sentences of Sec. 3 and Sec. 4, and the speculative 'kills whole neurons' consequence is replaced by the measured comparison-group costs (13.41 / 8.86 / 17.29; OWL 13.35). No tree_id, since C3 branches from C2/2.1 before Q7.",
+      "Every layer takes the same sparsity — reworded consequence: the gain is relative to tuned per-layer ratios, a global magnitude threshold is worse than uniform (48.63 vs 17.29), OWL's gains are reported with Wanda, and the unsupported list of sensitive layers was dropped. Q1 kept.",
+      "Layer errors do not interact — reworded to lead with chain node 1.1 and I3, with the paper's layer-by-layer sensitivity as a parallel only; the consequence no longer speaks of inputs layers were 'pruned for', since magnitude reads no data. P4 kept.",
+      "Few ties among fp16 magnitudes — reworded consequence: negligible on fp16 LLaMA (realised 0.5001), 'strongly decayed layers' dropped because fp16 spacing scales with magnitude, and the failure case is now weights with few distinct values such as dequantised low-bit checkpoints."
+    ]
+  }
+}

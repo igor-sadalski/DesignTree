@@ -1,0 +1,48 @@
+{
+  "id": "C49",
+  "short": "OPTIMA",
+  "author": "claude-harness",
+  "source": "papers/OPTIMA/arxiv_text.tex, Sec. 2 (Eq. 1 joint, Eq. 2 weight-only), Sec. 3.1-3.3 (Eq. 3-5 column QP, rAPDHG, Alg. 1), App. A (tolerances, fallback), App. B (unconstrained form)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "OPTIMA starts from the layer-wise joint mask-and-weight reconstruction problem, fixes the mask from an existing selector, and poses the remaining convex least-squares update as independent per-output-channel QPs sharing one Hessian.",
+    "quote": "casts layer-wise weight reconstruction after mask selection as independent, column-wise quadratic programs (QPs) that share one Hessian per weight matrix.",
+    "problem": "$\\min_{\\Delta w_j} \\Delta w_j^\\top H \\Delta w_j \\;\\text{s.t.}\\; (\\Delta w_j)_i = -(w_j)_i \\;\\forall i \\in \\mathcal S_j$, $H = X^\\top X$",
+    "variables": "update $\\Delta w_j$ of each output channel's weights; the mask is fixed by the selector",
+    "objective": "layer output reconstruction error $\\|XW - X(M\\odot\\hat W)\\|_F^2$, separable per output channel",
+    "constraints": "pruned entries forced to zero by equality constraints; mask from Wanda here (per-output unstructured or 2:4)",
+    "scope": "per row",
+    "problem_class": "fixed-mask weight reconstruction (least squares)",
+    "symbols": "$w_j$: weights of output channel $j$ (column $j$ in the paper's $XW$ layout); $\\mathcal S_j$: its pruned indices; $H = X^\\top X$: shared token-mean Hessian",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. 5 (\\label{eq:constrained_objective}, Sec. 3.1); H defined in the sentence introducing it and in Eq. 3",
+      "paper_latex": "\\begin{aligned}\n& \\underset{\\Delta\\mathbf{w}_j}{\\text{minimize}}\n& & \\Delta\\mathbf{w}_j^T \\mathbf{H} \\Delta\\mathbf{w}_j \\\\\n& \\text{subject to}\n& & (\\Delta\\mathbf{w}_j)_i = -(\\mathbf{w}_j)_i, \\; \\forall i \\in \\mathcal{S}_j\n\\end{aligned}\n\\label{eq:constrained_objective}",
+      "renamed": "\\Delta\\mathbf{w}_j -> \\Delta w_j, \\mathbf{w}_j -> w_j, \\mathbf{H} -> H, \\mathcal{S}_j -> \\mathcal S_j, ^T -> ^\\top, 'minimize'/'subject to' -> \\min/s.t.; the trailing H = X^\\top X is the paper's own definition \\mathbf{H} = \\mathbf{X}_l^T \\mathbf{X}_l from the sentence introducing Eq. 5 (and Eq. 3), with \\mathbf{X}_l -> X",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Thousands of column QPs are batched and solved with the first-order primal-dual rAPDHG solver on GPU, each with a convergence certificate; a fallback keeps the selector's weights when batches fail or reconstruction does not improve.",
+    "quote": "We adopt a first-order primal-dual QP solver (restarted accelerated primal-dual hybrid gradient, rAPDHG",
+    "solver_class": "closed-form score + top-k + primal-dual QP solver",
+    "steps": [
+      "Choose the mask with an existing selector (Wanda: per row, lowest $|w_{ij}|\\,\\|X_j\\|_2$).",
+      "Accumulate one undamped token-mean Hessian $H = X^\\top X$ per weight matrix.",
+      "Solve batched column QPs with rAPDHG (tolerance $10^{-2}$) under equality constraints on pruned entries.",
+      "Keep the update only if the batch converged and layer reconstruction error beats the selector's weights."
+    ],
+    "exactness": "approximate",
+    "gap": "The fixed-mask QP is solved to tolerance (exact in the limit), but the mask comes from Wanda, so the joint mask-and-weight problem is not solved."
+  },
+  "note": "Chain C49 replaces rAPDHG with Jacobi-preconditioned conjugate gradients on the substituted (unconstrained) form for all rows jointly (rtol 1e-3) with the same error-gated fallback; Wanda mask with shifted channel norms.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: added the paper's equation and algorithm numbers (Eq. 1-5, Alg. 1, App. A/B)"
+    ]
+  }
+}

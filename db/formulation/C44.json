@@ -1,0 +1,49 @@
+{
+  "id": "C44",
+  "short": "ISC",
+  "author": "claude-harness",
+  "source": "papers/ISC/arxiv_text.tex, Sec. 2.1-2.3 (Eq. 1-6, Algorithm 1)",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: the paper adopts SparseGPT's layer-wise reconstruction objective (Eq. 1, sparsity p stated in words) and adds per-matrix sparsities ranked by Hessian-trace sensitivity under a fixed overall sparsity; no joint problem is written.",
+    "quote": "the objective is to ensure that the optimally pruned weights $W^*$ satisfy equation",
+    "problem": "$\\min_{\\hat W_\\ell} \\|W_\\ell X_\\ell - \\hat W_\\ell X_\\ell\\|_2^2$ with $\\hat W_\\ell$ at sparsity $s_\\ell$, $\\sum_\\ell s_\\ell n_\\ell = s \\sum_\\ell n_\\ell$",
+    "variables": "per-matrix sparsity $s_\\ell$, the mask inside each matrix, and the remaining weights (OBS update)",
+    "objective": "layer output reconstruction error on calibration inputs",
+    "constraints": "overall sparsity fixed; each matrix's sparsity in $[s-\\alpha, s+\\alpha]$, linear in its sensitivity rank (more sensitive, less pruned); unstructured",
+    "scope": "per layer (with model-wide sparsity allocation)",
+    "problem_class": "sparsity allocation across layers + layer-wise L0-constrained least squares",
+    "symbols": "$H = XX^\\top$: layer Hessian; $\\mathrm{Tr}(H)$: Hutchinson estimate of the loss-Hessian trace per matrix; $\\alpha$: interval half-width (0.1); $n_\\ell$: weights in matrix $\\ell$",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 1 (eq:eq1), objective only; sparsity constraint from the text of Sec. 2.1 and 2.3 and Algorithm 1",
+      "paper_latex": "W^* = \\arg \\min_{\\hat{W}}||WX-\\hat{W}X||_2^2,",
+      "renamed": "W^* = \\arg \\min_{\\hat{W}} -> \\min_{\\hat W_\\ell} (argmin written as min, layer index \\ell added), W -> W_\\ell, X -> X_\\ell, ||...||_2^2 -> \\|...\\|_2^2, overall sparsity p -> s, per-matrix sparsity spa[i,j] (Algorithm 1) -> s_\\ell",
+      "differences": "Objective is Eq. 1 (SparseGPT's layer-wise reconstruction, reviewed in Sec. 2.1), with its argmin written as min. The paper writes no sparsity constraint as an equation: 'the smallest p% (sparsity level)' is text in Sec. 2.1, 'we assumed a constant sparsity ratio p' is text in Sec. 2.3 (about Sec. 2.1), and the per-matrix sparsity with 'the overall sparsity ... equals a pre-defined overall sparsity level p' is text in Sec. 2.3 plus Algorithm 1. Algorithm 1 only fixes the unweighted mean of the linear-in-rank values spa[i,j] = L + id (R - L)/(len - 1), L = 1 - p - alpha, R = 1 - p + alpha, at (L + R)/2 = 1 - p (a density; equal to p only in the paper's p = 0.5 example, and our port takes sparsity = 1 - spa). Our parameter-weighted equality sum_ell s_ell n_ell = s sum_ell n_ell is our reading (the port shifts every matrix by one constant to meet it). Our one-liner drops the interval [p - alpha, p + alpha] (kept in `constraints`); the paper writes no joint problem over the mask and the allocation.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Rank weight matrices by Hutchinson-estimated average Hessian trace and assign sparsities linearly in rank; inside each matrix run SparseGPT's OBS column sweep but select weights by ISC, the sum of OBD and OBS saliencies.",
+    "quote": "We rank the sensitivity of the weight matrices, then assign a corresponding sparsity to each one, ensuring that the overall sparsity of this mixed sparsity approach equals a pre-defined overall sparsity level $p$.",
+    "solver_class": "sparsity allocation + greedy OBS with weight update",
+    "steps": [
+      "Sensitivity per matrix $\\mathrm{Tr}(H)/n$, with $\\mathrm{Tr}(H) \\approx \\frac1N \\sum_i z_i^\\top H z_i$ (Hutchinson)",
+      "Sparsity linear in sensitivity rank within $[s-\\alpha, s+\\alpha]$, overall mean $s$",
+      "Score $ISC = w_m^2(H_{mm} + 1/[H^{-1}]_{mm})$ with $H = XX^\\top$; prune the lowest $s_\\ell$ fraction (per 128-column block as in SparseGPT, code)",
+      "OBS compensation $\\delta W_m = -\\frac{w_m}{[H^{-1}]_{mm}} H^{-1}_{:,m}$ as in SparseGPT"
+    ],
+    "exactness": "heuristic",
+    "gap": "ISC is an ad-hoc sum of two saliencies and the rank-based allocation is a fixed linear rule; neither follows from Eq. 1, and the OBS sweep is greedy."
+  },
+  "note": "Chain C44 follows the MixGPT code: $1/U_{jj}$ (inverse-Cholesky diagonal) instead of $1/[H^{-1}]_{jj}$, unnormalised |tr(H)| with RMSNorm weights in the ranking, a shift so the parameter-weighted mean sparsity equals s, and Rademacher probe vectors for the Hutchinson trace (paper: standard Gaussian).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "steps: column-block masking marked as SparseGPT/code, the paper only says prune the smallest p% by saliency",
+      "note: added Rademacher probes (code) vs standard Gaussian z (paper, Eq. 5)"
+    ]
+  }
+}

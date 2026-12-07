@@ -1,0 +1,128 @@
+{
+  "id": "C39",
+  "short": "ADMM-Grad",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer-wise reconstruction stands in for loss",
+      "text": "The whole-model pruning problem is split into one subproblem per linear layer, each solved from its own calibration inputs, and a lower output reconstruction error per layer is taken to mean a better pruned LLM. The paper never measures how per-layer errors combine into perplexity: Fig. 2 and Table 2 compare update methods end to end only.",
+      "kind": "explicit",
+      "evidence": "In each layer, one aims to select a pruning mask and update weights to minimize reconstruction error. ... split pruning into multiple layer-wise subproblems. During the forward pass, we capture the calibration inputs for each layer and then prune and update each layer accordingly.",
+      "consequence": "If layer errors interact or compound, the mask and update with the lowest layer error are not the ones with the lowest perplexity, so the reconstruction gains of Figure 1 need not carry over to WikiText.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Squared output error is the right metric",
+      "text": "Layer quality is the plain squared distance $\\|X_\\ell W_\\ell - X_\\ell(M_\\ell \\odot \\widehat W_\\ell)\\|_2^2$ between dense and pruned outputs on the calibration tokens, so every output coordinate and every token weigh the same; this is what makes the fixed-mask subproblem a convex least-squares fit.",
+      "kind": "explicit",
+      "evidence": "Our goal is to find a binary weight mask $M_\\ell$ and updated weights $\\widehat{W}_\\ell$ such that the following reconstruction error is minimized",
+      "consequence": "Output directions the downstream loss is sensitive to get the same weight as irrelevant ones, so the ADMM update spends its freedom reconstructing components that do not matter for the next-token loss.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Same sparsity for every layer",
+      "text": "Every pruned linear layer gets the same target sparsity $s$ (its own $\\lfloor s n\\rfloor$ zeros); no layer may keep more weights in exchange for a sparser one elsewhere. The authors flag non-uniform sparsity as future work.",
+      "kind": "explicit",
+      "evidence": "we assume that the sparsity is the same in each pruned layer ... The pruning results can certainly be improved by using nonuniform sparsity across layers",
+      "consequence": "Sensitive layers are over-pruned and robust ones under-pruned, so at a fixed global sparsity the model loses more perplexity than an allocation such as OWL would, most visibly at 70-80 %.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Calibration windows match test statistics",
+      "text": "The per-layer objective is built from $X_\\ell$ of 128 C4 training windows, so the model presumes C4 activations reproduce each layer's input statistics on the evaluation text (held-out WikiText, zero-shot tasks), a different corpus.",
+      "kind": "implicit",
+      "evidence": "implicit: the objective's $X_\\ell$ is captured on 'we use 128 calibration samples from the C4 training dataset' (Sec. 4), while the model is judged by 'perplexity on held-out WikiText' and seven zero-shot tasks; the paper never compares calibration and test activations.",
+      "consequence": "Where test activations differ from C4, the refit kept weights are tuned to the wrong Gram, so the pruned layer's error on test text exceeds what the objective reported, most at 70-80 % sparsity where the update moves the weights furthest.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Whole-layer budget, not per output row",
+      "text": "The sparsity constraint is one $\\ell_0$ budget on the entire weight matrix; the paper drops Wanda's constant-per-output rule because, with the weight update, it was slightly detrimental, so some output rows may end up much sparser than others.",
+      "kind": "explicit",
+      "evidence": "We found that in our case with weight update, this constraint is actually slightly detrimental, and in our work, we select the top weights for the whole layer.",
+      "consequence": "Rows whose preconditioned weights are uniformly small can be emptied almost entirely, killing output neurons that the update cannot revive, which hurts most at 70-80 % sparsity."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Few fixed-penalty ADMM steps reach the optimum",
+      "text": "With $\\rho$ held at 1 so $(X^\\top X+\\rho I)^{-1}$ is inverted once, the Corollary only guarantees convergence as $k \\to \\infty$ and only for a fixed mask; the solver runs 20 steps, the last 5 on a frozen mask, and returns $(\\widehat W + U) \\odot M$ as if $\\widehat W$ and $Z$ had already met on the final support. The supporting experiments (Fig. 1, 2) start from a fixed Wanda mask, not from a mask refreshed 5 steps earlier.",
+      "kind": "explicit",
+      "evidence": "theoretical results do not say anything about the speed of convergence. In the experimental section, we will show that, in practice, we can get high-quality solutions after very few iterations. ... we set the number of update iterations to 20, which should provide a pruning overhead similar to SparseGPT (\\cref{tab:timing}) and also guarantee reasonable convergence of weight updates",
+      "consequence": "Residual error stays on the support and the returned weights are not the least-squares optimum the formulation calls for, worst when the last mask refresh at step 15 moved many entries and 5 frozen steps cannot absorb the change.",
+      "tree_id": "Q816"
+    },
+    {
+      "label": "Thresholding W+U finds a good support",
+      "text": "Re-selecting the mask by zeroing the $\\lfloor s n\\rfloor$ smallest $|\\widehat W^{k+1} + U^k|$ inside the ADMM loop is the projection onto the sparsity set, so the authors treat it as the right $Z$-step for an $\\ell_0$ constraint; they also concede ADMM under an $\\ell_0$ constraint is only a heuristic because the set is not convex.",
+      "kind": "explicit",
+      "evidence": "we found that it is slightly better to use $W^{k+1}~+~U^k$ for selecting weights to prune. This is actually the optimal choice if our constraint (function $g$) was a specific sparsity, not a predefined mask. ... using ADMM with $L_0$ constraint is just a heuristic since the constraint is not convex",
+      "consequence": "Because the $\\ell_0$ set is non-convex, the thresholded support can settle on a locally stable but poor mask with no bound on its gap to the $\\ell_0$ optimum, and the weight update can only compensate within that support.",
+      "tree_id": "Q9"
+    },
+    {
+      "label": "Fifteen refreshes settle the mask",
+      "text": "The mask is re-selected for the first $k_s = 15$ of $k = 20$ steps and then frozen without any check that it stopped changing; the released code (which our chain follows) re-selects at the full sparsity $s$ every time, so the support is a 15-step fixed-point iteration whose convergence is never tested.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 refreshes $M$ only while $step <= k_s$ and the experiments fix $k_s = 15$, $k = 20$ for every model and sparsity; no stopping rule on support flips exists, unlike the parent ALPS, and admm.py:110 passes the final sparsity to topk at each refresh instead of the cubic $s_t$.",
+      "consequence": "If the support is still flipping at step 15, the freeze locks in an arbitrary intermediate mask and the remaining 5 steps polish the wrong support; the perplexity then depends on where in the cycle the cut-off lands.",
+      "tree_id": "Q815"
+    },
+    {
+      "label": "Inputs from already-pruned prefix",
+      "text": "The calibration input $X_\\ell$ of a layer is captured after the preceding blocks have been pruned, and the target is the dense layer applied to that same input, $X_\\ell W_\\ell$, not the dense model's original output. All seven linears of a block take their inputs from one forward pass of the still-dense block, so o_proj and down_proj are fit to outputs of unpruned q/k/v and gate/up.",
+      "kind": "explicit",
+      "evidence": "for each block in the model, we run a forward pass through it, capture inputs for each layer, prune and update weights, and then rerun a forward pass through the whole block to get outputs after pruning.",
+      "consequence": "Upstream errors are baked into every later target and never corrected, and within a block o_proj and down_proj are fit to inputs from the still-dense q/k/v and gate/up projections, so at test time they see inputs they were not fit to; the pruned model drifts from the dense one with depth while each layer's reported error stays small.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Input-norm preconditioning equalises channels",
+      "text": "Multiplying $W$ by the input feature norms and dividing $X$ by them makes $X^\\top X$ unit-diagonal, so the isotropic penalty $\\tfrac{\\rho}{2}\\|\\widehat W - Z + U\\|_2^2$ is taken to treat input channels evenly and the magnitude of $\\widehat W + U$ reproduces the Wanda score $|W_{ij}|\\,\\|X_j\\|_2$; the final weights are divided back by the norms. The paper states the Wanda equivalence and the unit diagonal; the even-curvature reading is the chain's Q10.",
+      "kind": "explicit",
+      "evidence": "Note that after the preconditioning, selecting the mask by weight magnitude is equivalent to the Wanda algorithm and that the diagonal of $X^TX$ contains only ones.",
+      "consequence": "When input channels are strongly correlated or a few outlier channels dominate the off-diagonal mass, a unit diagonal does not make $\\bar\\Sigma$ isotropic, so the isotropic penalty and the magnitude threshold on $\\bar W+U$ misrank weights and keep ones whose removal correlated channels could have absorbed, while ADMM slows on the ill-conditioned directions.",
+      "tree_id": "Q10"
+    },
+    {
+      "label": "Dampening ridge toward dense weights is benign",
+      "text": "Algorithm 1 replaces $X^\\top X$ by $X^\\top X + \\lambda I$ with $\\lambda = 0.1$ before precomputing $X^\\top X W$, on a preconditioned Gram whose diagonal is all ones (the code adds 0.1 times the mean diagonal), so every W-step minimises $\\|X(W-\\widehat W)\\|^2 + \\lambda\\|W-\\widehat W\\|^2$ in the preconditioned coordinates. This 10 % ridge toward the dense weights appears in none of the paper's problem statements, and the solver assumes the damped problem has the same optimum.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 lines '$XX \\leftarrow X^TX + \\lambda I$ // $\\lambda$ is usually 0.1' and '$XXW \\leftarrow XX \\cdot W$' feed every W-step, while the problem displays of Sec. 2.2 and Sec. 3 contain no $\\lambda$; the paper never checks the damped solution against the undamped reconstruction error.",
+      "consequence": "The ridge limits how far the kept weights can move to compensate for removed ones, so the solver minimises a different objective than the reconstruction error it is judged on, and the optimality corollary then holds for the damped problem only.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "rho = 1 and 20/15 steps transfer",
+      "text": "One penalty $\\rho = 1$ and the 20/15 step counts are used unchanged for every layer of LLaMA-7B and LLaMA-2 7B to 70B at 50-80 % and 2:4 sparsity. The only evidence for $\\rho = 1$ is the fixed-Wanda-mask update of Fig. 1, not the mask-refresh loop, and the paper itself warns that ADMM with an $\\ell_0$ constraint is very sensitive to $\\rho$.",
+      "kind": "explicit",
+      "evidence": "We also note that ADMM works well with the default setting of $\\rho=1$ and does not require learning rate tuning ... we prune for $k = 20$ iterations, using $k_s = 15$ sparsification steps, and set the dampening factor to $\\lambda = 0.1$ and ADMM penalty factor $\\rho = 1$ ... ADMM with $L_0$ constraint is very sensitive to the choice of $\\rho$, and for some choices, it will actually run in cycles and not converge",
+      "consequence": "In layers or at sparsities where $\\rho = 1$ is ill-matched to the preconditioned curvature, the mask refresh can cycle, as the paper saw for some $\\rho$, or barely leave the initial Wanda support, so ADMM-Grad falls back toward ADMM1 or ends the 20/15 budget on an unsettled mask."
+    },
+    {
+      "label": "128 windows suffice for full refit",
+      "text": "The W-step refits every kept weight against $X^\\top X$ and $X^\\top X W$ estimated from 128 C4 windows of the model's context length (2048 tokens for LLaMA-7B in the released code). The solver presumes this sample pins down an $m\\times m$ Gram ($m$ = 11008 for LLaMA-7B's down_proj) well enough that the least-squares refit follows signal rather than sampling noise; the count is copied from Wanda and SparseGPT and never varied.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. (wupd) and Alg. 1 ('$XX \\leftarrow X^TX + \\lambda I$', '$XXW \\leftarrow XX \\cdot W$') build the Gram from 'we use 128 calibration samples from the C4 training dataset'; unlike Wanda, which uses only the diagonal norms, ADMM-Grad refits all kept weights against the full empirical Gram, and the paper reports no calibration-size ablation.",
+      "consequence": "With too few tokens for a layer's width, the refit fits noise directions of the empirical Gram, so the calibration reconstruction error falls while held-out perplexity rises, most at 70-80 % sparsity where kept weights move furthest."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "128 windows suffice for full refit — skeptic right: Eq. (wupd) and Alg. 1 refit every kept weight against the full empirical Gram from 'we use 128 calibration samples from the C4 training dataset', and grep finds no calibration-size ablation; added as an implicit solution item (sample sufficiency is the solver-side half of the old calibration item). Token count taken from the released code (model.seqlen = max_position_embeddings) since the paper never states 2048."
+    ],
+    "relabelled": [
+      "Inputs from already-pruned prefix — consequence reworded as the skeptic asked: prune_admm (prune.py lines 468-476) collects all seven Grams in one forward of the still-dense block before pruning any sublayer, so o_proj and down_proj are fit to dense q/k/v and gate/up outputs; the text says so too. Also moved from formulation to solution: the skeptic's 'consistent with the parent C4' is outdated, the C4 final has R1 on the solution side, and the brief lists 'early layers' outputs feed later layers' as a solution assumption; R1 and the verbatim Sec. 2.2 evidence kept.",
+      "Calibration windows match test statistics — text and consequence reworded: the item now covers only the C4-versus-evaluation-corpus mismatch (P1), with 'held-out WikiText' and the zero-shot tasks checked in Sec. 4; the finite-sample overfit clause went to the new solution item.",
+      "Dampening ridge toward dense weights is benign — moved from formulation to solution: Alg. 1 adds $\\lambda I$ before precomputing $XXW$ (and admm.py lines 35-37, 76 do the same, 0.1 x mean diagonal of the unit-diagonal Gram), but the Sec. 2.2 and Sec. 3 problem displays and the record's problem have no $\\lambda$, unlike ALPS (C4), whose problem (1) carries the ridge. Implicit and R2 kept.",
+      "Thresholding W+U finds a good support — tree_id Q815 -> Q9 (Q9 is the inherited C4/4.1 'ADMM ... finds a near-optimal sparse support'; Q815 is the refresh-then-freeze schedule); verbatim 'using ADMM with $L_0$ constraint is just a heuristic since the constraint is not convex' added to the evidence; cycling clause removed (it belongs to the rho item) and consequence reworded.",
+      "Fifteen refreshes settle the mask — tree_id Q815 added (node 39.1: re-select by hard-thresholding $B+U$ for the first $T_{prune}$ iterations, then freeze); admm.py line 110 confirmed: topk uses k = int(numel*sparsity) with the final s while cur_sparsity is computed and unused.",
+      "rho = 1 and lambda transfer untuned -> rho = 1 and 20/15 steps transfer — skeptic right: grep finds no 'scale-free' rationale in the paper, so it is removed; the $\\rho=1$ sentence sits in Sec. 4.1 on the fixed-Wanda-mask update of Fig. 1 and the text now says so; the Sec. 4 settings sentence and the Sec. 3.4 rho-sensitivity warning added verbatim; $\\lambda$ dropped since the damping item covers it; consequence no longer claims which direction of $\\rho$ cycles, since the paper only says 'for some choices'.",
+      "Input-norm preconditioning equalises channels — consequence reworded: the draft had the direction wrong (without rescaling the threshold is plain $|W|$, which ignores activations); the failure is a unit diagonal that does not make the curvature isotropic. Text notes that the paper states only the Wanda equivalence and unit diagonal, the even-curvature reading being Q10; evidence extended to the full verbatim sentence.",
+      "Few fixed-penalty ADMM steps reach the optimum — kept (Q816); text notes the Corollary covers a fixed mask and Fig. 1/2 start from a fixed Wanda mask; the verbatim Sec. 4.3 '20 iterations ... guarantee reasonable convergence of weight updates' fragment added to the evidence.",
+      "Layer-wise reconstruction stands in for loss, Same sparsity for every layer, Whole-layer budget — kept; evidence extended with the verbatim intro sentence, the conclusion's nonuniform-sparsity remark and the full Sec. 3.1 sentence respectively. Squared output error kept unchanged."
+    ]
+  }
+}

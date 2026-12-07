@@ -1,0 +1,19 @@
+{
+ "id": "C25",
+ "short": "ELSA",
+ "competes": [
+  "per matrix"
+ ],
+ "optimiser": [
+  "ADMM",
+  "gradient training"
+ ],
+ "output": "mask + updated weights",
+ "how": "One threshold over the whole weight matrix, so rows can end up with different sparsity. The kept weights are then trained.",
+ "notes": {
+  "competes": "",
+  "solver_class": "ADMM / operator splitting"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

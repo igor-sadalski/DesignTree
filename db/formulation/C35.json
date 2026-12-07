@@ -1,0 +1,50 @@
+{
+ "id": "C35",
+ "short": "SAFE",
+ "author": "claude-harness",
+ "source": "papers/SAFE/arxiv_text.tex, Sec. 3.1-3.5 (Eq. 3-5, Alg. 1), Sec. 4.3 and App. B.4 (LLM block-wise REM, Adam, constant λ)",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "Sparsity-constrained min-max problem: minimise the worst-case loss over weight perturbations in an $\\ell_2$ ball (flat minima) under an $L_0$ budget; for LLMs the loss is each decoder block's output reconstruction error.",
+  "quote": "Specifically, we formulate pruning as a sparsity-constrained optimization problem where flatness is encouraged as an objective.",
+  "problem": "$\\min_{\\|x\\|_0\\le d}\\,\\max_{\\|\\epsilon\\|_2\\le\\rho} f(x+\\epsilon)$, $f(x)=\\|F_b(X_b;W_b)-F_b(X_b;x)\\|_F^2$",
+  "variables": "weights $x$ of one decoder block (the code also trains RMSNorm scales); the mask is the support of $x$",
+  "objective": "worst-case (sharpness-aware) block output reconstruction error on calibration inputs",
+  "constraints": "$L_0$ budget $\\|x\\|_0\\le d$, applied as uniform unstructured sparsity per linear layer (paper also runs 2:4 and 4:8)",
+  "scope": "per decoder block",
+  "problem_class": "flatness-regularised reconstruction",
+  "symbols": "$x$: block weights; $d$: kept-weight count; $\\epsilon$: weight perturbation; $\\rho$: flatness radius; $F_b$: decoder block $b$; $X_b$: its calibration input; $W_b$: dense block weights",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. 3 (\\label{eq:flat_sparse_problem}, Sec. 3.1 Problem Formulation, arxiv_text.tex lines 110-112)",
+   "paper_latex": "    \\min_{\\|x\\|_0 \\leq d} \\max_{\\|\\epsilon\\|_2\\leq \\rho}f(x+\\epsilon),",
+   "renamed": "\\leq -> \\le; thin space \\, inserted between the min and max; x, d, \\epsilon, \\rho, f kept",
+   "differences": "The min-max objective and the L_0 constraint are Eq. 3, where f is a generic objective. Our second clause f(x)=\\|F_b(X_b;W_b)-F_b(X_b;x)\\|_F^2 is our rendering of the LLM block-wise reconstruction-error-minimisation (REM) objective, which the paper states only in words (Sec. 4.3: 'adapt SAFE and SAFE+ to sequentially optimize the reconstruction error minimization (REM) objective for each transformer block', citing shin2024rethinking) and never writes as an equation; F_b, X_b, W_b are our symbols.",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Split $x=z$ and form an augmented Lagrangian, giving ADMM: sharpness-aware gradient steps on $x$ with a proximal pull toward $z$, hard-threshold projection for $z$, dual ascent on $u$, and a final projection.",
+  "quote": "We solve it explicitly via an augmented Lagrange dual approach and extend it further by proposing a generalized projection operation, resulting in novel pruning methods called",
+  "solver_class": "ADMM / operator splitting",
+  "steps": [
+   "Split $x=z$: minimise $\\max_\\epsilon f(x+\\epsilon)+I_{\\|z\\|_0\\le d}(z)+\\frac{\\lambda}{2}\\|x-z+u\\|_2^2$",
+   "$x$-step: gradient $\\nabla f(x+\\rho\\nabla f/\\|\\nabla f\\|_2)+\\lambda(x-z+u)$, first-order optimiser steps (Adam for LLMs)",
+   "Every $K$ steps: $z=\\mathrm{proj}_{\\|\\cdot\\|_0\\le d}(x+u)$ (hard thresholding), $u\\leftarrow u+x-z$",
+   "Return $\\mathrm{proj}_{\\|\\cdot\\|_0\\le d}(x)$; feed the pruned block output to the next block"
+  ],
+  "exactness": "approximate",
+  "gap": "Nonconvex ADMM with a first-order inner maximisation and inexact x-steps reaches at most a stationary point of the augmented Lagrangian; the final hard projection is not re-optimised."
+ },
+ "note": "Our chain is plain SAFE (Euclidean projection, $P=I$), not the SAFE+ Wanda-weighted projection the paper also reports for LLMs; the code additionally trains the RMSNorm scales and adds the proximal gradient $\\lambda(x-z+u)$ at the perturbed weights (Alg. 1: at the unperturbed $x$).",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "source: the sparse-flat problem is Eq. 3 (Eq. 1-2 are background); LLM experiments are Sec. 4.3, not 5.3",
+   "note: block output MSE (REM) and constant λ are what the paper itself uses for LLMs, removed as differences; kept RMSNorm scales and the proximal term at perturbed weights",
+   "step 2: Adam is the paper's LLM base optimiser, not only the code's"
+  ]
+ }
+}

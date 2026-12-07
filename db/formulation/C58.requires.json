@@ -1,0 +1,107 @@
+{
+  "id": "C58",
+  "short": "TRIM",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: each linear layer's per-row sparsity vector comes from a closed-form reallocation loop (prune at the current ratios, measure output cosines, shift the ratios, re-centre) under a step-size sweep, and the masks inside a row come from the Wanda score; the paper's 'learning rate' $\\alpha$ is a step size on the sparsity vector, no loss is back-propagated and nothing is fine-tuned.",
+    "evidence": "As a result, one-shot pruning methods that reduce LLM parameters without retraining to compute weight masks have gained prominence ... TRIM builds on the principles of one-shot pruning algorithms like Wanda, which compare and remove weights at each layer iteratively."
+  },
+  "quantities": [
+    {
+      "tag": "model-evaluation-loop",
+      "where": "solution",
+      "detail": "Paper only: the layer-wise allocation hyperparameters are chosen by full-model prune-and-evaluate sweeps at 70 % sparsity, one seed, Wanda metric: OWL $(M,\\lambda)\\in\\{3,5,7,10\\}\\times\\{0.02,0.05,0.08,0.12,0.15,0.2\\}$ (24 full prunes and evaluations per model) and AlphaPruning $\\tau\\in\\{0.1,0.2,0.3,0.4\\}$ (4 more); the chosen values are the ones the paper's OWL + TRIM and AlphaPruning + TRIM results use. The appendix also compares the layer and row quality metrics (cosine flat / cosine sample / MSE / PSNR) and $K$ by perplexity ablations. Our chain takes the published LLaMA-2-7B values $(M,\\lambda)=(5,0.20)$ (13B: $(5,0.15)$) and the cosine metrics and runs no sweep.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "For OWL we searched in the intervals $\\lambda \\in \\{0.02, 0.05, 0.08, 0.12, 0.15, 0.2\\}$ and $\\mathbf{M} \\in \\{3, 5, 7, 10\\}$. For AlphaPruning we searched in the interval $\\tau \\in \\{0.1, 0.2, 0.3, 0.4\\}$. All sweeps were done at 70\\% sparsity with one seed and Wanda as the underlying pruning metric."
+    },
+    {
+      "tag": "weight-spectrum",
+      "where": "solution",
+      "detail": "Paper only (second headline configuration 'AlphaPruning + TRIM', Alpha/+TRIM rows in every main table): the empirical spectral density of every weight matrix (eigenvalues of $W^\\top W$, i.e. squared singular values, once on the dense model) fitted to a heavy-tailed power law; AlphaPruning maps the fitted exponents linearly onto layer sparsities in a band of relative width $\\tau$ around $s$ (about $[s(1-\\tau), s(1+\\tau)]$, AlphaPruning's rule, not restated in this paper), and TRIM then refines those layer targets into row ratios exactly as with OWL. Our chain ports OWL + TRIM only, so no eigen / SVD computation.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "AlphaPruning offers an alternative to OWL by assigning layer-wise sparsity ratios based on the heavy-tailed shape of spectral densities in layer weight matrices."
+    },
+    {
+      "tag": "iterative-solver",
+      "where": "solution",
+      "detail": "TRIM's own allocation loop (Algorithm 1), per linear layer, on the dense output $Y=WX$ and the row-sorted Wanda scores: $K=10$ iterations of prune-at-$S$ $\\to$ $\\hat Y=W_{pruned}X$ (a $D\\times N\\times 128$ matmul) $\\to$ flattened cosine $q$ and $D$ row cosines $c_i$ $\\to$ shift $S$ by $2\\alpha$ times the centred min-max-normalised $c_i$, clip to $[0,0.95]$, re-centre to $T$; keep the best iterate. A short step-size line search wraps it: $\\alpha\\in(0.01,0.02,0.04,0.08,0.12,0.16)$, stopping when a larger $\\alpha$ does not beat the previous one, with $(-0.01,-0.02,-0.04)$ tried only if no positive $\\alpha$ beats uniform. Because every run starts from the uniform baseline, the negative sweep only follows two tied positive $\\alpha$, so at most 6 step sizes run: at most $1+6\\times 11=67$ prune-and-multiply passes of $W_{pruned}X$ per layer plus $\\le 7$ dense products $Y=WX$, $7L$ layers, no gradients. Paper: 27.76-59.88 s overhead on Qwen2.5-14B for 32-512 windows (8 % down to 1.8 % of the Wanda run).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "The algorithm then iterates $K$ times (Lines 8-20). ... We increase $\\alpha$ and repeat the process, stopping when a larger $\\alpha$ no longer improves $q_{best}$. However, if a positive $\\alpha$ does not yield a quality $q_{best}$ superior to the uniform sparsity baseline, we use a negative learning rate."
+    },
+    {
+      "tag": "extra-data",
+      "where": "solution",
+      "detail": "Paper only: the headline runs use more than the usual 128 x 2048-token C4 windows. The text says only 'the same number of calibration samples'; the official code defaults to 256 windows (main.py nsamples_calibration = nsamples_layerwise = 256, code.py DEVIATIONS 1); and the main-table OWL + TRIM perplexity for Qwen2.5-14B at 70 % (33.21) equals the 512-sample column of the runtime-overhead table and the 'With Recalc' entry, so at least that number used 512 windows (4x the usual 128). More windows scale both forward passes and TRIM's $X$ ($N\\times$ windows) linearly: 59.88 s of TRIM overhead at 512 samples against 35.96 s at 128. Same C4 source, no labelled data. Our chain uses the harness's 128 windows.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "N samples & 32 & 64 & 128 & 256 & 512 ... Wikitext Perplexity & 34.70 & 33.06 & 33.49 & 32.72 & 33.21 ... TRIM overhead (s) & 27.76 & 31.78 & 35.96 & 42.45 & 59.88"
+    },
+    {
+      "tag": "dense-targets",
+      "where": "both",
+      "detail": "The unpruned layer output $Y=WX\\in\\mathbb R^{D\\times L}$ of every linear layer, kept in fp32 for the whole search as the quality reference (the formulation's cosine objective is $\\cos(Y,\\hat Y(S))$), plus the pruned output $\\hat Y=W_{pruned}X$ recomputed at every iteration; $W$ is the layer's still-dense weight, $X$ its input from the already-pruned prefix. Code: $X$ is the last token of each calibration window ($N\\times 128$, 'last_tok' collector), so $Y$ is $D\\times 128$ per layer, not the full $D\\times 262{,}144$ token matrix.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "The process begins by computing the unpruned output $Y \\leftarrow WX$ (Line 4), with $Y \\in \\mathbb{R}^{D \\times L}$ and initializing $S$ uniformly ... The pruned output $\\hat{Y} \\leftarrow W_{pruned}X$ is computed (Line 10)."
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Two calibration forward passes over the 2048-token C4 windows (128 in our chain): (a) a dense pre-pass through all $L$ decoder blocks for the OWL outlier ratios, (b) the sequential pruning pass in which block $b$ sees the pruned blocks $1..b-1$. Per linear layer the harness keeps only the per-channel squared norms and, in the pruning pass, the final-token activation of every window (the $N\\times 128$ fp32 matrix TRIM multiplies with $W$); the full token matrix is never stored. The paper's larger window counts are listed under extra-data.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "For all runs, we use the same number of calibration samples, each with a sequence length of 2048 tokens, randomly selected from the first shard of the C4 dataset"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "Per-input-channel $\\ell_2$ norms $\\|X_{j,:}\\|_2$ (code: 'sqnorm', fp32 mean over windows of token-summed squares) giving the Wanda score $A_{ij}=|W_{ij}|\\,\\|X_{j,:}\\|_2$, computed twice: on the dense model, where the scores of the 7 linears of each decoder block are pooled on CPU into the OWL outlier ratio $D_b=100\\cdot\\#\\{A>M\\bar A\\}/|A|$ and the closed-form block sparsities $s_b=s-\\tilde r_b+\\frac1L\\sum_l\\tilde r_l$ ($M=5$, $\\lambda=0.20$, floor 0.01); and on the pruned prefix, where each row's scores are stably argsorted once so that every TRIM iteration prunes row $i$'s $\\lfloor S_iN\\rfloor$ lowest scores by index slicing.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Wanda assigns a score to each weight based on both the absolute weight value and the L2 norm of a set of calibration inputs ($|W| \\cdot ||X||_2$). ... An outlier position exists when its Wanda score, $A_{ij}$, is greater than a predefined multiple, $M$, of the mean Wanda score of that layer, $\\bar{A}$. Namely, if $A_{ij} > M \\cdot \\bar{A}$."
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Pruning pass in forward block order: block $b$'s layer inputs (channel norms and last-token matrices) come from the calibration windows pushed through the already-pruned blocks $1..b-1$ with block $b$ still dense; within a block all 7 linears use the inputs captured before any of them is pruned (input_recalc off, the official code default). The paper's optional input recalculation re-captures TRIM's input vectors for the out-projection / MLP after Q,K,V are pruned (Wanda norms unchanged), costing a few extra partial block forwards per block; the paper's headline Qwen2.5-14B OWL + TRIM entries (33.21 at 70 %, 180.67 at 80 %) equal the 'With Recalc' column, so the reported numbers used it. Not ported.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "One-shot pruning methods like Wanda prune block by block, and in each block layer by layer. However, when the Q,K,V-projections are pruned the activation statistic for subsequent  layers (Out-projection, or the MLP block) also changes. Therefore, we include an option to recalculate the input vectors used by TRIM. ... 70\\% & 36.46 & 33.85 & 33.21"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 'the same number of calibration samples, each with a sequence length of 2048 tokens, randomly selected from the first shard of the C4 dataset' (count not stated; official code default 256 windows; the runtime table sweeps 32-512 and the headline Qwen2.5-14B 70 % number matches its 512-sample entry); our chain: 128 x 2048-token C4 train windows (seed 0), reused for the dense OWL pre-pass and the pruning pass, with TRIM's $X$ reduced to the last token of each window (128 columns per linear layer)",
+    "beyond_calibration": "paper only: 256 (official default) to 512 C4 calibration windows instead of 128; no labelled or held-out training data"
+  },
+  "harness_summary": "OWL + TRIM needs only Wanda's machinery plus a cheap per-layer iterative loop: a dense calibration pre-pass with per-channel input norms for the OWL block sparsities, then a sequential pruning pass that also keeps each linear layer's last-token input matrix (N x 128) so TRIM can form Y = WX and re-prune / re-multiply at most 67 times per layer while line-searching its step size; no Hessian, gradients, spectra or training in our port. The paper's AlphaPruning + TRIM adds weight spectra, its OWL / AlphaPruning hyperparameter sweeps add full-model evaluation loops, its headline runs use 256-512 windows, and since TRIM's base score is pluggable, the paper's SparseGPT- and GBLM-score variants inherit C1's Gram / inverse and C11's gradients.",
+  "review": {
+    "dropped": [
+      "hessian-inverse — agreed with the critique after re-reading Sec. 'Generalization To Other Pruning Metrics' (lines 300-326): TRIM itself never forms $H$; the SparseGPT score $|W|^2/\\mathrm{diag}(H^{-1})$ appears only in that one LLaMA-2-13B 70 % table where another design's score (C1) is plugged into TRIM, the entry also filed GBLM's gradient $G_{ij}$ under the wrong tag, and listing it properly would need gram-hessian + hessian-inverse + gradients and break the 8-item cap. (Unlike C6, where OWL w. SparseGPT is a main-table configuration.) Moved to one clause in harness_summary."
+    ],
+    "added": [
+      "extra-data — verified: tab:runtime_overhead lists 33.21 at 512 samples, tab:recalc_effect lists 33.21 'With Recalc', and the main perplexity table's Qwen2.5-14B 70 % OWL + TRIM entry is 33.21 (80 %: 180.67 = 'With Recalc'); code.py DEVIATIONS 1 records the official default of 256 windows. Paper only, cheap, chain_uses false."
+    ],
+    "changed": [
+      "search -> iterative-solver — agreed: Algorithm 1 is a deterministic per-layer update loop with $K=10$ re-multiplications over $X$, wrapped in a short step-size line search, matching iterative-solver (as for DSnoT C7), not a combinatorial / evolutionary / LLM search. Evidence now quotes the algorithm description.",
+      "iterative-solver pass count 99 -> 67 — verified in code.py calculate_row_wise_sparsities / get_sparsities_iterative: each run's best_metric starts at q(uniform), so the negative sweep only runs after two tied positive step sizes (2 + 3 = 5 runs) and otherwise at most 6 positive runs: $1+6\\times 11=67$ pruned matmuls plus $\\le 7$ dense $Y=WX$. harness_summary updated likewise.",
+      "weight-spectrum — detail: '$\\pm\\tau$' replaced by AlphaPruning's linear map into about $[s(1-\\tau), s(1+\\tau)]$ (noted as AlphaPruning's rule, not restated in the TRIM paper).",
+      "sequential-propagation — detail and evidence: the headline Qwen2.5-14B OWL + TRIM numbers (33.21, 180.67) equal the 'With Recalc' column, so the paper's reported runs used input recalculation; our port keeps it off.",
+      "forward-activations — window-count remarks moved to the new extra-data item; evidence trimmed to the calibration sentence.",
+      "model-evaluation-loop — kept (critique agreed); detail now counts the AlphaPruning sweep and softens the quality-metric ablation wording to 'perplexity ablations'.",
+      "data / harness_summary — calibration counts and beyond_calibration updated for extra-data; harness_summary adds the pluggable-score clause and 67 passes."
+    ]
+  }
+}

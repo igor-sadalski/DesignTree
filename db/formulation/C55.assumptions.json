@@ -1,0 +1,121 @@
+{
+  "id": "C55",
+  "short": "QK-Wanda",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "QK products and layer outputs proxy loss",
+      "text": "For $W_q$ and $W_k$ the target is the set of pre-RoPE head products $Q^{(h)\\top}K^{(g)}$ of each block (Eq. 6); for $W_v$, $W_o$ and the MLP it is each layer's output error $\\|(\\hat W-W)X\\|_F^2$ (row-wise Wanda). Preserving these local quantities is taken to preserve the model's loss, with softmax, the value path and later blocks left out of the QK objective.",
+      "kind": "explicit",
+      "evidence": "reconstructs query--key products instead of each projection separately",
+      "consequence": "If QK-product fidelity does not track the loss, the mask lowers QK error while perplexity rises, as on Llama-3.1-70B at 80 % QK sparsity (QK error 5.27 % to 3.27 %, WikiText-2 PPL 4.98 to 18.89).",
+      "tree_id": "P941"
+    },
+    {
+      "label": "Every raw logit error weighs equally",
+      "text": "The loss is an unweighted squared Frobenius norm of raw dot-product changes, so an error counts the same whether it shifts all of a query's logits by one constant (which softmax ignores), lands on keys with negligible attention, or changes the dominant key.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 6 sums squared raw product errors with unit weight; the paper notes that 'adding the same constant to every allowed logit in a query row leaves its softmax unchanged' (Sec. 4.6), yet the base score the chain uses neither centers rows nor weights pairs by softmax sensitivity.",
+      "consequence": "The shared budget is spent protecting products whose errors softmax absorbs, while weights that change which keys a query attends to can be pruned."
+    },
+    {
+      "label": "All token pairs count, no causal mask",
+      "text": "Within each calibration sequence the objective sums errors over every query-key token pair, including future keys a decoder query never attends to; the causal variant QK-Wanda-M is not used in the chain.",
+      "kind": "explicit",
+      "evidence": "Every token pair contributes within each head pair.",
+      "consequence": "Errors on masked-out pairs weigh like errors on pairs attention actually uses, so late keys and early queries are over-weighted and weights can be ranked differently from their real causal damage."
+    },
+    {
+      "label": "Rotary embedding can be ignored",
+      "text": "Products are taken before RoPE, so the position-dependent rotation that mixes each head coordinate $i$ with its rotary partner before the dot product is assumed not to change which deletions are cheap.",
+      "kind": "explicit",
+      "evidence": "We evaluate closed-form deletions under an unmasked pre-RoPE objective.",
+      "consequence": "The coordinate energies $\\|K^{(g)}_{i:}\\|_2^2$ and $\\sum_{h\\in\\mathcal H_g}\\|Q^{(h)}_{i:}\\|_2^2$ misstate a deletion's effect on the logits the model actually computes, so weights that matter after rotation can be removed."
+    },
+    {
+      "label": "Mask only; kept weights unchanged",
+      "text": "The only decision is the binary removal indicator $z_p$ of each weight: surviving query, key and other weights keep their dense values, biases stay fixed, and no compensation or fine-tuning follows.",
+      "kind": "explicit",
+      "evidence": "We study mask selection with surviving weights fixed.",
+      "consequence": "Error that a least-squares update of the kept weights could absorb (as in SparseGPT) stays in every pruned projection and grows with sparsity.",
+      "tree_id": "Q1267"
+    },
+    {
+      "label": "Shared QK pool; fixed block, row quotas",
+      "text": "Every block takes the same sparsity $s$: its $W_q$ and $W_k$ share one pool of $\\lceil s(n_q+n_k)\\rceil$ deletions (the Q/K split is free), while every output row of $W_v$, $W_o$, gate, up and down loses exactly $\\lceil s\\,d_{\\mathrm{in}}\\rceil$ weights.",
+      "kind": "explicit",
+      "evidence": "We use QK-Wanda with a shared QK budget while retaining row-wise Wanda on the value, output, and MLP projections.",
+      "consequence": "Blocks, projections and rows that tolerate sparsity differently cannot trade budget, so the most sensitive layers are pruned as hard as robust ones and only the Q-versus-K split adapts.",
+      "tree_id": "Q1266"
+    },
+    {
+      "label": "Block and projection errors do not interact",
+      "text": "Each block is solved alone, and inside it the QK pool and each row-wise V/O/MLP problem have separate objectives scored on one pass of the block. The formulation presumes these local errors add up without interacting: QK damage does not change what $W_o$ and the MLP must reconstruct, and errors do not compound through depth.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.1 sets the problem 'We work within one fixed transformer block' and Alg. 1 selects each block's masks alone, with the QK loss (Eq. 6) and the Wanda row losses scored separately; the paper leaves 'Accounting for propagated errors' to future work, so summing local problems presumes their errors neither interact nor accumulate.",
+      "consequence": "Attention perturbations from Q/K pruning feed $W_o$ and the MLP and early-block errors propagate, so locally good masks can add up to a large model-level error."
+    },
+    {
+      "label": "C4 calibration represents evaluation inputs",
+      "text": "The energies $\\|X_{j:}\\|_2^2$, $\\|K^{(g)}_{i:}\\|_2^2$ and $\\|Q^{(h)}_{i:}\\|_2^2$ that define the loss come from C4 training text only (128 random 2048-token windows in the chain), taken to stand for the WikiText-2, C4 validation and zero-shot inputs the pruned model is judged on.",
+      "kind": "implicit",
+      "evidence": "implicit: the objective averages over calibration sequences drawn as App. E.1 states ('We sample calibration text from the English C4 training shard'), while evaluation uses WikiText-2, C4 validation and seven zero-shot tasks; the paper never argues the two share input and head-coordinate energies.",
+      "consequence": "If channel and head-coordinate energies differ on the test text, the shared pool misallocates between Q and K and protects weights that matter only on C4."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Single-deletion costs add up",
+      "text": "Thresholding the pooled scores minimises $\\sum_p S_p z_p$, which treats the joint QK error of many deletions as the sum of their single-deletion costs: the off-diagonal entries $\\frac{1}{N}\\sum_s[X^{(s)}X^{(s)\\top}]_{jj'}[K^{(g,s)}K^{(g,s)\\top}]_{ii'}$ of each projection's coefficient $G_U$ (correlated input channels within a row, correlated opposite-head coordinates within a column; for keys $\\sum_{h\\in\\mathcal H_g}Q^{(h,s)}Q^{(h,s)\\top}$ replaces $K^{(g,s)}K^{(g,s)\\top}$) are assumed negligible.",
+      "kind": "explicit",
+      "evidence": "Thus thresholding minimizes an additive surrogate constructed from exact individual-deletion costs.",
+      "consequence": "Correlated deletions add coherently, so the coupled QK error exceeds the surrogate and can end above Wanda's, as for Llama-3.2-3B at 80 % and 90 % QK sparsity (10.31 % vs 9.87 %, 24.87 % vs 21.27 %).",
+      "tree_id": "Q1268"
+    },
+    {
+      "label": "Dense partner energies stay valid",
+      "text": "Query scores use the dense key energies and key scores the dense query energies, with both masks chosen before either projection is zeroed; this presumes the cross terms between the query path $\\Delta Q^\\top K$, the key path $Q^\\top\\Delta K$ and the bilinear term $\\Delta Q^\\top\\Delta K$ of the joint change are negligible, so pruning the partner does not change which weights are cheap.",
+      "kind": "explicit",
+      "evidence": "Removing weights from one projection can therefore change the scores of the remaining weights in the other.",
+      "consequence": "Query weights whose key coordinates were heavily pruned (and vice versa) are scored against energies those coordinates no longer have, so the pool keeps weights whose products are already lost and spends budget badly at high sparsity.",
+      "tree_id": "P942"
+    },
+    {
+      "label": "Wanda rows ignore input-channel correlations",
+      "text": "For $W_v$, $W_o$ and the MLP, removing the $\\lceil s\\,d_{\\mathrm{in}}\\rceil$ lowest $|w_{ij}|\\,\\|X_{j:}\\|_2$ in each row is optimal for the row reconstruction only if the input Gram matrix is diagonal, i.e. single-weight costs add up within a row.",
+      "kind": "explicit",
+      "evidence": "Wanda uses these costs greedily, removing the lowest-scoring weights within each output row until its pruning budget is met.",
+      "consequence": "With correlated input channels the removed set damages each row output more than its scores suggest, and in the full-block chain these layers hold most of the pruned weights.",
+      "tree_id": "Q6"
+    },
+    {
+      "label": "Pruned-block outputs feed the next block",
+      "text": "Blocks are pruned in forward order, and each block's statistics are computed on calibration inputs passed through the already pruned blocks, taken to reflect what that block sees in the final sparse model.",
+      "kind": "explicit",
+      "evidence": "Propagate calibration sequences through the pruned block.",
+      "consequence": "If the sparse-stream inputs misrepresent test-time activations, later blocks are scored on the wrong energies and upstream damage is entrenched rather than corrected.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Calibration sample estimates energies reliably",
+      "text": "The sequence-averaged products of input and head-coordinate energies (and the Wanda channel norms) from 128 C4 windows of 2048 tokens, each one sequence, are assumed precise enough to rank weights and set each block's Q/K split. The paper's sensitivity tables (Llama-3.1-8B and Llama-2-7B, 50 % QK-only sparsity, separate Q/K budgets) put 128 windows and unsegmented $T=2048$ within about 0.03 PPL of its 256-window, $T=64$ default, but were not run for the shared-budget full-block hybrid or LLaMA-1.",
+      "kind": "explicit",
+      "evidence": "Both methods were weakly sensitive to sample count.",
+      "consequence": "With few independent sequences, near-tied weights and the per-block Q/K split are set by sampling noise rather than by the loss."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Calibration settings tuned on two checkpoints transfer — the chain never uses the tuned $N=256$, $T=64$ setting (code.py runs the harness's 128 C4 windows of 2048 tokens, each one sequence), so their transfer is not something this solver relies on; the paper also measured $T=2048$ directly (tab:calibration_context(_llama2), unmasked QK-Wanda: 6.4568 vs 6.4425 WikiText-2 PPL on Llama-3.1-8B, 5.5361 vs 5.5326 on Llama-2-7B), which does not support the claimed worse Q/K allocation; the remaining sample-size concern is the reworded 'Calibration sample estimates energies reliably'."
+    ],
+    "added": [],
+    "relabelled": [
+      "Single-deletion costs add up — text reworded: by Eq. u_curvature, $G_U=\\frac{1}{N}\\sum_s(X^{(s)}X^{(s)\\top})\\otimes(K^{(g,s)}K^{(g,s)\\top})$ with vec index $p=i+(j-1)m$, so its off-diagonals come from correlated input channels within a row and correlated opposite-head coordinates within a column; the draft named only the first source. Q-K cross terms stay in the next item; evidence, consequence and Q1268 kept.",
+      "Dense partner energies stay valid — text now names the linear Q-K cross terms of Eq. joint_change (the paper: 'Its squared norm also contains cross terms between the two linear paths and the bilinear path'), not only the bilinear term; evidence switched to the more direct verbatim Sec. 4.6 sentence; tree_id P942 added (S55: the sum of fixed-partner errors approximates the coupled product error, i.e. the same cross terms are negligible).",
+      "Calibration sample estimates energies reliably — text reworded to the chain's 128 x 2048-token one-sequence windows and to how far the paper's sensitivity tables reach (128 windows: QK-Wanda-M 6.4583/9.9210 vs 6.4437/9.8923 at the default; T=2048: at most 0.028 PPL; only 50 % QK-only, separate budgets, two checkpoints); evidence switched to App. F 'Both methods were weakly sensitive to sample count.' (the skeptic's 'App. E' is the experimental-details appendix).",
+      "Every raw logit error weighs equally — evidence location corrected: the centering sentence is in Sec. 4.6 (QK-Wanda variants), not Sec. 4.5; label, kind and text kept as the skeptic advised.",
+      "C4 calibration represents evaluation inputs — evidence location corrected: the C4-shard sentence is in App. E.1 (Calibration and perplexity data), not App. D.1; item kept as the skeptic advised."
+    ]
+  }
+}

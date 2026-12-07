@@ -1,0 +1,51 @@
+{
+  "id": "C72",
+  "short": "NoWag",
+  "author": "claude-harness",
+  "source": "papers/NoWag/arxiv_text.tex, Sec. 2 (problem formulation), Sec. 4 (Alg. 1 normalisation, Eq. 3, NoWag-P paragraph), App. Alg. 5 (NoWag-P)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "After normalising each weight matrix by column then row norms, pruning minimises a diagonal-Hessian proxy of the layer output error: the Frobenius distance between normalised and compressed weights weighted by activation second moments, under the sparsity pattern; it splits per element.",
+    "quote": "A key benefit of such an objective is that it can be decomposed into independent subproblems at the element level, subject to global constraints imposed by the chosen compression algorithm.",
+    "problem": "$\\min_{\\hat W}\\sum_{i,j}(\\bar W_{ij}-\\hat W_{ij})^2\\|X_j\\|_2^2 \\;\\text{s.t.}\\; \\hat W_{ij}\\in\\{0,\\bar W_{ij}\\}$, fraction $s$ zero",
+    "variables": "pruning mask on the normalised weight (kept values unchanged; no weight update)",
+    "objective": "Frobenius distance between normalised and pruned weights weighted by $\\operatorname{diag}(XX^\\top)$",
+    "constraints": "fraction s of entries zero over the whole matrix (unstructured) or N of every M consecutive inputs per row; no weight update",
+    "scope": "per layer (whole matrix as one group)",
+    "problem_class": "diagonal-weighted L0 proxy (normalised weights)",
+    "symbols": "$\\bar W_{ij}=W_{ij}/(r^{(1)}_j r^{(2)}_i)$: normalised weight; $r^{(1)}_j$: column norm of $W$; $r^{(2)}_i$: row norm of the column-normalised $W$; $\\|X_j\\|_2^2$: diagonal of $XX^\\top$",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 3 (eq:approx_proxy_loss_normalized), Sec. 4 'Compression Objective'",
+      "paper_latex": "    \\tilde{\\ell}(\\compW) = \\| \\normW- \\compW \\|_{F,\\diag(XX^T)}^2\n    = \\sum_{i}\\sum_{j} (\\normW_{ij}-\\compW_{ij})^2 \\|X_{j}\\|_{2}^2.\n    \\label{eq:approx_proxy_loss_normalized}",
+      "renamed": "\\normW -> \\bar W, \\compW -> \\hat W, \\sum_{i}\\sum_{j} -> \\sum_{i,j}, \\|X_{j}\\|_{2}^2 -> \\|X_j\\|_2^2 (\\normW and \\compW are \\DeclareMathOperator aliases for \\bar{W} and \\hat{W}, arxiv_source/main.tex lines 69-71, so this is macro expansion only)",
+      "differences": "Objective is the element-wise (second) form of Eq. 3, which the paper writes as a loss definition tilde-ell(W_hat), not as a min; the min over W_hat comes from the sentence introducing Eq. 3 ('obtained by minimizing the following weighted Frobenius norm'); the first form (weighted Frobenius norm with subscript diag(XX^T)) is dropped as an equivalent notation. The constraint W_hat_ij in {0, W_bar_ij} with a fraction s of entries zero is not written as an equation anywhere in the paper: it is taken from the NoWag-P paragraph of Sec. 4 (x% of the entries zeroed, the rest kept, 'thereby minimizing Equation 3') and App. Alg. 5 (target sparsity s, M = 1_{S > tau}, W_hat = W (.) M). Alg. 5 returns W (.) M in the original scale, whereas our W_hat_ij in {0, W_bar_ij} lives in the normalised scale of Eq. 3 (equivalent, since the element-wise mask commutes with the positive row/column rescaling). Our one-liner is the unstructured case only; the N:M constraint of the same paragraph is stated in formulation.constraints but not in the one-liner.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Because the objective decouples per element, the exact minimiser keeps the largest normalised scores: one quickselect threshold over the whole matrix (or per N:M group), no weight update, and denormalisation returns the masked original weight.",
+    "quote": "our method selects the $x\\%$ of entries with the smallest $\\bar{W}_{ij}^2\\|X_{j}\\|_{2}^2$, thereby minimizing Equation",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Column norms $r^{(1)}_j$ of $W$, then row norms $r^{(2)}_i$ of $W/r^{(1)}$; form $\\bar W$.",
+      "Score $\\bar W_{ij}^2\\|X_j\\|_2^2$ from calibration activations $X$ (code: collected on the dense model).",
+      "Zero the lowest fraction s of scores over the whole matrix (quickselect), or the N lowest of every M per row.",
+      "Denormalise: the stored result equals $W\\odot M$."
+    ],
+    "exactness": "exact",
+    "gap": null
+  },
+  "note": "Chain is unstructured NoWag-P with one comparison group per matrix (no N:M) and activations collected on the dense model (the paper does not state pruned vs dense propagation); norms carry the $\\varepsilon$ guard of Alg. 1.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: the objective is printed Eq. 3; the pruning pseudo-code is App. Alg. 5",
+      "formulation.summary: states that the objective is the diag(XX^T) proxy of the layer error (moved out of note)",
+      "solution.steps[2]: dense-stream activations marked (code)",
+      "note: limited to chain-vs-paper differences"
+    ]
+  }
+}

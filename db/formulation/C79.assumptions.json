@@ -1,0 +1,117 @@
+{
+ "id": "C79",
+ "short": "Free-Lunch",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Block output error tracks model loss",
+   "text": "Matching one decoder block's output to the dense block's output in squared error on calibration inputs (Eq. 2) stands in for keeping the pruned model's next-token loss low; no label and no end-to-end loss enters the objective.",
+   "kind": "explicit",
+   "evidence": "local reconstruction is an effective adaptation mechanism for LLMs: it matches post-pruning retraining while using over an order of magnitude less data and compute",
+   "consequence": "If block-output error and next-token loss disagree, the fit spends its capacity on activation directions the logits ignore and perplexity recovers less than the falling block MSE suggests.",
+   "tree_id": "P221"
+  },
+  {
+   "label": "Mask fixed, only kept weights move",
+   "text": "Only the surviving weights $M_b\\odot\\hat\\theta_b$ of the block's seven linear layers (in the chain also its two RMSNorm gains) are variables; the mask is given and pruned weights stay zero, so whatever the mask removes is presumed recoverable by re-fitting the rest.",
+   "kind": "explicit",
+   "evidence": "\\emph{reconstruction} adapts $\\hat W$ while keeping $M$ fixed",
+   "consequence": "Removed weights cannot come back, so at high sparsity re-fitting only partly helps: Wanda-pruned LLaMA-3-8B at 90 % falls from 18693.60 to 1469.93 perplexity with block-size-1 reconstruction, still far from the dense 5.83.",
+   "tree_id": "Q1146"
+  },
+  {
+   "label": "A decoder block is a sufficient unit",
+   "text": "Eq. 2 is solved for one decoder block at a time and the model is the collection of these per-block problems; because a block contains nonlinearities it is taken to absorb its own pruning error, and no term couples a block to how later blocks react.",
+   "kind": "explicit",
+   "evidence": "as long as the reconstructed region contains at least a nonlinear submodule, final quality is largely insensitive to the window size",
+   "consequence": "If blocks interact, the per-block optima do not add up to a model optimum; at 90 % Wanda sparsity on LLaMA-3-8B the result swings with granularity (1469.93 at block size 1, 2866.76 at 2, 1272.12 at 8), so the insensitivity breaks down.",
+   "tree_id": "P220"
+  },
+  {
+   "label": "Dense targets on pruned-prefix inputs",
+   "text": "Block $b$ receives inputs $\\hat X$ from the pruned prefix but is fitted to the dense block's output on dense inputs, $Y_b=f_b(X;\\theta_b)$ (mixed propagation), so each block is asked to undo both its own pruning error and the drift it inherits from blocks $<b$.",
+   "kind": "explicit",
+   "evidence": "This approach tries to correct for the error caused by pruning the prior submodels by steering the activations to those of the dense model.",
+   "consequence": "If one block cannot invert the inherited drift, the fit trades its own accuracy for an unreachable target; in the paper's ablations per-matrix reconstruction, the unit with least capacity to absorb drift, heavily underperforms under mixed propagation.",
+   "tree_id": "R1387"
+  },
+  {
+   "label": "C4 windows represent test text",
+   "text": "The calibration inputs are C4 windows (in the chain 1024 windows of 2048 tokens: 128 standard plus 896 random crops), and matching dense activations on them is taken to preserve WikiText-2 perplexity and the seven zero-shot tasks.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 2 is fitted only on calibration data ('For pruning and reconstruction, we use calibration data sampled from C4') while quality is scored on WikiText-2 and zero-shot tasks; the paper never argues C4 covers them and concedes 'Domain-specific calibration data can improve absolute performance on specialized tasks'.",
+   "consequence": "Features the test text uses but C4 rarely activates are unconstrained during fitting and can drift freely; the paper's own calibration swap (OpenCode raises HumanEval by 60 % over C4) shows how much the absolute result depends on this match.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Same sparsity in every row, layer",
+   "text": "Every linear layer of every block (embedding and LM head excluded) is pruned to the same sparsity $s$, and Wanda's per-row rule gives each output row $\\lfloor s\\,d_{in}\\rfloor$ zeros; the reconstruction problem has no sparsity variable that could move budget between rows, layers or blocks.",
+   "kind": "explicit",
+   "evidence": "All linear layers except the embedding and LM head are pruned with uniform sparsity following \\citet{Sun2023}.",
+   "consequence": "Sensitive rows and blocks are cut as hard as tolerant ones, so reconstruction has to repair damage that a non-uniform allocation would have avoided.",
+   "tree_id": "Q7"
+  },
+  {
+   "label": "Plain MSE measures block discrepancy",
+   "text": "Block discrepancy is the unweighted mean squared error over all hidden coordinates and tokens (chain: $\\frac{1}{dM_u}\\sum_n\\|F_b(\\cdot)-Y_b\\|_F^2$), weighting every channel equally; the paper takes the choice between MSE and cosine similarity to be immaterial.",
+   "kind": "explicit",
+   "evidence": "We find that the choice of loss function and propagation strategy has no significant impact on the final model quality.",
+   "consequence": "LLM hidden states carry a few outlier channels of very large magnitude, so the MSE is dominated by them and a block can match those channels while leaving error in small-magnitude directions that still move the next-token logits."
+  }
+ ],
+ "solution": [
+  {
+   "label": "Adam reaches a good block optimum",
+   "text": "From the Wanda-pruned dense values, $T_s=2560$ unclipped mini-batch Adam(W) steps per block (5 epochs of 512 batches, $\\eta_0=5\\cdot10^{-5}$, 10 % linear warmup then linear decay to 0, weight decay 0) are presumed to reach a low-error point of the nonconvex block objective (softmax attention, SiLU gate, two RMSNorms).",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3 optimises Eq. 2 'using AdamW with a linear learning rate schedule, a warmup period of 10% ... and a batch size of 2' for a fixed number of epochs per submodel and never checks convergence; 'the coarse methods converge to a common solution class' compares granularities, not optimality.",
+   "consequence": "If Adam stops short or stalls, the block keeps much of its pruning error and the gain over plain Wanda shrinks; agreement between granularities shows only that they land in the same place, not that this place is the block optimum.",
+   "tree_id": "Q1694"
+  },
+  {
+   "label": "Wanda mask suits later reconstruction",
+   "text": "The two-stage solver fixes $M_b$ by Wanda ($|w_{ij}|\\,\\|\\hat X_{j}\\|_2$, the $\\lfloor s\\,d_{in}\\rfloor$ lowest per row) before and independently of reconstruction and never revisits it, presuming this greedy mask is close to the one the joint mask-and-weight problem (Eq. 1) would choose.",
+   "kind": "explicit",
+   "evidence": "With an effective reconstruction step in place, performance gaps between sophisticated pruning criteria and simple baselines shrink with model size",
+   "consequence": "Where the mask still matters the two-stage result is far from the joint optimum: at 80 % sparsity on LLaMA-3-8B block-size-1 reconstruction reaches perplexity 59.70 from a Wanda mask but 21348.80 from a magnitude mask, and even at 2:4 on LLaMA-2-7B, the small end where the chain's LLaMA-7B sits, reconstructed magnitude masks stay at 10.06 versus 6.98 for Wanda.",
+   "tree_id": "Q247"
+  },
+  {
+   "label": "Prune and fit on reconstructed stream",
+   "text": "In one forward sweep, block $b$'s Wanda norms $\\|\\hat X_j\\|_2$ and its Adam fit both use inputs $\\hat X=f_0(X_0;\\hat\\theta_0)$ from blocks $<b$ after they were masked and reconstructed, presuming these drifted calibration activations, not dense ones, are the right statistics for choosing and fitting block $b$.",
+   "kind": "explicit",
+   "evidence": "Pruning a model locally involves splitting it into submodels and sequentially pruning each submodel. Before discussing the different propagation strategies, recall the pruning objective in \\autoref{eq:layerwise_pruning_bg} and let us specify how the input activations $\\mathbf{X}$ for the submodel $f$ we want to prune are computed.",
+   "consequence": "Drift that earlier blocks have not removed enters block $b$'s Wanda scores, so channels whose input norm earlier pruning inflated or shrank are kept or cut on distorted evidence, and because the mask is then fixed the fit cannot undo that choice.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "1024 short windows suffice, no overfit",
+   "text": "The chain fits each LLaMA-7B block (about $10^{8}$ kept weights plus two RMSNorm gains, weight decay 0 in code.py, not in the paper) on 1024 C4 windows of 2048 tokens, about $2.1\\times10^{6}$ tokens cycled 5 times in batches of 2, and presumes this fits the block's map rather than memorising its calibration outputs. That is about $4\\times$ fewer tokens than the setting behind the paper's $64\\times$ claim (Table 1: 2048 samples of $L=\\min(L_{\\text{model}},4096)=4096$ tokens for LLaMA-3-8B and Qwen-2.5-7B), although 2048 is LLaMA-7B's own context limit.",
+   "kind": "explicit",
+   "evidence": "local reconstruction achieves essentially the same perplexity and accuracy as MaskLoRA while using 64$\\times$ fewer samples",
+   "consequence": "If the fit is data-limited, falling block MSE overstates test-time recovery; the paper's own LLaMA-3-8B 2:4 block-size-1 perplexity is still dropping from 11.29 at 1024 samples to 10.82 at 8192 (tab:llama-3-8B-cal-set-size), so the chain's smaller token budget leaves quality unrecovered."
+  },
+  {
+   "label": "One lr and budget for all",
+   "text": "The chain fixes $\\eta_0=5\\cdot10^{-5}$, $E=5$ epochs, batch 2 and 10 % warmup for every block, sparsity and model, values the paper grid-searches (lr in $\\{10^{-6},\\dots,10^{-4}\\}$, epochs in $\\{1,5,10\\}$) without reporting the selected ones; the rate is taken from the Qwen-2.5-7B-Instruct 2:4 sweep.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper grid-searches lr in {1e-6,...,1e-4} x epochs in {1,5,10} (App. Hyperparameters) and its Limitations 'assume the practitioner can afford a modest hyperparameter sweep over learning rate and number of epochs per submodel'; the chain skips the sweep and fixes 5e-5 / 5 epochs; the stated lr stability ('similarly stable across most granularities') concerns granularity only.",
+   "consequence": "On LLaMA-7B or at sparsities far from 50 % the fixed rate and step budget can under-fit weights that must move far or over-fit the calibration windows, and the result then rests on a setting nobody tuned for it."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "fp16 forwards and cast keep fit — skeptic right: grep finds no fp16/bf16/precision in the paper (only a bib title), it is generic mixed-precision practice of the I79 port rather than something the formulation or solver needs, and the effect is small (fp16 spacing near 0.02 is $2^{-16}\\approx1.5\\times10^{-5}$, so the cast rounds by at most about $7.6\\times10^{-6}$ per weight, far below what 2560 Adam steps at peak lr $5\\cdot10^{-5}$ move; a few early GradScaler skips out of 2560 steps are negligible)."
+  ],
+  "added": [],
+  "relabelled": [
+   "Adam reaches a good block optimum — explicit -> implicit (skeptic right): 'converge to a common solution class' (line 967) compares the activations that different granularities produce, not block optimality; Sec. 3 fixes the epochs per submodel (line 610), and grep for 'converg' finds only line 967, so block-loss convergence is never reported. Text, consequence and Q1694 kept.",
+   "Blocks fitted once, in forward order -> Prune and fit on reconstructed stream — skeptic right: the forward-order, no-return idea duplicated 'A decoder block is a sufficient unit' and 'Dense targets on pruned-prefix inputs', and its error-compounding consequence contradicted mixed propagation. Refocused on what R1 states (block inputs, hence the Wanda norms and the fit, are computed after pruning and reconstructing the preceding blocks). Evidence extended by the next verbatim sentence of App. propagation (line 1404), which ties the pruning objective's $X$ to the propagation strategy; R1 kept.",
+   "1024 recycled windows do not overfit -> 1024 short windows suffice, no overfit — skeptic right: the text now says the chain's 1024 x 2048 tokens are about 4x fewer than Table 1's 2048 samples of $L=\\min(L_{\\text{model}},4096)=4096$ tokens (lines 361, 365, 605). It notes that 2048 is LLaMA-7B's own context limit, and that weight decay 0 comes from code.py, not the paper. The consequence now cites tab:llama-3-8B-cal-set-size (B1 11.29 at 1024 -> 10.82 at 8192, line 1575). Evidence (line 625, verbatim) kept.",
+   "One lr and budget for all — explicit -> implicit (skeptic right): 'similarly stable across most granularities' (line 1001) concerns only granularity, which the chain fixes at B1. App. Hyperparameters grid-searches lr x epochs (line 1928), and Limitations (line 1394) assume a per-submodel sweep that the chain skips. Text and consequence kept.",
+   "Same sparsity in every row, layer — kept (skeptic keep); consequence softened by removing the unsupported 'weighs most at 70 % sparsity and above' clause, since the chain runs at 50 % and the paper never tests non-uniform allocation.",
+   "Wanda mask suits later reconstruction — kept (skeptic keep); consequence adds the paper's own small-scale gap (tab:mag_scale_competitive, line 1028: LLaMA-2-7B 2:4 after block-size-1 reconstruction, magnitude 10.06 vs Wanda 6.98), because the 'at scale' claim is weakest at the chain's 7B size."
+  ]
+ }
+}

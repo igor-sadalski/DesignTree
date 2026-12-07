@@ -1,0 +1,48 @@
+{
+  "id": "C27",
+  "short": "LLM-Surgeon",
+  "author": "claude-harness",
+  "source": "papers/LLM-Surgeon/arxiv_text.tex, Sec. 2 (Eq. 1 pruning problem; Eq. 6-8 constrained quadratic, cost and update) and Sec. 3 (Eq. 10 costs, global threshold, Eq. 11 correlated updates, multi-shot)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Pruning as minimising the model's negative log-likelihood under pruning constraints; with a quadratic Fisher surrogate this becomes the OBS equality-constrained quadratic problem over the weight update, posed for the whole model rather than per layer.",
+    "quote": "Optimal brain surgery relies on removing and adapting weights such that the loss is least negatively affected, thus it behooves us to write the problem as a constrained optimization problem.",
+    "problem": "$\\min_{\\Delta\\theta} \\tfrac12 \\Delta\\theta^\\top F \\Delta\\theta \\;\\text{s.t.}\\; e_k^\\top(\\theta + \\Delta\\theta) = 0 \\;\\forall k \\in \\mathcal K$",
+    "variables": "the pruned index set $\\mathcal K$ over all layers and the update $\\Delta\\theta$ of the remaining weights",
+    "objective": "second-order (Fisher) approximation of the increase in calibration loss",
+    "constraints": "pruned weights equal zero; $|\\mathcal K|$ such that a fraction $\\alpha$ of all weights remains (global budget, unstructured here; the paper also treats 2:4 and rows/columns)",
+    "scope": "whole model",
+    "problem_class": "global loss with L0 constraint",
+    "symbols": "$\\theta$: all linear-layer weights; $F \\approx G \\otimes A$: per-layer K-FAC empirical Fisher ($G$ from output gradients, $A$ from inputs); $e_k$: unit vector of pruned weight $k$; $\\alpha$: remaining fraction",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. 6 (\\label{eq:general-problem}, Sec. 2.3 'Pruning as constrained optimization')",
+      "paper_latex": "\\label{eq:general-problem}\n\\argmin_{\\Delta \\vtheta} \\text{  } &\\frac{1}{2} \\Delta \\vtheta^T \\mF \\Delta \\vtheta \\\\\n\\text{s.t.  } &\\ve_k^T \\Delta \\vtheta + \\ve_k^T \\vtheta = 0,  \\forall k \\in \\mathcal{K} \\nonumber",
+      "renamed": "\\vtheta -> \\theta, \\mF -> F, \\ve_k -> e_k, ^T -> ^\\top, \\frac{1}{2} -> \\tfrac12, \\argmin -> \\min; the constraint's two terms e_k^T \\Delta\\theta + e_k^T \\theta = 0 are factored as e_k^\\top(\\theta + \\Delta\\theta) = 0",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Kronecker-factored Fisher per layer, independent OBS costs per weight under one global threshold, then Lagrange-multiplier updates computed jointly over groups of removed weights, repeated over several shots with re-estimated curvature.",
+    "quote": "After selecting the set of weights for pruning, we can often afford to compute a single correlated weight update associated to the joint removal of multiple weights, instead of naively summing weight updates associated to individual removals.",
+    "solver_class": "greedy OBS with weight update (global threshold, multi-shot)",
+    "steps": [
+      "Each shot $t$: estimate $G_\\ell, A_\\ell$ from forward and backward passes on calibration data",
+      "Cost per weight $\\mathcal L_k = \\theta_k^2 / (2[G^{-1} \\otimes A^{-1}]_{kk})$ in every layer",
+      "Global threshold $\\tau$ so that a fraction $\\alpha_t$ (linear schedule) of all weights remains",
+      "Update $\\Delta\\theta = -F^{-1}E_K^\\top(E_K F^{-1} E_K^\\top)^{-1}E_K\\theta$ over groups of at most $m$ removed weights"
+    ],
+    "exactness": "approximate",
+    "gap": "The mask comes from independent single-weight costs, the Fisher is K-FAC, and correlated updates are limited to groups of size m; the Taylor surrogate is only local."
+  },
+  "note": "Chain C27 is the unstructured variant (official scripts: single-factor K-FAC, 5 shots, max 2,000 correlated weights per row group); the optional interleaved low-rank first-order corrections are not used.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: added the equation numbers (Eq. 1, 6-8, 10, 11)"
+    ]
+  }
+}

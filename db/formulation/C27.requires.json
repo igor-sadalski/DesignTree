@@ -1,0 +1,92 @@
+{
+  "id": "C27",
+  "short": "LLM-Surgeon",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: closed-form K-FAC OBS costs and correlated Lagrange-multiplier weight updates per shot; the backward passes only estimate the Fisher factor $G_k$, no parameter is optimised. The paper's optional interleaved LoRA fine-tuning between shots (end-to-end, on the same 128 compression batches) would make the level global, but the paper recommends the method without it and the official unstructured scripts and our port do not run it.",
+    "evidence": "recommend first using the proposed method without interleaved updates and, if enough data is available for compression, optionally using it if it improves performance"
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Dominant cost, per shot and per linear layer (224 layers on LLaMA-7B, 5 shots): the pruned entries of each matrix are cut into whole-row groups of at most $m = 2000$ pruned weights (a single row with more than $m$ pruned weights stays one group), and for every group the $K \\times K$ matrix $C_Q = (G_k^{-1})_{r,r} \\odot (A_k^{-1})_{c,c}$ is Cholesky-factored and solved for the Lagrange multipliers ($O(K^3)$, batched up to 64 groups at a time, fp32 with fp64 and jitter fallback; a row with more pruned than kept weights is solved through the kept-column block of the damped $A_k$), followed by the update $E_k \\leftarrow E_k - G_k^{-1} \\Lambda_Q A_k^{-1}$ on the group's rows. A multi-row group's system has size $|Q_g| \\le m$ and a single-row group's has size $\\min(|Q_g|, C-|Q_g|)$, so systems reach $\\max(m, C/2)$: up to 2048 for the 4096-wide linears and about 5504 for down_proj rows ($C = 11008$). That is about 1.4 M row-group solves per shot in shots 3-5 (one per row at 30-50 % sparsity), fewer in shots 1-2 where a group packs several rows (about 4 and 2 rows of a 4096-wide linear). Minor part: the Cholesky inverses in fp64 of the damped factors $G_k + 0.1\\,\\overline{\\mathrm{diag}}(G_k)\\,I$ ($d_{out} \\times d_{out}$) and $A_k + 0.01\\,\\overline{\\mathrm{diag}}(A_k)\\,I$ ($d_{in} \\times d_{in}$, up to 11008), computed twice per layer per shot in our port (once for the cost diagonals, once for the update), $O(d^3)$ each. Paper: 2d8h16m on 4xH100 for unstructured Llama-2-7B vs < 5 min for SparseGPT; our port estimates 6-11 h on one H100. The paper writes the unstructured update (Eq. 11) through eigendecompositions of $G$ and $A$; the official code and our port solve the $K \\times K$ system directly (LU / Cholesky), so no eigendecomposition is run.",
+      "cost": "expensive",
+      "scope": "per row",
+      "chain_uses": true,
+      "evidence": "The main computational bottleneck is the $K {\\times} K$ matrix inverse [...] we can split pruned weights into disjoint subsets [...] such that each subset $K_i$ does not exceed the set maximum number of correlated weights $K_i {\\leq} m$; also: thus only requires inverting the factors"
+    },
+    {
+      "tag": "fisher-kfac",
+      "where": "both",
+      "detail": "Per shot (5 shots, re-estimated on the current already-pruned model) and per linear layer: the output-gradient K-FAC factor $G_k = \\frac{1}{M}\\sum_m g_{k,m} g_{k,m}^\\top$ ($d_{out} \\times d_{out}$, up to 11008 for gate/up), from the output gradients of the true-label cross-entropy, accumulated in fp32 by addmm over all 128 x 2048 tokens; about 64 GB of host memory for $G$ and $A$ together over the 224 linears of LLaMA-7B, 11 decoder layers of curvature on the GPU at a time. The formulation's $F$ is the full block-diagonal empirical Fisher ($d_{out}d_{in} \\times d_{out}d_{in}$ per layer, infeasible), which the solution replaces by $F_k \\approx G_k \\otimes A_k$ under the independent-activations-and-derivatives assumption; the Kronecker product is never formed, only the factors (the input factor $A_k$ is the layer Gram and is listed under gram-hessian). $G_k$ is damped by 0.1 of its mean diagonal (official scripts and our port; the paper's appendix states 0.01 for unstructured). Not used (chain and official unstructured scripts): the appendix's sum of two nearest Kronecker factors found by power iterations (--krank 1; the IAD branch runs one pass).",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "assumes independence of activations and derivatives, approximating an expectation of Kronecker products as a Kronecker product of two expectations [...] LLM Surgeon prunes in multiple shots, updating weights and curvature estimates between shots"
+    },
+    {
+      "tag": "global-training",
+      "where": "solution",
+      "detail": "Optional only (Sec. 'Interleaved low-rank first-order corrections', Alg. 1 'Optionally: low-rank update'): between shots, LoRA adapters $W_l + UV$ are fine-tuned end-to-end through the whole model on the same 128 compression batches and absorbed into the weights before the next shot, as a first-order correction for the non-vanishing gradient at the pruned weights (no learning rate, rank or step count stated). The paper reports it only for structured OPT-125m, finds no gain for larger models (overfitting on the few batches) and recommends the method without it; the official unstructured Llama-2-7B scripts and our port do not run it.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "we consider first-order corrections by interleaving pruning shots with low-rank adaptations of weights [...] We find that LoRA improves compression performance in the smallest 125m model, but not in larger models"
+    },
+    {
+      "tag": "gradients",
+      "where": "both",
+      "detail": "Per shot, a backward pass of each calibration window's mean next-token cross-entropy (true labels, i.e. the empirical Fisher) through the whole current model in fp32 to obtain the output gradient $g_{k,m} = \\nabla_{y_{k,m}} \\ell_m$ of every linear layer (q/k/v/o, gate/up/down) at every token; the gradients are consumed window by window by the $G_k$ accumulator and never stored, and parameters have requires_grad off (no weight gradients, no optimiser). Our port backpropagates from the lm_head down through the decoder layers with recomputation, one window at a time, 11 layers of curvature at a time: for each of the 3 chunks the backward runs from layer 31 down to the chunk's first layer (32 + 21 + 10 = 63 decoder-layer backward steps with recomputation) and the lm_head and cross-entropy backward runs once per chunk, so about 2 full backward passes over 128 x 2048 tokens per shot (5 shots), zeroing NaN gradients. This is the Fisher's gradient information, not an optimisation step; the formulation's Fisher (Eq. block-fisher) is defined from the same per-token gradients.",
+      "cost": "moderate",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "we not only use weight magnitude and activations from forward passes, but also use gradient information from backward passes to relate weight removal costs to the true final objective [...] replacing the expectation over $y$ with target data $y_n$"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "The input factor $A_k = \\frac{1}{M} X_k X_k^\\top$ ($d_{in} \\times d_{in}$, fp32) of each linear layer is exactly the layer Gram matrix (the OBS Hessian of SparseGPT), accumulated per shot over the 128 x 2048 tokens from the current model's inputs, one per distinct input tensor (q/k/v share one, gate/up share one: 4 per decoder block, 485 MB for the 11008-wide down projection), damped by 0.01 of its mean diagonal before inversion as in SparseGPT. Re-estimated at every shot (5 times) because the pruned model's activations change; the paper's normalisation of $A$ and $G$ (and the official Frobenius normalisation) cancels in every cost and update.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "$\\mathbf{A}_l = \\frac{1}{\\sqrt{N}} \\sum_{n=1}^N \\mathbf{a}_{l,n} \\mathbf{a}_{l,n}^T$ [...] but rather directly work with the much smaller matrices $\\mathbf{G}$ and $\\mathbf{A}$ [...] and always use $\\lambda_A = 0.01\\,\\mathrm{diag}(\\mathbf{A})$ to be consistent with prior work"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Per shot, one calibration forward pass of all 128 x 2048-token windows through the whole current (already pruned) model in fp32, with the hidden state captured once at decoder block 0 and forward hooks on every nn.Linear delivering its input $x_{k,m}$ to the $A_k$ accumulator (consumed per window, never stored). No sequential block-by-block propagation: every layer's curvature at a shot comes from the same whole-model pass, and all layers are pruned together after the global threshold. Because the curvature pass is chunked over 11 decoder layers, our port repeats the no-grad forward pass 3 times per shot and recomputes each layer's forward during the backward sweep; the paper runs the whole model at once (data-parallel over 4 GPUs). The formulation's Fisher is defined on the same inputs.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "we can compute Fisher blocks from input activations $\\mathbf{a}_{l,n} \\in \\mathbb{R}^{C}$ of forward-passed data $x_n$ and output gradients $\\mathbf{g}_{l,n} = \\nabla_{\\mathbf{y}_{l,n}} \\mathcal{L} \\in \\mathbb{R}^{R}$ from backpropagation [...] For compression, we use 128 sequences with a sequence length of 2048 tokens from the training data set"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Whole-model mask selection and the multi-shot schedule: single-weight K-FAC OBS costs $c_{ij} = w_{ij}^2 / (2 (G_k^{-1})_{ii} (A_k^{-1})_{jj})$ for all 6.5 G linear weights (needs only the inverse diagonals; dead rows/columns and existing zeros get cost 0), then one global threshold $\\tau$ per shot at the $\\lfloor s_t N_{lin} \\rfloor$-th lowest cost across all 224 layers, i.e. a dynamic per-layer sparsity allocation with no per-layer budget. The paper sorts all costs; our port bisects on the int32 bit pattern of the fp32 costs (about 31 passes over the cost tensors, since sorting 6.5 G costs needs > 75 GB). Repeated for the linear schedule $s_t = t s / T$ with $T = 5$ shots, which multiplies every quantity above by $T$ (the paper uses up to $T = 40$ for structured pruning).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "For unstructured pruning, this is as simple as sorting the costs for all weights $\\mathcal{L}_k$ in the network and setting a global threshold $\\tau$ such that $\\alpha$ fraction of weights fall within the threshold $\\mathcal{L}_k \\leq \\tau$ [...] Multi-shot pruning allows one to spend (linearly in $T$) more computation to improve the final compression performance"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 128 sequences x 2048 tokens of the WikiText-2 training set (official surgeon.py: seqlen 4096), re-used at every shot; our chain: N = 128 random 2048-token C4 train windows, seed 0, captured once at decoder block 0 and re-run through the current model at each of the 5 shots",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness must run, at each of T = 5 shots, a whole-model fp32 forward and backward pass over the 128 x 2048-token calibration windows (no sequential block-by-block propagation) to accumulate per-linear-layer K-FAC factors $G_k$ (output-gradient covariance) and $A_k$ (input Gram), about 64 GB for LLaMA-7B; Cholesky-invert both damped factors per layer; pick one global cost threshold across all layers; and solve about 1.4 M row-group Cholesky systems per shot in the late shots (up to 2048 wide, about 5504 for down_proj rows) for the correlated weight updates; no gradient-based training, no search, no dense targets or teacher outputs (the paper's optional interleaved LoRA would add end-to-end fine-tuning).",
+  "note": "Not required by this design: sequential-propagation (all layers are scored from one whole-model pass per shot and pruned together under a global threshold; only the shots are sequential), teacher-outputs (the empirical Fisher uses the true next tokens, not dense-model logits), dense-targets, search or a model-evaluation loop (our port logs the calibration loss once per shot as a by-product of the curvature pass). The appendix's sum-of-Kronecker-factors curvature (power iterations plus eigendecompositions of G and A) is excluded because the paper states 'Experimentally, we did not find a benefit in performance when using a sum of two nearest Kronecker factor approximation, or found it too slow' and the official unstructured scripts run single-factor K-FAC. Costs are for LLaMA-7B at 50 %: the K x K group solves of the late shots dominate (code.py DEVIATIONS 1).",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "hessian-inverse — groups are not capped at 2000: groups_of keeps a single row with more than m pruned weights as one group and update() solves a row with more pruned than kept weights through its kept block, so systems reach max(m, C/2) (2048 for the 4096-wide linears, about 5504 for down_proj); the ~1.4 M solves per shot hold for shots 3-5 only (shots 1-2 pack several rows per group); scope per layer -> per row, since the per-row-group solves dominate (as in OBR C32); evidence restored to the paper's exact '$K {\\times} K$' and '$K_i {\\leq} m$' (line 227); harness_summary updated to match",
+      "fisher-kfac — detail limited to the output-gradient factor G_k, since A_k is the layer Gram and already tagged gram-hessian; added the damping discrepancy: lambda_G = 0.1 mean diag in the official scripts and our port vs 0.01 for unstructured in the paper's Sec. Dampening (line 867; code.py DEVIATIONS 3)",
+      "gradients — about 2, not 3, full backward passes per shot: curvature() runs, for l0 in {0, 11, 22}, the backward from layer 31 down to l0 only (32 + 21 + 10 = 63 decoder-layer steps); only the lm_head and cross-entropy backward runs 3 times",
+      "other — 6.5 G linear weights and costs (32 x (4*4096^2 + 3*4096*11008) = 6.48 G; code.py DEVIATIONS 6), not 6.7 G, which counts the embeddings and lm_head that are not pruned"
+    ]
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "id": "C50",
+  "short": "ROSE",
+  "author": "claude-harness",
+  "source": "papers/ROSE/arxiv_text.tex, Sec. 3 (Eq. 1 layer-wise problem, Eq. 2 OBS), Sec. 4.1 (analyses), Sec. 4.2 (Eq. 4 pre-pruning score, Eq. 5-6 reordering, Eq. 7 relative range), App. B (Alg. 1), App. D.4 (threshold 0.5)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "ROSE keeps SparseGPT's layer-wise reconstruction problem and treats the pruning order inside the greedy OBS sweep as the lever: weights with larger potential error should be pruned earlier, when more weights remain to compensate.",
+    "quote": "The pruning process for a given layer $l$ is formulated as a minimization problem of the $\\ell_2$-error between the original and pruned outputs, defined as follows:",
+    "problem": "$\\min_{\\hat W}\\|WX-\\hat WX\\|_2^2 \\;\\text{s.t.}\\; \\hat W$ pruned to sparsity $s$ (per $B_s$-column block)",
+    "variables": "pruning mask and remaining weight values of each layer; ROSE's own choice is the column and block processing order",
+    "objective": "squared error between dense and pruned layer outputs on calibration inputs",
+    "constraints": "unstructured sparsity $s$ applied per $B_s$-column block (SparseGPT adaptive mask)",
+    "scope": "per layer",
+    "problem_class": "layer-wise L0-constrained least squares",
+    "symbols": "$B_s$: block size; $l_j$: column loss = sum of pre-pruned Wanda scores in column $j$; $L^{(k)}$: block loss; $R_{rel}$: relative range of block losses; $H=XX^\\top$",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 1 (eq:mse, Sec. 3 'Layer-Wise Pruning')",
+      "paper_latex": "\\operatorname{argmin}_{\\mathbf{\\hat{W}}_l}||\\mathbf{W}_l \\mathbf{X}_l - \\mathbf{\\hat{W}}_l \\mathbf{X}_l||_2^2,",
+      "renamed": "\\mathbf{\\hat{W}}_l -> \\hat W, \\mathbf{W}_l -> W, \\mathbf{X}_l -> X, ||...||_2^2 -> \\|...\\|_2^2, \\operatorname{argmin} -> \\min; paper's target sparsity rate p% -> s",
+      "differences": "Objective is Eq. 1 verbatim up to renaming. The constraint 's.t. \\hat W pruned to sparsity s (per B_s-column block)' is not part of Eq. 1 (which is unconstrained argmin over \\hat W_l); it is taken from the text: Sec. 3 'Revisiting SparseGPT' ('selects the pruning mask for $B_S$ columns at a time and adaptively chooses the mask') and the target sparsity rate p% of Sec. 4.2 / Alg. 1 (App. B). The paper never writes the sparsity constraint as part of a displayed optimisation problem.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "SparseGPT's greedy OBS sweep, but in columnar layers the columns within blocks and the blocks themselves are first sorted by a pre-pruning loss from the lowest Wanda scores, so high-loss weights are pruned first.",
+    "quote": "Our objective is to prioritize weights with larger pruning errors to be pruned earlier.",
+    "solver_class": "heuristic reordering + greedy OBS with weight update",
+    "steps": [
+      "Pre-prune: in each $B_s$-column block take the lowest $s$ fraction of $|W_{ij}|\\,\\|X_j\\|_2$.",
+      "Column loss $l_j$ = sum of its pre-pruned scores; block loss $L^{(k)}$ = sum over the block.",
+      "If $R_{rel}$ of block losses exceeds a threshold (columnar layer), sort columns in each block and blocks by descending loss.",
+      "Permute $W$ and $H$, run SparseGPT (mask by $w^2/[H^{-1}]_{jj}$ per block, OBS updates), unpermute."
+    ],
+    "exactness": "heuristic",
+    "gap": "Greedy OBS stays suboptimal, and the order comes from a magnitude-based pre-pruning heuristic and a threshold, not from minimising the reconstruction error."
+  },
+  "note": "Chain follows the code's columnar test, block-loss range divided by the max with threshold 0.5, not the paper's Eq. rr (range divided by the mean).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: added the paper's equation and algorithm numbers (Eq. 1-2, 4-7, Alg. 1, threshold appendix)"
+    ]
+  }
+}

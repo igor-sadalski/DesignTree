@@ -1,0 +1,93 @@
+{
+  "id": "C33",
+  "short": "PermLLM",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "global",
+    "what": "End-to-end gradient training of the block-permutation parameters only (weights frozen, no weight update): AdamW on the $64\\times 64$ block logits $A_u$ and the per-group scales $\\alpha_g$ of every decoder layer, driven by the cosine loss between the dense and sparse model outputs, on 128 C4 samples of 1024 tokens for the paper's 50 'iterations', which are epochs in the code (batch 16, so 400 steps, lr 1e-3, weight decay 0.1, cosine schedule; $\\tau_e = 1 - 0.9\\,e/50$ stepped once per epoch, i.e. from 1 down to 0.118 in the last epoch, never the stated 0.1, as in the official code); about 2.5 h on 4 A100 for a 7B model.",
+    "evidence": "During the proposed post-training pruning process, only $\\mathbf{W}^i_P$ for each permutation matrix $\\mathbf{P}_B$ is learnable, while all weight matrices remain fixed [...] We use 50 iterations for permutation learning. [...] The pruning duration is about 2.5 hours for the 7B model with 4 GPUs and 5.5 hours for the 13B model with 8 GPUs"
+  },
+  "quantities": [
+    {
+      "tag": "global-training",
+      "where": "solution",
+      "detail": "The whole optimisation is an end-to-end training loop over the frozen model: every mini-batch step runs the full sparse forward (all 32 decoder layers with their masked, permuted weights), the cosine loss against the cached dense outputs, a backward pass, and one AdamW step on all permutation parameters of the model at once (LLaMA-7B: 11,648 blocks of $64\\times 64$ logits, about 47.7 M parameters, plus 128 scales $\\alpha_g$). 50 epochs over the 128 calibration sequences in batches of 16 = 400 steps, lr 1e-3, weight decay 0.1, CosineAnnealingLR, temperature $\\tau_e = 1 - 0.9\\,e/50$ stepped once per epoch ($e = 0,\\dots,49$, so 1 down to 0.118; the paper's endpoint 0.1 is never reached, same in the official code). Our port runs it on one GPU with per-layer gradient checkpointing (VRAM = 45G, TIMEOUT = 8h in code.py); the paper uses 4 A100 for 2.5 h (7B) and 8 for 5.5 h (13B). Weights are never updated; only the hard permutation of the last step is kept.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "we utilize AdamW~\\cite{arxiv17_adamw} as the optimizer, with the learning rate set from \\{1e-3, 5e-3\\} for all models. [...] The temperature $\\tau$ is linearly decayed from 1 to 0.1 to control the hardness of the soft permutation matrix [...] The pruning duration is about 2.5 hours for the 7B model with 4 GPUs"
+    },
+    {
+      "tag": "gradients",
+      "where": "solution",
+      "detail": "A backward pass through the entire frozen model per step (batch of 16 sequences of 1024 tokens): the gradient of the token-mean cosine loss on the last decoder block's output flows back through all layers into each masked weight $\\hat W_k = W_k\\odot\\bar M_k$, then through two straight-through estimators into the permutation parameters: (i) the hard 2:4 mask is replaced in the backward by the group-wise softmax of the permuted Wanda scores $\\operatorname{sm}_4(S_k\\hat P_g)\\hat P_g^\\top$, (ii) the Hungarian-hardened permutation by its Sinkhorn soft version $\\tilde P_u$, whose gradient reaches $A_u$ and $\\alpha_g$ (clamp also straight-through). No weight is updated and no optimiser state is kept for weights. The backward still forms the dense $d_{out}\\times d_{in}$ gradient $\\partial L/\\partial\\hat W_k$ of every masked linear at every step (the mask is differentiable: $\\partial L/\\partial M_k = W_k\\odot\\partial L/\\partial\\hat W_k$), so its FLOPs match a full-weight fine-tuning backward (input and weight gradients), not the cheaper input-only backward of a frozen model; fp32 weight-sized mask tensors are kept for the one decoder layer being recomputed under checkpointing, on top of the activation memory of a 32-layer backward at 16 x 1024 tokens (hence per-layer gradient checkpointing in our port; code: prune_model, F.linear(x, W.float() * mask_ste(...)), loss.backward()).",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "is employed to approximate the gradient in the backward pass, i.e., $\\partial \\mathbf{P} /\\partial \\widehat{\\mathbf{P}} = 1$. [...] By propagating gradients through this approximation, the STE preserves gradient flow across the computational graph, thereby ensuring end-to-end trainability of the permutation learning framework. [...] while the forward pass uses the non-differentiable \\texttt{argmax} operation to obtain a discrete hard mask $\\mathbf{M}$, the backward pass introduces a soft mask $\\widehat{\\mathbf{M}}$ to enable gradient computation"
+    },
+    {
+      "tag": "search",
+      "where": "solution",
+      "detail": "Combinatorial hardening of every soft block permutation at every training step: a linear sum assignment $P=\\arg\\max_{P}\\operatorname{Tr}(P^\\top\\tilde P)$ per $64\\times 64$ block, solved exactly by the Hungarian algorithm ($O(B^3)$ per block, $O(C_{in}B^2)$ per matrix). LLaMA-7B: 32 layers x (3 x 64 blocks for the qkv / o / gate-up groups + 172 blocks for down) = 11,648 assignments per step, all 400 steps, i.e. about 4.7 M solves; our port batches them in one fp64 torch Kuhn-Munkres call per step (code: hungarian, under torch.no_grad before the forward) and reuses the result in the checkpoint recomputation. The final masks are the top-2 of each 4-group of $S_kP_g$ for the last step's hard $P_g$ (code: top2, blockmul). This is an exact polynomial linear sum assignment ($O(B^3)$ per block) with no model evaluation inside, not an evaluation-driven search loop: a harness should budget it as at most 2,080 sequential small-kernel iterations of the batched solver per step, not as repeated model evaluations.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "This hardening process can be formulated as a linear sum assignment problem and solved by using Hungarian algorithm [...] Given that there are $N_B$ blocks in total, the overall complexity is $O(N_B \\cdot B^3) = O(C_{in} \\cdot B^2)$."
+    },
+    {
+      "tag": "teacher-outputs",
+      "where": "both",
+      "detail": "The dense model's outputs on every calibration token are the fixed targets of the cosine loss (the formulation's $\\mathbf{y}$, the solution's training target). The paper says model outputs; the official code and our port take the output of the last decoder layer before the final norm, cached once from the dense pass for all 128 x 1024 tokens (LLaMA-7B: 128 x 1024 x 4096 bf16 = about 1.07 GB, kept on CPU and moved per batch; code: dense_pass, target). No per-block reconstruction targets are stored (so dense-targets is not needed).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "PermLLM aims to directly minimize the output discrepancy between the dense model and the sparse N:M model by incorporating learnable channel permutations. [...] where $\\mathbf{y}$ and $\\widetilde{\\mathbf{y}}$ represent the outputs of the original dense model and the sparse N:M model."
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One dense forward pass of the whole model over the 128 calibration sequences (1024 tokens each, one sequence at a time) with a forward pre-hook on each of the 224 linear layers (q/k/v/o/gate/up/down of every block) that consumes the layer input $X$ on the fly; the activations themselves are not stored, only their per-channel squared sums (fp64) and the last block's outputs. Formulation: the objective is defined on calibration inputs (the sparse model's outputs $\\widetilde{\\mathbf{y}}$ need a forward pass too, which the solution repeats 400 times inside training). Not sequential: all statistics come from the dense model before any pruning (code: dense_pass, called once).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "We randomly select 128 samples from the C4 dataset~\\cite{jmlr20_c4}, each comprising 1024 tokens, to serve as the calibration data for all evaluated models."
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "Wanda statistic of the dense model, computed once per linear layer and frozen during training: per input channel $j$ the $\\ell_2$ norm $\\|X_j\\|_2$ over all calibration tokens, divided by $\\sqrt{N}$ with $N = 128$ sequences (Wanda's scaler_row convention; code: lin.row_norm = sqrt(sum of squares / len(ids)), fp64 accumulation, fp32 result, a vector of length $d_{in}$). The uniform $1/\\sqrt{128}$ factor leaves the hard 2:4 masks unchanged but sets the sharpness of the soft mask $\\operatorname{sm}_4(S_k\\hat P_g)$ and so the STE gradients. It enters the score $S_{ij}=|W_{ij}|\\,\\|X_j\\|_2$ that both the formulation's mask rule $M_{P_B}$ and every training step's $\\operatorname{top2}(S_kP_g)$ use (code: mask_ste). The paper's PermLLM$_{\\text{RIA}}$ variant (not ported) would instead need the RIA score (row / column $\\ell_1$ sums of $|W|$ and $\\|X_j\\|_2^{0.5}$), the same kind of statistic.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "the weight importance metric proposed by Wanda~\\cite{iclr24_wanda} is defined as $\\mathbf{S}_{ij} = |\\mathbf{W}_{ij}| \\cdot ||\\mathbf{X}_j||_2$, where $\\mathbf{W}\\in\\mathbb{R}^{C_{out}\\times C_{in}}$ and $\\mathbf{X}$ is the input from calibration."
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Differentiable relaxation machinery at every step: the soft permutation $\\tilde P_u=\\operatorname{Sinkhorn}_5(\\operatorname{softmax}_{\\text{row}}(\\operatorname{clamp}(A_u\\alpha_g,-1,1)/\\tau_e))$ per block (5 alternating row / column normalisations of a $64\\times 64$ matrix, fp32; paper: $S^L(\\mathbf W_P/\\tau)$ with $\\exp$), the straight-through composites $\\operatorname{sg}(P_{g,u}-\\tilde P_u)+\\tilde P_u$ and $\\operatorname{sg}(M_k-\\tilde M_k)+\\tilde M_k$, and the block-diagonal products $S_kP_g$, $\\operatorname{sm}_4(S_kP_g)P_g^\\top$, $\\operatorname{top2}(S_kP_g)P_g^\\top$ done block by block (code: Perm.soft, Perm.ste, mask_ste, blockmul). Only the Sinkhorn step is per $64\\times 64$ block (11,648 per step); the mask STE chain ($|W_k|\\,\\|X\\|$, then $S_kP_g$, $\\operatorname{sm}_4$, $P_g^\\top$) runs on weight-sized fp32 tensors covering all 6.7 B weights at every step and is recomputed under checkpointing. In FLOPs that is about 3 x 2 x 64 x 6.7e9, roughly 2.6 TFLOP per step against roughly 650 TFLOP for the model forward plus backward on 16 k tokens, hence cheap; in memory it costs several fp32 weight copies of one decoder layer at a time. The harness needs custom STE autograd and parameterised permutations, not a new statistic.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "a nonnegative square matrix can be converted into a doubly stochastic matrix through an iterative process of row and column normalization. [...] where $\\mathbf{W}_P$ is a learnable matrix with the same shape as $\\widehat{\\mathbf{P}}$. [...] The iteration of Sinkhorn normalization is 5. [...] The block size for block-wise learnable channel permutation is set to 64"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 128 randomly selected C4 samples of 1024 tokens each, reused for the 50 training epochs; our chain: the harness's 128 random 2048-token C4 train windows (seed 0) truncated to their first 1024 tokens (SEQ_DIV = 2), same sample count, tokens and epochs",
+    "beyond_calibration": null
+  },
+  "harness_summary": "To run C33 a harness must be able to (i) run one dense calibration pass that caches the dense model's last-block outputs for 128 x 1024 tokens (about 1 GB) and the Wanda per-input-channel norms of every linear layer, (ii) train end to end through the frozen whole model: 400 AdamW steps on batches of 16 sequences, each a full sparse forward plus a backward that forms dense weight-shaped gradients of every masked linear (fine-tuning FLOPs, but no weight update or weight optimiser state) and passes them through two straight-through estimators into about 48 M block-permutation logits, with gradient checkpointing (45 GB VRAM, hours on one GPU; 2.5 h on 4 A100 in the paper), and (iii) solve about 11.6 k batched 64 x 64 Hungarian assignments (exact, no model evaluation inside) and 5-iteration Sinkhorn normalisations at every step; no Hessian, inverse, SVD, weight update or sequential block order.",
+  "note": "Tag choices: the dense outputs are tagged teacher-outputs (model-level distillation target, cosine loss on the final block's hidden states) rather than dense-targets, since no per-block reconstruction is done. The Hungarian hardening is tagged search, as in the C9 / C13 records for RIA's channel permutation; the Sinkhorn loop is folded into other (64 x 64 matrices, not a solver over H or X). sequential-propagation is not needed: all permutations of all layers are trained simultaneously and the Wanda norms come from the dense model in a single pass. Not ported, no extra tags: the PermLLM_RIA metric variant (Table results only), the deployment step of permuting the preceding layer's output rows (Eq. 12; our port keeps the mask in the original channel order, KIND = 'permuted 2:4', permutations in PERMS) and the custom CUDA permutation kernel, and the App. A 'partial PermLLM' variant (learnable permutations in the last six layers only, one GPU, 0.4 h). Final review: all 7 quantities kept and nothing missing. teacher-outputs and forward-activations are unchanged, and the partial-PermLLM appendix variant (not default, not ported) needs no new tag, because its traditional channel-permutation step falls under search.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "gradients — skeptic right: code.py runs F.linear(x, W.float() * mask_ste(...)), so autograd forms the dense dL/dW_hat of every masked linear at every step (dL/dM = W * dL/dW_hat); 'never w.r.t. weights' replaced by: no weight update or weight optimiser state, but the backward has full fine-tuning FLOPs and keeps fp32 weight-sized mask tensors per recomputed layer. The evidence gap between paper lines 159 and 160 is now marked [...] so every fragment is verbatim.",
+      "global-training — training.what and detail now give tau_e = 1 - 0.9 e/50, stepped once per epoch, which ends at 0.118 rather than the stated 0.1 (code.py Run.tau; official learnable_sparsity.py:101 uses iteration / iters the same way), and say that the paper's '50 iterations' are 50 epochs = 400 steps. Tag, cost and scope unchanged.",
+      "search — detail now says the Hungarian hardening is an exact O(B^3) linear sum assignment with no model evaluation inside (paper: O(N_B B^3) = O(C_in B^2)), at most 2,080 inner iterations of the batched solver per step, so a harness does not budget an evaluation loop for it. Tag kept, as in C9.",
+      "activation-norms — detail now says the N in sqrt(sum sq / N) is 128 sequences (code.py len(ids); official layerwrapper.py scaler_row / nsamples), not the token count. This leaves the hard masks unchanged but sets the sharpness of the softmax soft mask, and so the STE gradients.",
+      "other — detail now says the mask STE products run on weight-sized fp32 tensors of all weights at every step (only the Sinkhorn step is per 64 x 64 block): still cheap in FLOPs (about 2.6 vs 650 TFLOP per step), but several fp32 weight copies per layer in memory. The display-equation evidence $S^L(...)$ is replaced by inline verbatim fragments from the paper."
+    ]
+  }
+}

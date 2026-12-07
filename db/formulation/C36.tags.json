@@ -1,0 +1,19 @@
+{
+ "id": "C36",
+ "short": "SLiM",
+ "competes": [
+  "per row"
+ ],
+ "optimiser": [
+  "score + top-k",
+  "SVD / transform"
+ ],
+ "output": "extra parameters",
+ "how": "Every output row loses the same fraction: in each row its lowest-ranked weights are zeroed. It adds a dense low-rank term to the sparse weights.",
+ "notes": {
+  "competes": "",
+  "solver_class": "closed-form score + top-k + truncated SVD"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

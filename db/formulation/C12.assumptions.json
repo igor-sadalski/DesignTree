@@ -1,0 +1,110 @@
+{
+ "id": "C12",
+ "short": "Pruner-Zero",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Layers can be pruned independently",
+   "text": "The full-model problem is split into independent per-layer sub-problems, Eq. 1 $\\arg\\min_{M_l}\\|W_lX_l-(M_l\\odot W_l)X_l\\|_2^2$, and each layer's mask is chosen without regard to the other layers' masks. The deployed score has no $X$ and never evaluates Eq. 1, so the design relies on the decomposition, not on the reconstruction error.",
+   "kind": "explicit",
+   "evidence": "Post-training compression is conducted by splitting the full-model compression problem into layer-wise sub-problems.",
+   "consequence": "If errors of different layers interact or compound through the residual stream, masks chosen layer by layer can still raise perplexity, and the fixed per-layer score cannot react.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Per-weight score ranking decides the mask",
+   "text": "The mask is $M_l=f(\\mathcal S,W_l,\\phi)$: an element-wise saliency $\\mathcal S(W_l,X_l,G_l)$ is computed once and the lowest-scored weights are dropped, so pruning quality is assumed to be fully captured by an independent per-weight score.",
+   "kind": "explicit",
+   "evidence": "The function $f$ ranks the weights in $W_l$ according to their importance as per $\\mathcal{S}(W_l, X_l, G_l)$, and then selects the most significant weights up to the sparsity ratio $\\phi$.",
+   "consequence": "Masks whose quality depends on which other weights are removed together (the off-diagonal curvature that OBS-style methods exploit) lie outside the model, so the score can at best give the best independent ranking."
+  },
+  {
+   "label": "Mask only, kept weights unchanged",
+   "text": "The only decision is the binary mask $M_l$; kept weights stay at their dense values ($\\hat w_{ij}=w_{ij}$) with no reconstruction update and no retraining, unlike SparseGPT.",
+   "kind": "explicit",
+   "evidence": "In this paper, our focus is on the post-training pruning of language models without retraining or weight updates.",
+   "consequence": "Nothing compensates for the removed weights, so under tighter patterns the fixed-weight model falls behind update-based methods (Table 1: on LLaMA-2-7B 2:4 Pruner-Zero gets 10.52 and SparseGPT 10.17)."
+  },
+  {
+   "label": "WikiText-2 gradients represent the target text",
+   "text": "The gradients $G_k^{(n)}$ behind the score are taken on 128 random 2048-token WikiText-2 train windows, the corpus whose perplexity is also the search fitness and the headline test metric, so this calibration text is assumed to represent the deployment text.",
+   "kind": "explicit",
+   "evidence": "Unlike SparseGPT and Wanda, which require calibration data, we use WikiText2 to estimate input statistics like Gradients (G) and Activations (X).",
+   "consequence": "The gradient norms encode WikiText-2-specific sensitivities, so the reported WikiText-2 perplexity gains overstate what the metric delivers on other corpora or downstream tasks (the paper's limitations admit the narrow evaluation).",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Gradient-weight term captures removal loss",
+   "text": "The paper's analysis treats the loss change from removing $w_m$ as the first-order term $(g_m w_m)^2$ and drops the Hessian as too expensive, although its problem statement starts from a well-optimized $W$ whose mean gradient is near zero.",
+   "kind": "explicit",
+   "evidence": "However, computing the Hessian matrix is computationally expensive, thus we employ a first-order expansion to obtain a more tractable approximation",
+   "consequence": "Near a minimum the first-order term vanishes and the removal cost is set by curvature, so the score helps only because its per-window gradient norm acts as a curvature (empirical-Fisher) proxy, and the Hessian's cross-weight terms are lost."
+  },
+  {
+   "label": "Same sparsity in every layer and row",
+   "text": "Every linear layer is pruned to the same ratio $s$ and, through Wanda's framework, the comparison group is each output row, so every row loses exactly $\\lfloor s\\,d_{in}\\rfloor$ weights.",
+   "kind": "explicit",
+   "evidence": "We adopt a uniform sparsity across all linear layers in unstructured pruning settings, maintaining consistency with the approach used by Wanda.",
+   "consequence": "Layers and rows that are far more sensitive than others get no extra budget, so the score cannot trade sparsity across them even when its own gradient norms say it should.",
+   "tree_id": "Q7"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Squared weight times scaled gradient tracks error",
+   "text": "The deployed score $s_{ij}=w_{ij}^2\\,\\sigma(\\|G_{:,i,j}\\|_2)$ drops the activation term $\\|X_{j,:}\\|_2^2$ of the layer-wise error and treats the squared weight (penalising small weights) times a scaled gradient as a faithful per-weight importance. Within a row it ranks by $|w_{ij}|\\sqrt{\\sigma_{ij}}$, a weaker gradient weighting than an OBD/Fisher score $w_{ij}^2\\|G_{:,i,j}\\|_2^2$.",
+   "kind": "explicit",
+   "evidence": "is a square operation that penalizes minor weights, and \\( s_2 \\) is a mean-median scaling (mms) operation that moderates the influence of gradients",
+   "consequence": "Input channels with outlier activations are protected only insofar as the gradient carries them, and where gradient norms are flat the score collapses to magnitude pruning, which is far worse on LLMs (Table 1, LLaMA-7B at 50 %: 17.29 vs 6.95).",
+   "tree_id": "Q34"
+  },
+  {
+   "label": "Layer-wide min-max scaling is harmless",
+   "text": "Min-max scaling the gradient norms over the whole weight matrix to $[0,1]$ is taken to put gradients on a common scale with the weights without distorting their differences.",
+   "kind": "explicit",
+   "evidence": "By applying the min-max scaling, the weights and gradients are transformed to a common scale without distorting differences in the ranges of values.",
+   "consequence": "Dividing by $\\max-\\min$ never changes a per-row ranking, so the stated common-scale rationale is moot; only subtracting the layer-wide minimum matters, so weights whose gradient norm sits at or near that minimum score about zero whatever their magnitude (harmful if the minimum is not close to zero), and $\\max=\\min$ gives NaN for the whole matrix.",
+   "tree_id": "Q33"
+  },
+  {
+   "label": "Window-wise gradient l2 norm measures sensitivity",
+   "text": "Per-weight sensitivity is the $\\ell_2$ norm over 128 WikiText-2 windows of the per-window dense gradients (GBLM-Pruner's aggregation, taken from the released code), precomputed once; the paper reports that more than 16 samples already suffice.",
+   "kind": "explicit",
+   "evidence": "Larger gradient magnitudes indicate that small changes in the corresponding weights would significantly impact the model's predictions.",
+   "consequence": "The factor reflects removal cost only as far as the WikiText-2 empirical-Fisher diagonal matches the true loss curvature, and with few windows the norms of rarely active channels are noisy, so their weights are mis-ranked.",
+   "tree_id": "Q31"
+  },
+  {
+   "label": "Metric found on 7B/50 % transfers",
+   "text": "The symbolic metric is selected by the perplexity of LLaMA-2-7B at 50 % unstructured sparsity and then reused unchanged on LLaMA 7B-65B, LLaMA-2 13B/70B, OPT, Tiny-LLaMA and the 2:4 / 4:8 patterns.",
+   "kind": "explicit",
+   "evidence": "Upon identifying the most promising SPM candidate, we adapt it across a wider spectrum of LLM families",
+   "consequence": "A formula picked as the best of about 350 trees on one WikiText-2 perplexity can rank worse on other models, sparsities and patterns, with its margin inflated by that selection; the paper's limitations concede no empirical support for structured or higher sparsity, and SparseGPT already wins on LLaMA-2-7B 2:4."
+  },
+  {
+   "label": "Dense gradients stay valid after pruning",
+   "text": "Every layer is scored from gradients of the dense model; nothing is recomputed once other blocks are pruned, since the score has no activation term that would track the changed inputs.",
+   "kind": "implicit",
+   "evidence": "implicit: the implementation (I12) prunes each layer from $W_k$ and the precomputed dense-model $\\|G_{:,i,j}\\|_2$, whereas Wanda and GBLM-Pruner at least refresh $X_k$ from the already-pruned blocks.",
+   "consequence": "At 50 % sparsity both the inputs reaching late layers and the backward signal from the pruned layers above drift from the dense ones, so weights that become important only after other layers are pruned are not protected."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "GP converges to a near-optimal tree — accepted. It concerns the GP search, a stage our chain does not run (the record's note: 'the GP search itself is not rerun'), so convergence does not change how well the fixed formula prunes. Its evidence 'convergence in fewer than 100 iterations' (l. 407) is about speed against random search, not optimality. The selection risk that matters (best of about 350 trees: 50 initial plus one offspring in each of 300 iterations, Alg. 1) now sits in 'Metric found on 7B/50 % transfers'.",
+   "Search space holds a good metric — accepted. Also about the search stage. The l. 159 fragment says the space encompasses existing metrics, not that it holds a good one. The design-level content (no Hessian, no cross-weight terms, no activation term) is already in 'Per-weight score ranking decides the mask' and 'Squared weight times scaled gradient tracks error'."
+  ],
+  "added": [],
+  "relabelled": [
+   "Layer-wise errors stand in for loss -> Layers can be pruned independently — accepted. The executed tree mul(abs(mul(W,W)), mms(G)) has no $X$, so Eq. 1 is only motivation, and the fitness is full-model PPL, not the layer objective. What the design relies on is the per-layer split (l. 101). Text and consequence reworded, tree_id P4 added (layers do not interact in the calibration loss, inherited via C11/11.1). Evidence kept.",
+   "First-order term captures loss change -> Gradient-weight term captures removal loss — accepted. l. 101 states 'a well-optimized $W$', so the text now names that tension instead of saying the model is not at a stationary point. The old consequence ('gradient term is small and noisy') was wrong for this design: the per-window $\\ell_2$ norm does not vanish at a minimum ($\\|G_{:,i,j}\\|_2^2/N$ is the empirical-Fisher diagonal). Evidence (l. 625) kept, no tree_id (P2 is about the second-order remainder, P3 says the opposite).",
+   "WikiText-2 gradients represent the target text — text reworded. '(and activations)' removed: the tree has no $X$, and code.py notes that Wanda's C4 activation loop does not affect the mask. The 128 × 2048-token WikiText-2 train windows come from I12. tree_id P1 added (calibration loss proxies held-out NLL, inherited via C11/11.1). Evidence and consequence kept.",
+   "Layer-wide min-max scaling is harmless — consequence reworded. Dividing by max−min multiplies every score in the matrix by one positive constant (the score is computed in fp32), so an outlier cannot change a per-row ranking and the draft's 'one extreme outlier compresses all other gradients' was wrong. Only the min subtraction matters, plus NaN at max = min (also noted in code.py). Evidence (l. 296) and Q33 kept.",
+   "Window-wise gradient l2 norm measures sensitivity — evidence and consequence replaced. The l. 162 sentence only says 128 samples are archived. The paper states the sensitivity claim at l. 555 ('Larger gradient magnitudes indicate ...'). The 'exceeds 16' claim (l. 411) stays in the text. The sign-flip consequence was wrong: a weight whose gradient flips sign still costs loss through curvature, and sign-free aggregation gives the empirical-Fisher diagonal. Q31 kept.",
+   "Squared weight times scaled gradient tracks error — kept (skeptic: keep). The optional sharpening was checked and added: within a row $w^2\\sigma$ ranks like $|w|\\sqrt{\\sigma}$, a weaker gradient weighting than $w^2\\|G\\|_2^2$. The consequence now names the Table 1 cell (LLaMA-7B 50 %: magnitude 17.29, Pruner-Zero 6.95).",
+   "Metric found on 7B/50 % transfers — kept (skeptic: keep). The optional winner's-curse remark was added to the consequence: Alg. 1 evaluates 50 + 300 trees and keeps the one with the lowest single WikiText-2 PPL.",
+   "Dense gradients stay valid after pruning — kept as implicit (skeptic: keep). The consequence now also names the stale backward signal from pruned downstream layers, not only drifting inputs."
+  ]
+ }
+}

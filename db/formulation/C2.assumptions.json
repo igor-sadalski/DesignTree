@@ -1,0 +1,101 @@
+{
+ "id": "C2",
+ "short": "Wanda",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Output change stands in for loss",
+   "text": "Pruning a layer is judged only by how much its output on calibration inputs changes, i.e. the goal is local output reconstruction per neuron rather than the model's training loss. The paper frames Wanda as OBD applied to each neuron with this local objective.",
+   "kind": "explicit",
+   "evidence": "it may be viewed as applying a process similar to OBD to each neuron, with \\emph{local} output reconstruction as the objective function, whereas the original OBD uses the \\emph{global} training objective",
+   "consequence": "If equal output perturbations in different neurons or layers cost very different amounts of loss, the row-wise ranking keeps the wrong weights even though each row's output error is minimal.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Exact sparse sub-network, no weight update",
+   "text": "The only decision is the binary mask; the kept weights keep their dense values (Wanda does not induce any additional weight update), and the paper reads its results as evidence that LLMs contain exact sparse sub-networks. Its own ablation finds an added update useless at unstructured 50 % and 4:8, marginal at 2:4 (11.53 to 10.89) and large at 70 % (84.50 to 29.65 on LLaMA-7B).",
+   "kind": "explicit",
+   "evidence": "suggesting that LLMs have effective sparse sub-networks that are \\emph{exact}, instead of them merely existing in the neighborhood of the original weights",
+   "consequence": "When the best sparse network needs the kept weights to absorb the removed ones' contribution, the mask-only model leaves the full uncompensated output error, and this loss grows with sparsity, as the paper's 70 % run shows."
+  },
+  {
+   "label": "Same sparsity in every output row",
+   "text": "The comparison group is one output neuron: exactly a fraction $s$ of the $C_{in}$ weights feeding each output $i$ is removed, so no row can be pruned more or less than another. The paper imposes this as a stricter pattern and reports it beats layer-wise grouping on LLMs but not on image classifiers.",
+   "kind": "explicit",
+   "evidence": "Under this comparison group, for a pre-defined sparsity ratio $s\\%$, we eliminate $s\\%$ of the weights connected to \\textit{each output}.",
+   "consequence": "When some output neurons are far more important or have far more low-score inputs than others, forcing a balanced ratio discards weights a layer-wise or global budget would have kept, and the per-row optimality no longer implies layer optimality.",
+   "tree_id": "Q7"
+  },
+  {
+   "label": "Uniform sparsity across linear layers",
+   "text": "Every linear layer of every decoder block (attention and MLP projections) is pruned to the same target sparsity $s$; embeddings and the classification head are left dense. No sparsity is reallocated between layers or blocks.",
+   "kind": "explicit",
+   "evidence": "We impose a uniform sparsity for all linear layers.",
+   "consequence": "If layers differ in how much sparsity they tolerate, a uniform $s$ over-prunes sensitive layers (e.g. the first blocks or down-projections) and the whole-model loss rises more than a non-uniform allocation at the same parameter count would.",
+   "tree_id": "Q1"
+  },
+  {
+   "label": "Calibration inputs match test inputs",
+   "text": "The channel norms $\\|X_j\\|_2$ are computed on 128 C4 training windows, yet the mask is meant to preserve outputs on held-out WikiText and zero-shot tasks. The formulation therefore treats the calibration activations as representative of test-time activations.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 1 scores weights by $\\|X_j\\|_2$ measured on the calibration set while the objective is loss on held-out text; the paper studies the number and random seed of calibration samples but never that C4 statistics match the evaluation distribution.",
+   "consequence": "If channel scales at test time differ from those on C4 (domain shift, different sequence lengths), weights that matter on the test distribution are scored low and pruned, so the output error measured on calibration data understates the real loss increase.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Layer errors do not interact",
+   "text": "Each linear layer is scored and pruned on its own output change given its (pruned-stream) input; the formulation never accounts for how one layer's error propagates through, is amplified by, or cancels with the errors of later layers.",
+   "kind": "implicit",
+   "evidence": "implicit: the reduction in the Remark starts from SparseGPT's per-layer reconstruction problem and the procedure prunes layer by layer, which presumes per-layer output errors can be minimised independently and add up to the model error.",
+   "consequence": "When errors compound through the residual stream, independently optimal per-layer masks can be jointly poor, and the perplexity gap to the dense model grows with depth and sparsity beyond what any layer's own error suggests.",
+   "tree_id": "P4"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Input channels uncorrelated (diagonal Gram)",
+   "text": "Scoring $|W_{ij}|\\,\\|X_j\\|_2$ and cutting the lowest fraction of each row solves the model's full output change $\\|WX^\\top-(M\\odot W)X^\\top\\|_F^2$ exactly only when the input Gram $X^\\top X$ is diagonal (uncorrelated input channels on the calibration tokens), so each removal adds $W_{ij}^2\\|X_j\\|_2^2$ independently. The same condition lets 'the pruned weights ... be decided in one shot without an iterative procedure'.",
+   "kind": "explicit",
+   "evidence": "our metric in Equation~\\ref{eq:prune} is similar to the above when $\\lambda$ is 0 and only the diagonal elements of the Hessian matrix $\\mathbf{X}^{T}\\mathbf{X}+\\lambda \\mathbf{I}$ are retained",
+   "consequence": "With correlated channels the output change of a row's removed set $S$ gains cross terms $2\\sum_{j<l\\in S}W_{ij}W_{il}(X^\\top X)_{jl}$ that the score ignores, so the one-shot cut can keep a mask whose output error is well above the best mask-only solution.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Few calibration windows fix channel norms",
+   "text": "The solver needs only one scalar per input channel, $\\|X_j\\|_2$, and assumes a modest calibration set (128 random 2048-token C4 windows; the code averages squared norms over windows) estimates it well enough to rank the weights inside every row. The paper reports the rule stays stable down to a single sample.",
+   "kind": "explicit",
+   "evidence": "we find empirically that this metric is robust and can be easily estimated using a modest number of calibration samples, without access to the original training data",
+   "consequence": "Noisy or unrepresentative channel norms swap the order of weights across channels within a row, so the cut no longer minimises even the diagonal reconstruction error; with a single calibration sample the paper's LLaMA-7B perplexity already rises from 7.26 to 7.66 (7.46 in its appendix table)."
+  },
+  {
+   "label": "One forward pass, pruned-stream inputs",
+   "text": "Decoder blocks are pruned once in forward order: the norms for block $b$ come from the calibration set pushed through the already pruned blocks $1,\\dots,b-1$, and earlier masks are never revisited after later blocks are pruned (chain node I2).",
+   "kind": "explicit",
+   "evidence": "After pruning a preceding layer, the subsequent layer receives updated input activations, obtained on the pruned weights of the previous layer.",
+   "consequence": "If upstream pruning shifts a channel's scale in a way the later layer cannot absorb, the single pass locks in a mask that no later step corrects, and the error of the first blocks is baked into every subsequent score.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "Later projections scored on dense-block inputs",
+   "text": "Within decoder block $b$, every linear is scored on channel norms collected in one pass through the still-dense block, so o_proj (after q/k/v_proj) and the MLP projections gate/up/down_proj (after the attention) see inputs the pruned model never produces. The solver assumes these within-block norms rank weights as well as norms refreshed after each linear.",
+   "kind": "implicit",
+   "evidence": "implicit: chain node I2 and the official prune_wanda (papers/Wanda/code/lib/prune.py) hook every linear's input in one forward pass through the still-dense block $b$ before any of its linears is pruned, so o_proj and the MLP norms ignore the pruning of q/k/v_proj (and gate/up_proj for down_proj).",
+   "consequence": "If pruning the earlier projections of a block shifts the channel scales seen by o_proj and the MLP, their weights are ranked on stale norms and the block's output error rises above what a per-linear refresh would give."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Moderate sparsity needs no weight update — duplicates the formulation item 'Exact sparse sub-network, no weight update': Wanda's solver does no update, so whether one would help is a question of the mask-only model's faithfulness. Its ablation evidence (no gain at 50 %/4:8, 11.53 to 10.89 at 2:4, 84.50 to 29.65 at 70 %) is folded into that item. The draft's 'small models with 2:4' was unsupported.",
+   "One-shot cut per layer, no iteration — the same condition as the diagonal Gram (Q6): with kept weights frozen and a diagonal Gram each row's objective is separable, so re-scoring after a removal cannot change the ranking. Its sentence ('decided in one shot without an iterative procedure') is now quoted in the Q6 text."
+  ],
+  "added": [],
+  "relabelled": [
+   "Input channels uncorrelated (diagonal Gram) — moved from formulation to solution. C2.json's model is the full output change $\\|WX^\\top-(M\\odot W)X^\\top\\|_F^2$ and its gap says the score is exact only for a diagonal Gram, so the diagonal is what makes the score plus row-wise top-k solve the model. Label, verbatim evidence and tree_id Q6 kept. The one-shot sentence goes in the text rather than the evidence, so the evidence stays a single verbatim fragment.",
+   "Per-block refresh matches per-layer refresh -> Later projections scored on dense-block inputs — the official prune_wanda also hooks all linears' inputs in one pass through the still-dense decoder block and calls blocks 'layers', so the paper's 'preceding layer' likely means a block. The item is reframed from a reproduction gap to a pruning-quality assumption. It is broader than the skeptic's o_proj/down_proj, because gate_proj/up_proj inputs also pass through the block's attention, which the code leaves unpruned while it collects them.",
+   "Exact sparse sub-network, no weight update — label and evidence kept. Text and consequence reworded to take in the paper's weight-update ablation and to say that the uncompensated error matters most at high sparsity.",
+   "One forward pass, pruned-stream inputs — label, evidence and R1 kept. The text now says decoder blocks, to match R1 and the reworded within-block item.",
+   "Few calibration windows fix channel norms — kept. The consequence now gives the appendix table's 7.46 next to the text's 7.66 for one sample, because the paper reports both."
+  ]
+ }
+}

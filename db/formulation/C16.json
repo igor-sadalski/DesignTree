@@ -1,0 +1,51 @@
+{
+  "id": "C16",
+  "short": "3BASiL",
+  "author": "claude-harness",
+  "source": "papers/3BASiL/arxiv_text.tex, Sec. 2.1 Problem formulation (Eq. 1), Sec. 2.2 3-block ADMM (Eq. 2-5), Sec. 3 Transformer-level matching (Eq. 7)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Each linear layer is replaced by a sparse plus low-rank sum minimising calibration output error plus a ridge pull toward the dense weight, under a sparsity set and a rank bound; a decoder-block output-matching problem then refines both parts.",
+    "quote": "We compress the layers of an LLM sequentially, one at a time by minimizing the reconstruction error between the outputs of pre-trained weights and compressed ones on a set of given input activations.",
+    "problem": "$\\min_{S,L}\\tfrac12\\|XW-X(S+L)\\|_F^2+\\tfrac{\\lambda}{2}\\|W-(S+L)\\|_F^2 \\;\\text{s.t.}\\; S\\in\\mathcal S,\\ \\operatorname{rank}(L)\\le r$",
+    "variables": "sparse component S (support and values) and low-rank component L of every linear; in the TM stage all S (on fixed support) and low-rank factors of one decoder block",
+    "objective": "layer output reconstruction error on calibration inputs plus a lambda-weighted distance to the dense weight; TM stage: squared error of the decoder-block output against the dense block",
+    "constraints": "$S$ in the sparsity set (unstructured at a given level, or N:M); $\\operatorname{rank}(L)\\le r$; in TM the support of each $S$ is fixed and ranks are kept",
+    "scope": "per layer (ADMM), then per decoder block (TM)",
+    "problem_class": "sparse + low-rank decomposition",
+    "symbols": "$X$: calibration inputs to the layer (rows = tokens); $W$: dense weight (paper's $\\widehat W$, $d_{in}\\times d_{out}$); $S$: sparse part; $L$: low-rank part; $\\mathcal S$: sparsity set; $r$: rank budget; $\\lambda$: ridge weight; $T_b$: decoder block",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. 1 (\\label{eq:original}, Sec. 2.1 Problem formulation)",
+      "paper_latex": "\\min_{\\mathbf{S},\\mathbf{L}} \\quad & \\frac{1}{2}\\left\\|\\mathbf{X}\\widehat{\\mathbf{W}} - \\mathbf{X}\\left(\\mathbf{S}+\\mathbf{L}\\right)\\right\\|_F^2+ \\frac{\\lambda}{2} \\left\\|\\widehat{\\mathbf{W}}- (\\mathbf{S}+\\mathbf{L})\\right\\|_F^2~~~~\\text{s.t. } ~~~\\mathbf{S}\\in\\mathcal{S},\\quad \\rk{\\mathbf{L}}\\le r.",
+      "renamed": "\\widehat{\\mathbf{W}} -> W, \\mathbf{X} -> X, \\mathbf{S} -> S, \\mathbf{L} -> L, \\rk{\\mathbf{L}} (macro for \\operatorname{rank}(\\cdot)) -> \\operatorname{rank}(L), \\frac{1}{2} -> \\tfrac12, \\frac{\\lambda}{2} -> \\tfrac{\\lambda}{2}; \\mathcal{S}, r, \\lambda, \\|\\cdot\\|_F unchanged",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "A 3-block ADMM with a constrained copy D of S: closed-form ridge update of S, closed-form reduced-rank regression for L via SVD, projection of D onto the sparsity set, dual ascent with growing penalty; then Adam on the block-level loss.",
+    "quote": "To address this, we employ the Alternating Direction Method of Multipliers (ADMM), which enables separate updates of $\\mathbf{S}$ and $\\mathbf{L}$ at each iteration while maintaining their interdependence through a Lagrangian multiplier.",
+    "solver_class": "ADMM / operator splitting + gradient descent / Adam",
+    "steps": [
+      "Introduce $D=S$ with $D\\in\\mathcal S$; augmented Lagrangian with dual $V$ and increasing penalty $\\rho_t$.",
+      "$S$-step: $S=(H+\\rho I)^{-1}(H(W-L)-V+\\rho D)$ with $H=X^\\top X+\\lambda I$ (eigendecomposition cached).",
+      "$L$-step: $L=H^{-1/2}P_r(H^{1/2}(W-S))$, best rank-$r$ approximation by randomized SVD.",
+      "$D$-step: keep the largest entries of $S+V/\\rho$ (projection onto $\\mathcal S$); $V\\leftarrow V+\\rho(S-D)$.",
+      "TM: fix supports, refine all $S$ and low-rank factors of the block by Adam on $\\|T_b(X;W)-T_b(X;S+L)\\|_F^2$."
+    ],
+    "exactness": "approximate",
+    "gap": "The L0 + rank problem is nonconvex: ADMM with growing penalty converges to a feasible point, not a certified optimum; TM is local gradient descent on a fixed support."
+  },
+  "note": "Chain runs unstructured S + LR at 50 % stored parameters (repo's compression-ratio mode, rank ratio 0.25, so S sparsity 0.625); ADMM in a diagonally rescaled variable as in ALPS; the ridge term enters as Hessian damping; the code runs the D- and V-updates before the L-update (paper order S, L, D, V).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: equation labels replaced by numbers (Eq. 1 problem, Eq. 2-5 ADMM updates, Eq. 7 TM)",
+      "solution.quote: completed the sentence that was cut after 'separate updates of' (paper's inline math kept verbatim)",
+      "note: added the code's update order (D, V before L), a true difference recorded in chain.json paper_vs_code"
+    ]
+  }
+}

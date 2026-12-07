@@ -1,0 +1,137 @@
+{
+  "id": "C10",
+  "short": "Z-Pruner",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Mask only; kept weights unchanged",
+      "text": "The only decision is the binary mask $M_{\\text{mask}}$: the surviving weights keep their dense values, $W' = W \\odot M_{\\text{mask}}$, and nothing compensates for the removed ones. Alg. 2 offers an optional reconstruction flag but the paper never says it was used; the official code leaves it off by default and so does our chain.",
+      "kind": "explicit",
+      "evidence": "such that the pruned weight matrix is given by $W' = W \\odot M_{\\text{mask}}$",
+      "consequence": "If the kept weights need adjusting to absorb the removed ones, the mask-only model leaves that error in every layer; the paper's own Table 1 shows SparseGPT, which updates weights, ahead of Z-Pruner on OPT-1.3B (17.55 vs 17.74) and OPT-2.7B (13.46 vs 13.92)."
+    },
+    {
+      "label": "Same sparsity for every matrix",
+      "text": "Every linear layer of every decoder block is pruned to the same ratio $\\rho$ (0.5 in Tables 1-2; the Fig. 4 sweep over 10-50 % on LLaMA-2-7B is also uniform), in the chain's per-matrix mode the $\\lfloor \\rho mn \\rfloor$ lowest scores of each matrix; no layer may take more or less sparsity.",
+      "kind": "explicit",
+      "evidence": "For global pruning, the matrix $M$ is flattened and sorted to identify the top $(1-\\rho)\\cdot mn$",
+      "consequence": "Layers that tolerate sparsity differently (attention vs. MLP, early vs. late blocks) are pruned equally, so the most sensitive layer sets the damage.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Per-weight scores rank harm additively",
+      "text": "Within one weight matrix, the mask keeps the $(1-\\rho)mn$ highest entries of a per-weight score $M$, which treats the harm of removing a set of weights as the sum of the weights' individual harms, with no joint effect of removing two weights together.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 2 builds $M_{\\text{mask}}$ from one sort / $\\rho$-quantile of the per-weight score $M$, which is the best mask only if the harm of removing a set of weights is the sum of per-weight harms; the paper never states this and even criticises magnitude pruning for ignoring 'how they interact with others'.",
+      "consequence": "Weights that score low on their own but carry a function jointly are removed together, the same failure the paper attributes to magnitude pruning."
+    },
+    {
+      "label": "Per-matrix masks compose model fidelity",
+      "text": "Algorithms 1 and 2 take one weight matrix $W \\in \\mathbb{R}^{m \\times n}$ and fix its mask in isolation, while the goal $\\hat u_i \\approx \\hat y_i$ concerns the whole model; the formulation presumes that per-matrix choices compose into model-level fidelity with no layer correcting the errors of the others.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 and Alg. 2 take a single weight matrix $W \\in \\mathbb{R}^{m \\times n}$ as input and return its pruned copy, yet the stated target $\\hat u_i \\approx \\hat y_i$ is a property of the whole pruned model; nothing in the formulation links the per-matrix masks to the model-level error.",
+      "consequence": "Errors introduced in early blocks can compound through the network unchecked; the paper blames its LLaMA 3.2 failure on 'architectural differences in their layer mechanisms' and only guesses that these 'likely require layer-wise error correction'.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Every output row matters equally",
+      "text": "The score of $w_{ij}$ uses only its own matrix (row and column $\\ell_2$ normalisation, matrix-wide Z-statistics, near-zero fraction) and its input channel's norm, and the row normalisation $W_{ij}/\\|W_{i,:}\\|_2$ puts every output neuron on the same scale. This layer-local stand-in for Eq. (1) presumes that a layer's outputs matter equally downstream, with nothing measuring how much output $i$ affects later layers or the loss.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 takes only $W$ and the input statistic $x$ (lines 1-15); no gradient, loss or downstream term enters $W^{\\text{metric}}_{ij}$, and lines 1-2 divide each row by its own norm, yet Eq. (1) asks for model-level agreement $\\hat u_i \\approx \\hat y_i$. D10 calls the step 'each layer's diagonal surrogate', the unweighted layer-output error of P5.",
+      "consequence": "Output neurons that feed sensitive downstream computation (attention logits, residual outlier dimensions) are thinned like unimportant ones whenever their normalised weights look alike, so the model-level error grows faster than the score suggests.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "C4 calibration matches test inputs",
+      "text": "The activation statistics come from $n = 128$ C4 windows of $s = 2048$ tokens, taken as representative of the inputs the pruned model meets at test time (WikiText-2 and the five zero-shot tasks).",
+      "kind": "explicit",
+      "evidence": "using a calibration dataset, ensuring pruning reflects realistic input patterns",
+      "consequence": "If a channel's norm on C4 differs from its norm on the test distribution, the activation factor mis-ranks the weights that feed it.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Matching dense predictions is the goal",
+      "text": "Success is defined as the pruned model reproducing the dense model's predictions, $\\hat u_i \\approx \\hat y_i$, on the calibration inputs; this agreement stands in for the reported metrics (WikiText-2 perplexity and zero-shot accuracy).",
+      "kind": "explicit",
+      "evidence": "with $\\hat{u}_i \\approx \\hat{y}_i$ indicating that the sparse model produces approximately similar predictions despite slight performance degradation due to weight removal",
+      "consequence": "Eq. (1) defines no distance or tolerance for $\\hat u_i \\approx \\hat y_i$ and the solver never computes $\\hat u_i$, so agreement is neither optimised nor checked, and small disagreements on confident tokens can still raise WikiText-2 perplexity."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Cubed Z-scores measure weight salience",
+      "text": "Treating all $mn$ row-normalised (and, separately, column-normalised) entries of a matrix as one population with mean $\\mu$ and standard deviation $\\sigma$, the cubed absolute Z-score $|(\\hat w_{ij}-\\mu)/\\sigma|^3$ is taken to measure how much the weight matters. Since $\\mu\\approx 0$ for near-zero-mean weights, each Z-score is in effect a rescaled $|\\hat w_{ij}|$, and the monotone cube changes the ranking only through the $\\alpha$-mix of the two terms and against the activation factor $a_j^{1.5}$.",
+      "kind": "explicit",
+      "evidence": "it computes a z-score for each weight based on its deviation from the mean, followed by a cubic amplification to highlight statistically significant outliers",
+      "consequence": "If important weights are not the tail outliers of the normalised distribution, or a few extreme entries dominate after cubing, the ranking keeps outlier rows/columns and prunes useful mid-sized weights.",
+      "tree_id": "Q27"
+    },
+    {
+      "label": "Channel-norm exponent 1.5 tempers outliers",
+      "text": "Replacing Wanda's linear channel norm by $\\|X_{j,:}\\|_2^{\\delta}$ with $\\delta = 1.5$ (the chain, like the official code, uses this power-law factor for every model; the paper's OPT factor $\\varphi \\tanh(|x|^\\gamma)|x|^\\beta$ is not used) is assumed to weigh activation against weight evidence correctly: relative to the cubic weight term the channel norm enters with effective exponent $1.5/3 = 0.5$, tempering activation outliers compared with $|w_{ij}|\\,\\|X_{j,:}\\|_2$.",
+      "kind": "explicit",
+      "evidence": "ultimately finding $\\delta=1.5$ delivered the best trade-off",
+      "consequence": "Too large an exponent lets outlier channels keep every weight they feed, too small a one reverts to a weight-only ranking; either way activation-sensitive weights are mis-ranked.",
+      "tree_id": "Q29"
+    },
+    {
+      "label": "Near-zero fraction sets row/column balance",
+      "text": "Mixing $I = \\alpha I^{(r)} + (1-\\alpha) I^{(c)}$ with $\\alpha = 0.7(1 - 0.3 s)$ assumes the near-zero fraction $s$ ($|w_{ij}| < 0.1\\,\\operatorname{mean}|W|$; a matrix-wide scalar in the chain and the code, elementwise in Alg. 1) is the right signal for how much column (input-channel) salience should count. The paper says the coefficient adapts 'based on the target sparsity and layer type', yet $\\alpha$ uses neither $\\rho$ nor the layer type.",
+      "kind": "explicit",
+      "evidence": "Z-Pruner introduces a dynamic sparsity-aware coefficient, which adjusts the balance between row-wise and column-wise importance based on the actual sparsity of the matrix.",
+      "consequence": "For bell-shaped weights the near-zero fraction is about 0.064 (Gaussian) to 0.095 (Laplace), so $\\alpha \\approx 0.68$-$0.69$ in every layer out of a possible 0.49-0.70: the 'dynamic' coefficient acts as a fixed 0.69/0.31 mix, and the per-layer adaptivity the paper calls 'critical for preserving performance across different layers and model types' is not delivered.",
+      "tree_id": "Q28"
+    },
+    {
+      "label": "Channel norm alone carries input effect",
+      "text": "The input enters the score only through a scalar per input channel, the norm $\\|X_{j,:}\\|_2$ accumulated over the calibration windows; cross-channel correlations $X_{j,:} X_{k,:}^\\top$ are ignored, i.e. the input Gram matrix is treated as diagonal.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 line 15 multiplies $I_{ij}$ by $(\\sqrt{x})^{\\delta}$, a factor of input channel $j$ alone, so the input's effect on a weight is reduced to its channel's norm; no Gram or correlation term between channels appears anywhere in the score.",
+      "consequence": "When input channels are correlated (as in transformer residual streams), a weight on a channel that is redundant with a kept channel is scored as indispensable and a better mask is missed.",
+      "tree_id": "Q6"
+    },
+    {
+      "label": "Scores comparable across output rows",
+      "text": "In the chain's global mode a single $\\rho$-quantile threshold is applied to the flattened score of a matrix, which presumes that scores of different output rows are commensurable after the row/column normalisation and the activation factor, so sparsity may be distributed unevenly across rows without harm.",
+      "kind": "implicit",
+      "evidence": "implicit: the chain applies Alg. 2's global branch (one $\\rho$-quantile of the flattened score, the official default PER_OUTNEURON = False; the paper offers per-neuron mode as an equal option and never says which its tables used), so $s_{ij}$ of different output rows compete; only the row-normalised term $I^{(r)}$ is on a per-row scale, while the column-normalised term $I^{(c)}$ is not.",
+      "consequence": "Rows whose weights are large relative to their columns dominate $I^{(c)}$ and keep most of their weights, while small-scale rows are thinned well beyond $\\rho$, silencing output neurons that a per-row budget (Wanda's) would protect."
+    },
+    {
+      "label": "Sequential pruning on pruned activations",
+      "text": "Each decoder block is scored on calibration activations produced by the already-pruned preceding blocks (the block itself still dense), assumed closer to the deployed pruned model than dense activations and sufficient to keep the layers consistent.",
+      "kind": "explicit",
+      "evidence": "In LLM models, layers are pruned iteratively. Starting with the first, using each layer's output as input for the next, ensuring consistent pruning across the model.",
+      "consequence": "If the pruned-model activations drift from the dense ones in a way the channel norm does not capture, later blocks are scored on misleading statistics and the errors compound.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Fixed constants transfer across models",
+      "text": "The constants $\\alpha_0 = 0.7$, $\\alpha_s = 0.3$ and $\\tau = 0.1$ are never ablated or justified, and $\\delta = 1.5$ was picked from $\\{0.5, 1.5, 2.0\\}$ on LLaMA-2-7B and LLaMA-3.1-8B by perplexities that coincide with Table 1's WikiText-2 test results (6.74 for LLaMA-2-7B; 11.60 for OPT-6.7B in the OPT ablation), i.e. on the test set. All four are assumed to carry over to other layers, models and sparsity levels, including OPT, where the chain applies $\\delta = 1.5$ although the paper never tested it there.",
+      "kind": "explicit",
+      "evidence": "the method has limitations in terms of hyperparameter generalization",
+      "consequence": "On a model or sparsity level where these constants are off, the three terms of the score are mis-weighted and the mask is worse than the reported numbers suggest, since those numbers were partly tuned on the test perplexity itself."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Every output row matters equally (formulation, implicit, P5) — accepted. Alg. 1 (lines 1-15) uses only $W$ and $x$, with no gradient or downstream term, and lines 1-2 divide each row by its own norm. D10 calls the step a 'diagonal surrogate', the unweighted layer-output error of P5, which C10 inherits from C1 via C2. It is kept apart from P4 (across layers) and Q6 (input correlations). The consequence was made mode-independent, because per-neuron mode also ignores downstream importance."
+    ],
+    "relabelled": [
+      "Per-weight scores rank harm additively — explicit -> implicit. The quoted sentence ('The mask ... is determined by selective weights based on the importance scores in $M$') describes the mechanism only; the paper never asserts additivity. The text is now limited to weights inside one matrix.",
+      "Scores comparable across output rows — explicit -> implicit. The global-mode sentence describes the threshold, and the paper never says which mode its tables used. I followed the skeptic, with one change. $a_j^{\\delta}$ is a per-input-channel factor shared by all rows, so it cannot bias one row against another. The evidence therefore names only $I^{(c)}$ as the term off the per-row scale. The draft consequence ('rows fed by large-norm channels') was wrong for the same reason and now names rows that are large relative to their columns.",
+      "Mask only; kept weights unchanged — reworded. The evidence is now the verbatim mask product $W' = W \\odot M_{\\text{mask}}$, not the no-retraining sentence. 'Flag off' is credited to the code default and our chain, not to Alg. 2. The consequence cites Table 1 (SparseGPT 17.55/13.46 vs Z-Pruner 17.74/13.92 on OPT-1.3B/2.7B). No tree_id, since O1 covers only no-retraining.",
+      "Same sparsity for every matrix — reworded. '0.5 in all experiments' became '0.5 in Tables 1-2', because the Fig. 4 sweep covers 10-50 %. Added tree_id Q1 (pseudocode C1/1.2, Q1). The verbatim evidence is kept.",
+      "Per-matrix masks compose model fidelity — added tree_id P4 (C1/1.1, inherited). The consequence is softened to the paper's own words: it blames LLaMA 3.2 on 'architectural differences in their layer mechanisms' and only guesses at error correction.",
+      "C4 calibration matches test inputs — added tree_id P1 (as C2). The explicit label and the verbatim evidence are kept.",
+      "Matching dense predictions is the goal — consequence rewritten. The draft's 'where the dense model is wrong matching it does not keep accuracy' was faulty. The real gap is that Eq. (1) gives no distance or tolerance and the solver never computes $\\hat u_i$. 'Never quantified' was removed from the text, since the consequence now says it.",
+      "Near-zero fraction sets row/column balance — consequence made concrete: near-zero fraction about 0.064-0.095 gives $\\alpha \\approx 0.68$-$0.69$ (I checked the numbers). The text now notes that $\\alpha$ uses neither $\\rho$ nor the layer type, although the paper says it adapts to 'the target sparsity and layer type'. Q28 and the evidence are kept.",
+      "Channel norm alone carries input effect — added tree_id Q6 (pseudocode C2/2.1, Q6). The bundled '128 windows give a stable estimate' clause was removed: the paper has no sample-size study (and its runtime test uses 166 samples), and only the channel norms depend on data. I did not add it as a separate item.",
+      "Fixed constants transfer across models — reworded. The paper ablates only $\\delta$ (LLaMA-2-7B, LLaMA-3.1-8B) and the OPT constants, never $\\alpha_0$, $\\alpha_s$ or $\\tau$. The selected perplexities match Table 1's WikiText-2 test numbers for LLaMA-2-7B (6.74) and OPT-6.7B (11.60), so the skeptic's 'same numbers' holds for those two; LLaMA-3.1-8B is 9.35 in the ablation vs 9.37 in Table 1. The LLaMA 3.2 attribution was removed. The evidence is now the Conclusion's 'limitations in terms of hyperparameter generalization'.",
+      "Cubed Z-scores measure weight salience — kept (Q27, verbatim evidence). I added the skeptic's optional point: with $\\mu \\approx 0$ the Z-score is a rescaled $|\\hat w|$, so the cube changes ranks only through the $\\alpha$-mix and against $a_j^{1.5}$.",
+      "Channel-norm exponent 1.5 tempers outliers and Sequential pruning on pruned activations — kept unchanged (Q29, R1), as the skeptic advised."
+    ]
+  }
+}

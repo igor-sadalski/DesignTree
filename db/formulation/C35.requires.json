@@ -1,0 +1,100 @@
+{
+ "id": "C35",
+ "short": "SAFE",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "local",
+  "what": "Per decoder block, 30 epochs of sharpness-aware ADMM with Adam (480 steps of 8 windows, lr $2\\times10^{-4}$ with 2 warm-up epochs then linear decay to 0, betas (0.9, 0.95), no weight decay) on the block's 7 linear weights and 2 RMSNorm scales against the dense block's output MSE on the 128 calibration windows, every other block frozen, no end-to-end fine-tuning or distillation afterwards (the paper's CIFAR experiments instead train ResNet-20 for 200 and ResNet-32 / VGG-19 for 300 SGD epochs with SAFE, which is not part of this LLM design).",
+  "evidence": "For \\safe and \\safep{}, we perform pruning over 30 epochs using the Adam \\citep{kingma2017adammethodstochasticoptimization} optimizer as the base optimizer, with the hyperparameter $\\beta$ set to (0.9, 0.95), without weight decay. | we adapt \\safe and \\safep{} to sequentially optimize the reconstruction error minimization (REM) objective for each transformer block"
+ },
+ "quantities": [
+  {
+   "tag": "local-training",
+   "where": "solution",
+   "detail": "Per decoder block, 30 epochs of Adam (lr $2\\times10^{-4}$, linear warm-up over 2 epochs = 32 steps then linear decay to 0, betas (0.9, 0.95), eps $10^{-8}$, no weight decay) on all block parameters (7 linears + 2 RMSNorm scales as fp32 master copies, bf16 autocast forwards) against the block output MSE on the 128 windows in shuffled batches of 8: 480 steps per block, each with two forward+backward passes of the block over $8\\times2048$ tokens (SAM), i.e. 30,720 block forward-backward passes for the 32 blocks of LLaMA-7B. State per block: fp32 master weights, gradient, Adam $m$ and $v$, a saved pre-perturbation copy of every parameter and the ADMM $Z_k$, $U_k$ of every linear, about 7 fp32 copies of the 202M block weights (5.7 GB) plus the autocast activations of the backward. Our H100 run (code: _train_block inside prune_model): 5,747 s (1.6 h, the whole prune_model run including the dense-target and pruned-output passes) and 24.1 GB peak for LLaMA-7B at 50 % against 85 s / 15.2 GB for Wanda and 364 s for the parent BESA; the paper's A6000 first-block time is 310.68 s against 3.98 s for Wanda. Borderline with 'moderate' on step count alone, expensive once the SAM doubling and the 68x wall-clock ratio are counted.",
+   "cost": "expensive",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "For \\safe and \\safep{}, we perform pruning over 30 epochs using the Adam \\citep{kingma2017adammethodstochasticoptimization} optimizer as the base optimizer, with the hyperparameter $\\beta$ set to (0.9, 0.95), without weight decay."
+  },
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "Paper only, one-off tuning: $\\rho\\in\\{10^{-4}, 2\\times10^{-4}, 5\\times10^{-4}, 10^{-2}\\}$, $K\\in\\{16, 32, 64\\}$ and $\\lambda\\in\\{0.001, 0.005, 0.01, 0.05, 0.1\\}$ (Table hyperparameters, Language column), up to 60 points if the grid is crossed (the paper does not say). Implicit: each point is a full 32-block SAFE prune of LLaMA-2-7b plus an evaluation whose metric the paper does not state. The values were then fixed for all models and sparsities; our port takes RHO 2e-4, INTERVAL 32, LMDA 1e-3 and runs one prune. Not a step of Algorithm 1.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "perturbation radius and dual interval were searched only in ResNet-20/CIFAR-10 and LLaMa-2-7b, then applied across all settings and target sparsity."
+  },
+  {
+   "tag": "gradients",
+   "where": "both",
+   "detail": "Two autograd backward passes through one decoder block per step, 960 per block: (1) $G=\\nabla f$ of the block MSE at the current weights for all block parameters (linears and RMSNorms), one global $\\ell_2$ norm over the stacked per-parameter gradient norms, and the in-place SAM ascent $\\rho\\,G/(\\|G\\|_2+10^{-12})$ with $\\rho=2\\times10^{-4}$ after cloning every parameter; (2) the gradient at the perturbed point on the same batch, to which the proximal ADMM term $\\lambda(\\tilde W_k-Z_k+U_k)$, $\\lambda=10^{-3}$, is added for the linears before the clone is restored and Adam steps. The formulation's worst-case objective is only evaluable through the inner maximisation, which the paper linearises with this $\\nabla f$. No gradient of the language-model loss, no backward through more than one block.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "$\\nabla f\\left(x+\\rho \\frac{\\nabla f(x)}{\\|\\nabla f(x)\\|_2}\\right) + \\lambda (x-z_k+u_k)$ | Backpropagation through $L_B$ layers in a single block"
+  },
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "The ADMM outer loop around the Adam steps, per nn.Linear weight of the block (the $x$-steps themselves are counted under local-training and gradients): $Z_k=P_k(W_k)$ and $U_k=0$ at the start; every $K=32$ steps (15 times per block, $(t+1) \\bmod 32 = 0$ for $t<480$) $Z_k\\leftarrow P_k(\\hat W_k+U_k)$, where $P_k$ is a full torch.sort of the $d_{out}d_{in}$ magnitudes of the matrix, the threshold at index $\\lfloor n_k s\\rfloor$ and zeroing of every entry $\\le$ it (N:M: the $n$ smallest of every $m$ consecutive inputs of a row via topk), then $U_k\\leftarrow U_k+\\hat W_k-Z_k$; after the last step $\\hat W_k\\leftarrow P_k(\\hat W_k)$ fixes the mask (code: _project). Two extra fp32 weight-sized tensors per linear kept on the GPU through the block (1.6 GB of fp32 $Z_k$/$U_k$ per block) and $7\\times17$ = 119 sorts per block (initial $Z_k$, 15 dual updates, final projection) of up to 45M entries, about 3,800 for LLaMA-7B, seconds of GPU time; no Gram matrix, no inverse, no host round-trips, no extra passes over the calibration data beyond the training batches.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "we compute $x$ and $z$ in an alternating manner which gives the following iteration"
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "$Y_b=F_b(\\tilde X_b; W_b, g_b)$: the still-dense block's output on the pruned-stream inputs, one fp32 forward per window without autocast (128 single-window forwards of one block), stored on the host in fp32 as the regression target of the block MSE: $128\\times2048\\times4096$ floats = 4.3 GB per block, freed after the block (code: prune_model, the Y loop). The paper's REM objective is defined by these targets and the formulation's $f$ is the squared distance to them; SAFE+ would compute its Wanda statistic in this same pass.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "sequentially optimize the reconstruction error minimization (REM) objective for each transformer block"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Decoder blocks are processed in forward order: block $b$'s inputs are the 128 windows pushed through the already pruned blocks $1..b-1$ (code: prune_model, X and out are swapped after the pruned-output pass), so besides training each block is forwarded twice over all windows, once dense for the targets and once pruned to produce block $b+1$'s inputs; the two $128\\times2048\\times4096$ fp32 buffers (4.3 GB each) stay resident on the host between blocks and the 32 blocks cannot be processed in parallel. The paper's LLM adaptation states the same sequential block-wise scheme.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "we adapt \\safe and \\safep{} to sequentially optimize the reconstruction error minimization (REM) objective for each transformer block \\citep{shin2024rethinking}, similarly to other LLM pruning techniques."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One hooked forward of the dense model up to block 0 to capture the embeddings of the 128 x 2048-token C4 windows and the attention kwargs (code: core.capture_inputs, a forward pre-hook on layers[0] that stops the model), cast to fp32 on the host; later block inputs are never re-captured, they are the previous block's pruned outputs. The training forwards reuse the same 128 windows for 30 epochs under bf16 autocast in batches of 8, with rotary cos/sin recomputed in fp32 per block; the paper notes the cost scales with the iteration count rather than with $N$.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "we randomly sample 128 data points with a sequence length of 2048 from the first shard of C4"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "SAFE+ only, the paper's best LLM variant: the projection metric becomes $|w_{ij}|\\sqrt{\\sum_t x_{j,t}^2}$, i.e. $P=\\operatorname{diag}(A^\\top A)$ with Wanda's per-input-channel norms of each linear's input, taken from the dense block on the same pruned-stream inputs by a forward hook during the target pass, one vector of length $d_{in}$ per linear per block (code: the ACTIVATION branch of prune_model, $\\mathrm{imp}=\\sqrt{\\mathrm{sq}/N}$). The official script runs --activation False, so our chain is plain SAFE with Euclidean hard thresholding ($P=I$) and never computes it.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "For \\safep{}, we incorporate Wanda projection $z$-step | Wanda \\citep{sunsimple}, a layer-wise pruning method for language models, corresponds to taking $\\mathbf{P}=\\operatorname{diag}(\\mathbf{A}^\\top\\mathbf{A})$"
+  }
+ ],
+ "data": {
+  "calibration": "paper: 128 random samples of 2048 tokens from the first shard of the C4 training set (the SparseGPT setting) on LLaMA-2-7b/13b and LLaMA-3.1-8B / our chain: 128 random 2048-token C4 train windows, seed 0, on LLaMA-1 7B, the same windows reused for 30 epochs in every block",
+  "beyond_calibration": "null for our port; paper only: whatever evaluation data scored the hyperparameter grid on LLaMA-2-7b, which the paper does not name (its reported LLM metric is WikiText2 / C4 validation perplexity)"
+ },
+ "harness_summary": "A harness must capture the 128 x 2048-token calibration embeddings once and then, for each of the 32 decoder blocks in order, store the dense block's fp32 outputs as targets (4.3 GB host), run 480 Adam steps with two autograd forward-backward passes each through the block (SAM ascent on all block parameters, proximal ADMM gradient on the linears), hold fp32 master weights, Adam moments, a parameter copy and ADMM $Z$/$U$ tensors per linear, apply a magnitude sort-threshold projection every 32 steps and at the end, and re-forward the pruned block to feed the next: about 1.6 h and 24 GB on an H100 for LLaMA-7B against 85 s for Wanda, with no Gram matrix, inverse Hessian, Fisher, SVD, whole-model gradient or data beyond calibration; the paper's SAFE+ additionally needs Wanda's per-channel input norms for the projection metric, and its hyperparameters came from a one-off prune-and-evaluate grid on LLaMA-2-7b (metric not stated) that the port does not repeat.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "model-evaluation-loop — detail softened: the paper names neither the selection metric nor whether the rho x K x lambda grid was crossed (caption names only rho and K as searched on LLaMa-2-7b; the lambda set is only in the Language column), so it is now 'up to 60 points if crossed', metric unstated, one-off tuning outside Algorithm 1; cost expensive, scope whole model, chain_uses false and evidence kept; data.beyond_calibration and harness_summary softened the same way",
+   "iterative-solver — cost moderate -> cheap: the x-steps are already counted under local-training and gradients, and the remaining z/u work is sort-threshold projections with Z/U on the GPU; projection count corrected from 7x16 to 7x17 = 119 per block (code: initial z = P(w), (t+1) % 32 == 0 fires 15 times for t < 480, final w = P(w)), about 3,800 for LLaMA-7B; moved after the expensive/moderate entries",
+   "local-training — wording only: the 5,747 s / 24.1 GB figures are the whole prune_model run (dense-target and pruned-output passes included), not _train_block alone; tag, cost expensive, scope and evidence unchanged",
+   "training.what — removed the unsupported 'from scratch' for the vision variant; the paper only says 'we trained ResNet-20 for 200 epochs, and ResNet-32 and VGG-19 for 300 epochs'; level 'local' confirmed"
+  ]
+ }
+}

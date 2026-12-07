@@ -1,0 +1,138 @@
+{
+  "id": "C27",
+  "short": "LLM-Surgeon",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Dense weights at a local optimum",
+      "text": "The gradient term of the Taylor expansion is dropped, so pruning cost and update depend on curvature only. The paper admits the term may not vanish and offers optional interleaved LoRA corrections, which this chain does not use.",
+      "kind": "explicit",
+      "evidence": "So far, we assumed parameters are in a local optimum when finding a closed-form solution to the quadratic constraint problem. ... Note that in practice the first order term may not vanish.",
+      "consequence": "If $\\nabla\\mathcal L(\\theta^*)\\neq 0$ the OBS costs mis-rank weights and the closed-form update moves along a surface whose slope is ignored, an error that compounds over shots as the weights drift from the optimum.",
+      "tree_id": "P3"
+    },
+    {
+      "label": "Quadratic Taylor surrogate holds locally",
+      "text": "The loss increase from pruning is modelled by the second-order expansion $\\tfrac12\\Delta\\theta^\\top F\\Delta\\theta$ (equivalently a Gaussian/Laplace approximation of the likelihood), which the paper itself says only holds locally and becomes unreliable for larger jumps $\\Delta\\theta$.",
+      "kind": "explicit",
+      "evidence": "One of the easiest approaches is to locally expand the log loss through a second-order Taylor expansion around the pretrained weights ... relies on a Taylor expansion (\\cref{eq:taylor}) that only holds locally and thus becomes unreliable for larger jumps $\\Delta \\vtheta$ in parameter space",
+      "consequence": "Zeroing a weight is a jump of its full magnitude $|\\theta_k|$, so the higher-order terms the surrogate drops are largest for the large and outlier weights and their large compensating updates, and the predicted costs mis-rank exactly the weights whose removal matters most.",
+      "tree_id": "P2"
+    },
+    {
+      "label": "Hessian equals the empirical Fisher",
+      "text": "The curvature $F$ is identified with the Fisher of the negative log-likelihood, and the expectation over model outputs is then replaced by the empirical Fisher, built from gradients at the observed next tokens $y_n$ of the calibration text.",
+      "kind": "explicit",
+      "evidence": "For a network trained with negative log-likehood loss, the Hessian is identical to the Fisher matrix ... In practice, we use the `empirical Fisher' replacing the expectation over $y$ with target data $y_n$",
+      "consequence": "The empirical Fisher matches the Fisher or Hessian only for a well-specified model at its optimum (the caveat of the cited Kunstner et al.); otherwise its observed-label gradient outer products over- or under-weight curvature directions arbitrarily, so the costs mis-rank weights and the updates compensate along the wrong directions.",
+      "tree_id": "P430"
+    },
+    {
+      "label": "Fisher block-diagonal across layers",
+      "text": "The Fisher is taken block-diagonal with one block $F_l$ per linear layer, so weights of different layers do not interact in the cost or in the update; within a shot every layer is scored and updated from the curvature of the shot-start model.",
+      "kind": "explicit",
+      "evidence": "and approximated by only treating layers independently ... Because we disregard cross-layer interactions we write $\\mF_l$ instead of $\\mF_{ll}$ for Fisher blocks",
+      "consequence": "Pruning and compensating one layer changes the inputs and curvature of every later layer, but within a shot all layers are pruned and updated from the same shot-start factors with no re-propagation, so cross-layer compensation is missed and the error grows with depth until the next shot re-estimates the curvature.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Activations independent of output gradients",
+      "text": "Within each layer $\\mathbb E[gg^\\top\\otimes aa^\\top]\\approx\\mathbb E[gg^\\top]\\otimes\\mathbb E[aa^\\top]=G\\otimes A$ (K-FAC), which is exact only if the input activations and the backpropagated output gradients are statistically independent across tokens.",
+      "kind": "explicit",
+      "evidence": "that assumes independence of activations and derivatives, approximating an expectation of Kronecker products as a Kronecker product of two expectations",
+      "consequence": "When activations and gradients are correlated (large gradients exactly on tokens with large activations) $G\\otimes A$ misstates the curvature, so both the single-weight costs and the inverse-Fisher updates are biased; the paper's nearest-Kronecker sums were not adopted because they gave no performance benefit or were too slow.",
+      "tree_id": "P431"
+    },
+    {
+      "label": "Calibration text stands for target data",
+      "text": "The loss whose curvature is expanded is the NLL on the calibration sequences (128 WikiText-2 train windows of 2048 tokens in the paper, 128 C4 windows in this chain), taken as a proxy for the held-out loss.",
+      "kind": "explicit",
+      "evidence": "It is important to note that the final performance after compression will depend on the quality of the used dataset for compression.",
+      "consequence": "If calibration and target distributions differ the mask and update minimise the wrong loss: in the paper's language study a 50 %-compressed OPT-125m pruned on English reaches 169-181 PPL on French, German and Italian (pretrained 23-28), against 32-38 when pruned on another of those languages.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Layer costs comparable on one scale",
+      "text": "The global threshold allocates sparsity across layers by ranking every layer's quadratic costs $\\mathcal L_k$ on one scale, which presumes each layer's block-diagonal K-FAC cost (with its own relative damping) measures the same final-loss increase, so a cheaper weight in one layer really hurts less than a dearer one in another.",
+      "kind": "explicit",
+      "evidence": "we use a global threshold $\\tau$ enabling a \\textit{dynamic allocation of sparsity levels across layers}, pruning most where it hurts the least",
+      "consequence": "If some layers' K-FAC blocks systematically under-estimate their cost (poor Kronecker fit, heavier damping, small gradients) those layers are over-pruned and the dynamic allocation ends up worse than a uniform per-layer budget."
+    },
+    {
+      "label": "Token positions act as independent samples",
+      "text": "K-FAC is applied per token position: each of the $128\\times2048$ calibration positions enters $G_l$ and $A_l$ as its own sample $g_tg_t^\\top$, $a_ta_t^\\top$, which drops the cross-position terms of the shared-weight gradient $\\nabla_{W_l}L_n=\\sum_t g_ta_t^\\top$ from $F_l$ before the activation-gradient independence (P431) is even used.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 5 writes each datapoint's Fisher term as one outer product $(g_{l,n}g_{l,n}^\\top)\\otimes(a_{l,n}a_{l,n}^\\top)$, while I27 and code.py curvature() accumulate $G_k$ and $A_k$ over every token position of the 128 windows (dy.reshape(-1, dy.shape[-1]), t.reshape(-1, t.shape[-1])) with $g_t$ the gradient of the window-mean loss, which presumes the terms $\\sum_{t\\neq t'}(g_tg_{t'}^\\top)\\otimes(a_ta_{t'}^\\top)$ of each window's empirical-Fisher outer product vanish",
+      "consequence": "Attention and the shared window loss correlate positions, so the dropped cross-position terms misstate each layer's curvature even when activations and gradients are independent, biasing both the single-weight costs and the correlated updates."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Independent costs select the joint mask",
+      "text": "The mask is chosen by thresholding single-weight OBS costs $\\mathcal L_k=\\theta_k^2/(2[G^{-1}\\otimes A^{-1}]_{kk})$ as if the cost of removing a set were the sum of its members' costs; the correlated update is computed only after this choice and the mask is not revisited.",
+      "kind": "explicit",
+      "evidence": "Note that, for the expected cost computation, we do assume that the row, column or weight costs are independent, as the number of possible combinations of weights to prune grows too large to compute within reasonable time.",
+      "consequence": "Weights that are individually cheap but jointly expensive (strongly coupled through $G^{-1}$ and $A^{-1}$) are removed together, so the realised loss after the joint update exceeds the predicted sum of costs.",
+      "tree_id": "Q455"
+    },
+    {
+      "label": "Row groups of at most m suffice",
+      "text": "The joint Lagrange-multiplier update is solved exactly only within disjoint whole-row groups of at most $m$ pruned weights ($m=2000$ in the chain; a longer row is its own group); the paper sums the groups' independent updates while code.py applies them sequentially to the already-updated weights, so the cross-row coupling through the off-diagonal entries of $G^{-1}$ is never solved jointly.",
+      "kind": "explicit",
+      "evidence": "and sum associated independent updates. Using less correlation by setting a lower $m$ allows trading compression quality for speed.",
+      "consequence": "On LLaMA-7B at 50 % a 4096-wide row already holds about 2000 pruned weights (a down_proj row about 5500), so in the later shots the groups are single rows, and each later group's update $E\\leftarrow E-G^{-1}[:,\\text{rows}]V$ spills onto earlier rows' pruned entries, which code.py then hard-zeroes (W[mask]=0) without compensation, leaving final weights that miss the layer's joint Lagrange solution.",
+      "tree_id": "Q456"
+    },
+    {
+      "label": "Small shots keep the surrogate valid",
+      "text": "Pruning along the linear schedule $\\alpha_t=1-t(1-\\alpha)/T$ in $T$ shots ($T=5$ here) with $G,A$ re-estimated on the current pruned model is assumed to keep each update inside the Taylor trust region, and the curvature re-estimated on a pruned, updated model is assumed as reliable as that of the pretrained one.",
+      "kind": "explicit",
+      "evidence": "each resulting in a smaller weight update $\\Delta \\vtheta$ after which the curvature of the loss surface can be re-estimated",
+      "consequence": "With too few shots for the target sparsity the per-shot jumps leave the quadratic region and perplexity degrades (the paper reports that higher sparsities need more shots), while re-estimating on drifted weights lets the ignored gradient term grow every shot.",
+      "tree_id": "Q457"
+    },
+    {
+      "label": "Damping leaves K-FAC curvature intact",
+      "text": "$G$ and $A$ are inverted after adding $\\lambda_G I$ and $\\lambda_A I$ (0.1 and 0.01 of their mean diagonal in the chain; the 0.1 for $G$ follows the official scripts, whereas the paper states 0.01 for unstructured pruning), presumed small enough not to change costs or updates materially yet large enough for a stable Cholesky inverse, with the same values for every model and sparsity.",
+      "kind": "explicit",
+      "evidence": "In our experiments, we found that values in the range [0.01, 0.1] multiplied by mean diagonal terms generally works well. ... Further, we use $\\lambda_G{=}0.1\\text{diag}(\\mG)$ for structured experiments and $\\lambda_G{=}0.01\\text{diag}(\\mG)$ in semi-structured and unstructured experiments.",
+      "consequence": "Too little damping lets $G^{-1}$ or $A^{-1}$ blow up along near-null directions (huge updates, NaNs); too much shrinks the update towards plain magnitude pruning and the OBD cost, and untuned fixed values can be wrong for a new model or sparsity.",
+      "tree_id": "R424"
+    },
+    {
+      "label": "128 windows estimate the factors well",
+      "text": "The two Kronecker factors are estimated from the same 128 calibration windows of 2048 tokens at every shot; the inverse-Fisher costs and updates depend on the small eigenvalues of $G$ and $A$, which few samples estimate worst.",
+      "kind": "implicit",
+      "evidence": "implicit: $G_l\\in\\mathbb R^{R\\times R}$ and $A_l\\in\\mathbb R^{C\\times C}$ are averaged over 128 sequences of 2048 tokens (Sec. 4, node I27), which presumes this sample pins down the covariances, including the small eigenvalues the inverse amplifies, for layers with $R,C$ up to 11008",
+      "consequence": "Under-sampled factors give noisy inverses, so costs in low-variance directions are unreliable and the correlated update fits the calibration windows rather than the data, which damping only partly prevents (the paper only hypothesises over-fitting to its few batches, and for the LoRA corrections, not the Kronecker factors)."
+    },
+    {
+      "label": "Weights pruned earlier stay pruned",
+      "text": "The multi-shot schedule is greedy: a weight removed at shot $t$ under the curvature estimated then is assumed to remain a good removal under later curvature, so the mask only grows from shot to shot.",
+      "kind": "implicit",
+      "evidence": "implicit: in D27 every already-zero weight has cost $c_{ij}=0$ and is re-selected by the next shot's threshold, so the mask grows monotonically along the schedule and the solver never revisits an earlier removal",
+      "consequence": "An early removal that becomes expensive once neighbouring weights are gone cannot be undone, so the final mask drifts from the one a joint selection at the final sparsity would pick."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Token positions act as independent samples (formulation, implicit) — skeptic right: Eq. 5 (block Fisher) has one outer product $(g_{l,n}g_{l,n}^\\top)\\otimes(a_{l,n}a_{l,n}^\\top)$ per datapoint, while code.py curvature() feeds every token position of the 128 windows into $G_k$ and $A_k$ as its own sample (dy and t reshaped to (-1, d)), with $g_t$ the gradient of the window-mean loss; the cross-position terms of the shared-weight gradient are dropped, which is separate from P431 (activation-gradient independence). The paper never discusses it (grep 'token' finds only the dataset setup). No tree_id: P430 in S27 names the per-token empirical Fisher but asserts Hessian = Fisher, already the tree_id of 'Hessian equals the empirical Fisher'. The skeptic's 'Eq. 4' is Eq. 5 by the paper's numbering (align at line 92).",
+      "Shot-start curvature serves every layer (proposed solution item) — not added as its own item, folded into 'Fisher block-diagonal across layers' (P4). The observation is right (code.py prune_model calls curvature() once per shot, then scores, thresholds and updates every layer with those factors and no re-propagation), but it is not a solver assumption: with the paper's block-diagonal whole-model quadratic at the shot-start weights, updating all layers from the same $G_k,A_k$ is the exact solution of the model, so the stale-input error is the model's disregard of cross-layer interactions (P4) and of drift (P2/Q457). C1's R1 re-propagation belongs to C1's layer-wise reconstruction formulation, which C27 replaces. As a separate solution item it would duplicate P4 across sides, which the brief forbids; the P4 item's text and consequence now say that within a shot every layer uses the shot-start curvature."
+    ],
+    "relabelled": [
+      "Layer costs comparable on one scale — implicit -> explicit: the paper asserts it at line 197, 'we use a global threshold $\\tau$ enabling a \\textit{dynamic allocation of sparsity levels across layers}, pruning most where it hurts the least' (verbatim, grep), under the section 'Computing costs in final loss', and repeats it in the appendix ('Dynamic allocation allows for most pruning where it hurts least'). Text and consequence kept; the per-layer K-FAC bias and relative damping are our reasons why the assertion may fail.",
+      "Dense weights at a local optimum, Quadratic Taylor surrogate holds locally, Fisher block-diagonal across layers, Calibration text stands for target data — tree_ids P3, P2, P4, P1 added as the skeptic asked: C27 branches from C1/1.1, whose P3 (stationary point), P2 (negligible Taylor remainder), P4 (zero off-diagonal layer blocks, cited as 'C1/1.1, P4' in C27's pseudocode) and P1 (calibration loss proxies held-out NLL) say the same things, and other final files (C2, C4, C7, C10) also cite inherited ids.",
+      "Quadratic Taylor surrogate holds locally — consequence reworded (skeptic right): 'few shots' and the multi-shot repair belong to Q457 on the solution side; it now says that zeroing a weight is a jump of its full magnitude, so the dropped higher-order terms are largest for large and outlier weights. Evidence extended with the verbatim 'only holds locally and thus becomes unreliable for larger jumps' fragment (line 258).",
+      "Hessian equals the empirical Fisher — evidence and consequence reworded (skeptic right): the evidence now carries the separate empirical-Fisher sentence (line 91: In practice, we use the `empirical Fisher' replacing the expectation over $y$ with target data $y_n$), and 'PSD Gauss-Newton-like stand-in' was wrong: the empirical Fisher is built from observed-label gradient outer products and matches the Fisher or Hessian only for a well-specified model at the optimum (the caveat of the cited Kunstner et al.).",
+      "Activations independent of output gradients — consequence corrected (skeptic right): the appendix note says the sum of nearest-Kronecker factors gave 'no benefit in performance' or was 'too slow' (line 1184), not only too slow.",
+      "Calibration text stands for target data — consequence reworded (skeptic right): the table caption calls the language run 'structured LLM Surgeon' while the paragraph says '50\\% unstructured', so the sparsity type is no longer named; numbers re-checked in tab:results-task-specific (EN-pruned 172.9 / 181.1 / 169.1 on FR / DE / IT, pretrained 22.54 / 24.32 / 27.66, cross-pruned among FR/DE/IT 31.85-38.49).",
+      "Row groups of at most m suffice — consequence made concrete (skeptic right, checked against code.py update() and groups_of()): in LLaMA-7B at 50 % a 4096-wide row holds about 2048 pruned weights and a down_proj row about 5500, more than m=2000, so late-shot groups are single rows; each group's update E -= Ginv[:, rows] V spills onto earlier rows' pruned entries, and the final W[mask] = 0 zeroes them without compensation.",
+      "Damping leaves K-FAC curvature intact — kept (skeptic: keep); added the paper's own unstructured value ($\\lambda_G=0.01$, line 867) next to the chain's 0.1 from the official scripts, with that sentence in the evidence.",
+      "128 windows estimate the factors well — consequence reworded (skeptic right): line 406 only says 'We hypothesise that larger models are more prone to overfitting on the relatively few batches', and about the LoRA corrections, not the Kronecker factors; added that damping partly protects the small eigenvalues.",
+      "Independent costs select the joint mask (Q455), Small shots keep the surrogate valid (Q457), Weights pruned earlier stay pruned — kept unchanged as the skeptic said; quotes re-checked verbatim."
+    ]
+  },
+  "note": "P1-P4 are inherited from the parent C1 node 1.1 (branch_from C1/1.1; P4 is also cited in C27's pseudocode); the other tree_ids are C27's own node assumptions (P430, P431 in S27, Q455 in 27.1, Q456 in 27.2, Q457 in D27, R424 in I27). All explicit evidence fragments grep verbatim in papers/LLM-Surgeon/arxiv_text.tex."
+}

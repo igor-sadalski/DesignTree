@@ -1,0 +1,143 @@
+{
+ "id": "C6",
+ "short": "OWL",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Outlier retention governs pruned loss",
+   "text": "The pruned model's quality is taken to track how well outlier weights survive, and uniform sparsity is taken to destroy outliers in outlier-rich layers, so the allocation is set from outlier ratios and no loss is evaluated.",
+   "kind": "explicit",
+   "evidence": "we conjecture that the performance of different pruning methods has a strong correlation with their ability to preserve outlier features ... Employing uniform pruning across all layers would inevitably disrupt the outlier structure in layers characterized by a large outlier ratio",
+   "consequence": "Surviving outliers do not by themselves set the loss (Table 1: uniform Wanda at 70 % raises LOD by 0.284 yet reaches perplexity 55.9), so if the damage sits in ordinary weights, protecting outlier-rich blocks targets the wrong blocks."
+  },
+  {
+   "label": "Wanda-score outlier ratio ranks block sensitivity",
+   "text": "An outlier is a weight whose score $A_{ij}=\\|X_j\\|_2\\,|W_{ij}|$ exceeds $M$ times the mean score of its own layer (the pooled block mean $\\bar a_b$ in the chain), and the fraction $D_b$ of such weights (Eq. 1) says how much block $b$ can lose. Because the threshold is relative, ranking blocks by $D_b$ also presumes that a heavier tail means a more sensitive block, whatever the block's absolute score level.",
+   "kind": "explicit",
+   "evidence": "we opt to prioritize the weight outliers instead of the activation outliers, which are identified as weights whose outlier scores are at least $\\mathbf{M}$ times larger than the mean. The outlier score of weight is calculated as the accumulation of all input features connected to that weight, multiplied by its magnitude, which also serves as the pruning metric used by Wanda ... by identifying elements whose magnitude is $\\mathbf{M}$ times greater than the averaged value in each layer",
+   "consequence": "A block that is sensitive for reasons this count misses (activation outliers alone, or uniformly large scores with no heavy tail) gets a low $D_b$ and is pruned hardest although its weights matter.",
+   "tree_id": "Q17"
+  },
+  {
+   "label": "One sparsity per decoder block",
+   "text": "The decision variable is one sparsity $s_b$ per Transformer block, shared by its seven linear layers, with the mean over blocks equal to the target $s$; the masks inside a block are then Wanda's, so the ratio is OWL's only lever.",
+   "kind": "explicit",
+   "evidence": "Note that we assign a distinct pruning ratio for each Transformer block instead of each layer, as the former provides better performance",
+   "consequence": "Linear layers that differ in sensitivity inside the same block (e.g. down_proj vs v_proj) all receive the same ratio, so any gain from a per-layer allocation is forgone.",
+   "tree_id": "Q15"
+  },
+  {
+   "label": "Block sparsities within ±λ of target",
+   "text": "Good allocations are presumed to lie within $\\lambda$ of the uniform ratio, $S_i\\in[S-\\lambda,S+\\lambda]$ with mean $S$, because large sparsity gaps between layers (as under global pruning) were observed to hurt.",
+   "kind": "explicit",
+   "evidence": "we introduce a hyperparameter $\\lambda$ which constrains the layerwise sparsity to fall within a small range, specifically, $S_i \\in [S-\\lambda, S+\\lambda]$, while maintaining an average sparsity of $S$ across all layers. This helps prevent excessive differences in sparsity between layers, ensuring a robust performance.",
+   "consequence": "If a block needs a ratio far outside the band (e.g. a nearly dense first block at 70 %), the constraint excludes it; too wide a band reproduces the collapse seen with global pruning."
+  },
+  {
+   "label": "Block damages add without interaction",
+   "text": "Moving sparsity from outlier-rich to outlier-poor blocks under a fixed mean, with each block judged only by its own $D_b$, presumes that the pruned loss is a sum of per-block costs, each depending only on that block's own $s_b$.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3.3 sets each $S_i$ from its own $D_i$ alone under the mean constraint $\\frac1L\\sum_b s_b=s$; no term couples blocks, although errors made in earlier blocks change the inputs of later ones.",
+   "consequence": "Error from the more heavily pruned blocks propagates into the protected ones, so the per-block trade-off misjudges the true cost and the allocation can do worse than uniform sparsity."
+  },
+  {
+   "label": "Same sparsity in every output row",
+   "text": "Inside each linear layer the sparsity $s_b$ is imposed on every output row (output-balanced sparsity), which Study III found better than letting rows differ. That study compared row balance only under uniform layerwise sparsity (Table 2, LLaMA-7B), so OWL presumes the advantage still holds at non-uniform $s_b$.",
+   "kind": "explicit",
+   "evidence": "we observe a consistent trend of improved perplexity as the pruning granularity becomes finer, transitioning from global layerwise sparsity to uniform layerwise sparsity at the macro level, and from output imbalanced sparsity to output balanced sparsity at the micro level",
+   "consequence": "Rows whose weights are all important lose the same fraction as unimportant rows, raising the block's reconstruction error at the given $s_b$, most in the blocks pushed above $s$.",
+   "tree_id": "Q16"
+  },
+  {
+   "label": "Input channels uncorrelated (diagonal Gram)",
+   "text": "Wanda's row mask, kept by OWL, zeroes the $\\lfloor s_b d_{in}\\rfloor$ weights with the smallest $w_{ij}^2\\|X_j\\|_2^2$, which is exact as a single-weight cost for any $XX^\\top$ but is the row optimum only if the costs of all pruned weights add up, i.e. the cross terms $2w_{ij}w_{ik}(XX^\\top)_{jk}$ vanish.",
+   "kind": "implicit",
+   "evidence": "implicit: the row top-$k$ of node 6.2 (Wanda's mask, kept by OWL) minimises the row error only when the off-diagonal entries of $XX^\\top$ vanish; the paper uses the score as given and never derives it, and it defines $A_{ij}$ as an outlier score, not an error, so this bears on $D_b$ only through the chain's reading $a_{ij}=\\sqrt{\\varepsilon_{ij}}$.",
+   "consequence": "With correlated channels the pruned weights' errors interact, so the top-$k$ mask is not the row optimum, and the excess error grows with $s_b$, most in the blocks pushed above $s$.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "C4 calibration stands for test text",
+   "text": "$D_b$ and the masks are computed from channel norms on C4 only, so the allocation presumes that C4 activations rank blocks and weights the same way WikiText and the zero-shot inputs would.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 4.1 calibrates on data 'comprising 128 sequences with 2048 tokens for each, randomly sampled from the first shard of the C4' and evaluates on WikiText validation and seven zero-shot tasks; no other calibration source is tried.",
+   "consequence": "If outlier channels differ between C4 and the test text, $D_b$ protects the wrong blocks and the masks drop weights that matter on the test inputs."
+  }
+ ],
+ "solution": [
+  {
+   "label": "Sparsity falls linearly with outlier ratio",
+   "text": "The allocation is a fixed decreasing affine map from $D_b$ to $s_b$ with no loss evaluated to check its shape: the paper writes $S_i\\propto 1-D_i$, while the code min-max rescales $D_b$ to $\\tilde r_b\\in[0,2\\lambda]$ and shifts it so that the mean sparsity is $s$. These are two different rules, and the paper justifies neither shape.",
+   "kind": "explicit",
+   "evidence": "Guided by the principle that layers with a higher proportion of outliers should have a lower sparsity, we set $ S_i \\propto 1-D_i $.",
+   "consequence": "If sensitivity is a nonlinear function of $D_b$, the affine map under-protects the few extreme blocks or spreads relief over blocks that need none; with min-max scaling one extreme $D_b$ compresses all other blocks toward uniform.",
+   "tree_id": "Q18"
+  },
+  {
+   "label": "Min-max rescale stays inside the band",
+   "text": "The code sets $s_b=s-\\tilde r_b+\\frac1L\\sum_l\\tilde r_l$ with $\\tilde r_b\\in[0,2\\lambda]$, which meets the mean constraint exactly but stays inside $[s-\\lambda,s+\\lambda]$ only when $\\frac1L\\sum_l\\tilde r_l=\\lambda$; the solver presumes the difference is harmless.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper states $S_i \\in [S-\\lambda, S+\\lambda]$ (Sec. 3.3), but prune_wanda_outlier (min-max scaling, then shifting the mean to $1-S$) gives $s_b\\in[s-2\\lambda+\\bar r,\\,s+\\bar r]$ with $\\bar r=\\frac1L\\sum_l\\tilde r_l$; when a few outlier-rich end blocks set $\\max D$, $\\bar r<\\lambda$ and those blocks fall below $s-\\lambda$.",
+   "consequence": "Outlier-rich blocks get sparsity gaps of up to $2\\lambda$ from the target, the kind of aggressive layerwise difference that Study III says hurts, so the tuned $\\lambda$ no longer bounds the allocation the paper describes."
+  },
+  {
+   "label": "Dense-model outlier ratios stay valid after pruning",
+   "text": "LOD is computed once, before any block is pruned, and every $S_i$ is fixed from it, so the ratios presume the outlier distribution of later blocks does not shift once earlier blocks are pruned.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3.3 computes LOD once by the Sec. 3.2 approach before any block is pruned (a dense pre-pass, the first loop of prune_wanda_outlier in the official code) and fixes every $S_i$ from it, although Table 1 shows LOD shifts after pruning (70 %: $\\Delta$LOD $+0.284$ for Wanda, $+1.213$ for SparseGPT).",
+   "consequence": "Pruning earlier blocks shifts later blocks' activations and outlier counts, so the fixed ratios are stale and later blocks get the wrong sparsity."
+  },
+  {
+   "label": "Pooling seven layers gives one block ratio",
+   "text": "Eq. 1 defines $D^l$ per linear layer, but the per-block variant used for all results needs one outlier ratio per block; pooling the scores of the seven linear layers under one mean and one threshold presumes their score scales are commensurable.",
+   "kind": "implicit",
+   "evidence": "implicit: the per-block appendix states only that a distinct ratio is assigned per Transformer block; the code concatenates the 7 linear layers' scores to form one $D_b$ with a single pooled mean $\\bar A_b$.",
+   "consequence": "Layers with larger typical scores dominate the pooled count, so $D_b$ reflects one or two layers and the block ratio responds to the wrong layers."
+  },
+  {
+   "label": "M and λ transfer from one sweep",
+   "text": "$M$ and $\\lambda$ come from a small grid sweep whose data and sparsity the paper does not state, and one pair per model (App. hyper: LLaMA-7B 5/8 %, 13B 7/8 %, 30B 5/8 %, 65B 5/20 %, OPT-6.7B 10/8 %) is reused at every sparsity and on the zero-shot tasks.",
+   "kind": "explicit",
+   "evidence": "To obtain a favorable number for $\\lambda$ and $M$, we conduct a small hyperparameter sweep within the range of $\\lambda \\in$ [0.02, 0.05, 0.08, 0.1, 0.2] and for $M \\in$ [3, 5, 7, 10]. ... $\\mathbf{M}=5$ or $\\mathbf{M}=7$ usually works well to sketch the distribution of weight outliers",
+   "consequence": "A wrong $M$ gives near-zero or near-flat $D_b$ and a wrong $\\lambda$ collapses OWL to uniform or over-spreads sparsity; one pair serves all sparsities and tasks (OPT already needs $M=10$, outside the stated 5 or 7), and if the unstated sweep was scored on WikiText validation, the reported perplexities are selected on the evaluation data."
+  },
+  {
+   "label": "128 C4 windows fix the channel norms",
+   "text": "The channel norms $\\|X_j\\|_2$ entering both $A_{ij}$ and the row scores are accumulated over 128 C4 sequences of 2048 tokens, which presumes they are stable enough that weights near the $M\\bar a_b$ threshold do not flip with the sample. The min-max rescale makes every $s_b$ depend on the two extreme $D_b$, which amplifies their sampling noise.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 4.1 fixes the calibration set to 128 random 2048-token C4 sequences but never claims it suffices and reports no calibration ablation; whether a weight crosses $M\\bar A$ depends on these norm estimates, and $\\tilde r_b$ divides by $\\max_l D_l-\\min_l D_l$.",
+   "consequence": "Noisy norms move weights across the $M\\bar a_b$ threshold and change $D_b$, and a shift in $\\min_l D_l$ or $\\max_l D_l$ moves every block's ratio, so the allocation and the masks vary with the calibration sample."
+  },
+  {
+   "label": "Prune blocks in order on pruned inputs",
+   "text": "The pruning pass goes through blocks in forward order and scores block $b$'s rows with activations of the already-pruned blocks $1,\\dots,b-1$, which presumes those inputs reflect the pruned model better than the dense $X_k$ used for $D_b$.",
+   "kind": "implicit",
+   "evidence": "implicit: the implementation (I6) captures block $b$'s inputs on the calibration set after blocks $1,\\dots,b-1$ are pruned, as Wanda's code does; the paper does not discuss the order or the choice of activations.",
+   "consequence": "If pruned-prefix activations are a worse proxy than dense ones, the row scores of later blocks mis-rank weights relative to the dense statistics the ratios were built from.",
+   "tree_id": "R1"
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Wanda picks good masks at shifted ratios — accepted. Moving sparsity to outlier-poor blocks at less total cost is Q17 ($D_b$ ranks sensitivity) and the row top-$k$ being the row optimum is Q6; Wanda's rule does not depend on the ratio, so 'at shifted ratios' adds no separate assumption. The draft's maximum $s+\\lambda=78$ % was also wrong (code max is $s+\\frac1L\\sum\\tilde r$), and Table 2's whole-model uniform perplexities say nothing about one block's sensitivity.",
+   "Relative threshold makes D_b comparable — merged into 'Wanda-score outlier ratio ranks block sensitivity' (the skeptic's own fallback), not dropped in substance. The skeptic's keep is right that scale invariance is a distinct failure mode, and the merged text and consequence keep it, but Q17's chain text already says 'exceeds $M\\gt 1$ times the block mean score', and Eq. 1's 'M times greater than the averaged value in each layer' (verified) is the same definition. Merging holds the formulation side at 8 while adding both missing items."
+  ],
+  "added": [
+   "Block damages add without interaction — accepted. Sec. 3.3 sets each $S_i$ from its own $D_i$ under the mean constraint, and grep finds no term coupling blocks; the second pass prunes on already-pruned inputs, so errors do propagate. Same idea as trunk P4, which is not among the chain's ids, so no tree_id.",
+   "C4 calibration stands for test text — accepted, as the formulation half split out of '128 C4 windows'. Sec. 4.1 (line 356) is the paper's only mention of calibration data (128 x 2048 C4, verified verbatim); evaluation is WikiText validation plus seven zero-shot tasks. Trunk P1 is not in the chain's ids, so no tree_id.",
+   "Min-max rescale stays inside the band — accepted. prune_all.py:prune_wanda_outlier rescales the ratios to $[0,2\\lambda]$ and then subtracts their mean and adds $1-S$, and the chain's code.py allocate() does the same, so $s_b\\in[s-2\\lambda+\\bar r,\\,s+\\bar r]$, which equals the paper's $[S-\\lambda,S+\\lambda]$ only when $\\bar r=\\lambda$."
+  ],
+  "relabelled": [
+   "Outlier retention governs pruned loss — reworded. The conjecture is a correlation across methods, so the verbatim obs. 1 fragment 'Employing uniform pruning across all layers would inevitably disrupt the outlier structure ...' (verified) now carries the allocation step. The consequence cites Table 1 (Wanda at 70 %: $\\Delta$LOD $+0.284$, perplexity 55.900).",
+   "Wanda-score outlier ratio ranks block sensitivity — text extended with the relative-threshold clause (merge), and the evidence extended with the verbatim 'by identifying elements whose magnitude is $\\mathbf{M}$ times greater than the averaged value in each layer'. Q17 kept.",
+   "Same sparsity in every output row — evidence replaced. The draft's sentence only defines output-balanced sparsity. The obs. 3 sentence (verified verbatim) asserts the gain, and the text now says Table 2 compares row balance only under uniform layerwise sparsity. Q16 kept.",
+   "Input channels uncorrelated (diagonal Gram) — reworded. The single-weight cost $w_{ij}^2\\|X_j\\|_2^2$ is exact for any $XX^\\top$, and the diagonal is needed only so that the pruned weights' costs add up. There is no compensation, since Wanda never updates kept weights, and $A_{ij}$ is an outlier score, so Q6 bears on the masks (node 6.2). Q6 kept.",
+   "Sparsity falls linearly with outlier ratio — reworded. The code shifts the mean sparsity to $s$ and does not recentre the band at $s$, and the paper's $S_i\\propto 1-D_i$ and the code's min-max map are different rules. Evidence and Q18 kept.",
+   "Dense-model outlier ratios stay valid after pruning — evidence fixed. Study II uses the pre-pruning mean 'To mitigate the influence of pruning on the mean of outlier score' (verified), so it does not show that the mean shifts, and Sec. 3.3 never says 'dense' (the dense pre-pass is the code's first loop). Table 1's $\\Delta$LOD is the actual sign of the shift.",
+   "M and λ transfer from one sweep — reworded. The paper names neither the sweep's metric nor its data (grep), and it makes no cross-sparsity or cross-task claim. Added the verbatim '$\\mathbf{M}=5$ or $\\mathbf{M}=7$ usually works well' and the App. hyper values (OPT-6.7B uses $M=10$). The consequence no longer says 'tuned on WikiText at 70 %'.",
+   "128 C4 windows fix the channel norms — split. The sampling-stability part is kept, the min-max amplification of noise in the extreme $D_b$ is added, and the 'carries over to WikiText and zero-shot' clause moved to the new formulation item.",
+   "Kept unchanged on the skeptic's keep verdicts (each re-checked against the paper and the code): One sparsity per decoder block (Q15; the Sec. 3.3 sentence and the code give one ratio per block, although the appendix per-block table lists different values per FC layer), Block sparsities within ±λ of target, Pooling seven layers gives one block ratio, and Prune blocks in order on pruned inputs (R1)."
+  ]
+ }
+}

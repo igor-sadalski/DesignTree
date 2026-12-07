@@ -1,0 +1,50 @@
+{
+  "id": "C77",
+  "short": "PERP",
+  "author": "claude-harness",
+  "source": "papers/PERP/arxiv_text.tex, Sec. 2.2, Sec. 3 intro, Sec. 3.2 (MaskLoRA), App. A.2",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: the mask is fixed by one-shot magnitude pruning; the paper's problem is to recover performance (minimise perplexity) by updating only a small parameter subset while keeping the sparsity; no retraining objective is written.",
+    "quote": "With most parameters set to be immutable, our goal is to regain performance (minimizing perplexity or maximizing accuracy) with a minimal number of parameters.",
+    "problem": "$\\min_{\\{A_k,B_k\\},\\,\\phi_n}\\ \\mathcal L\\big(\\{W_k^{(0)}+M_k\\odot B_kA_k\\}_k,\\ \\phi_n\\big)$, $M_k$ fixed by magnitude pruning",
+    "variables": "rank-$r$ MaskLoRA factors $A_k,B_k$ of every decoder linear, normalisation (and bias) parameters, a LoRA on the head; mask and base weights frozen",
+    "objective": "causal language-modelling loss on C4 training data",
+    "constraints": "mask $M_k$ fixed by per-layer magnitude pruning at sparsity $s$; update restricted to $M_k\\odot B_kA_k$ so merging keeps the sparsity; rank $r=16$",
+    "scope": "whole model",
+    "problem_class": "retraining / fine-tuning after pruning",
+    "symbols": "$W_k^{(0)}=W_k\\odot M_k$: magnitude-pruned weights; $M_k$: mask; $A_k,B_k$: LoRA factors of rank $r$; $\\phi_n$: normalisation parameters; $\\mathcal L$: LM loss on C4",
+    "problem_source": {
+      "status": "ours",
+      "equation": null,
+      "paper_latex": null,
+      "renamed": null,
+      "differences": "The paper writes no objective for PERP's global retraining: its only display equation (eq:reconstruction, Sec. 2.1 Preliminaries) is the layer-wise reconstruction problem \\min_{\\hat W_l}\\Vert W_l X_l - (M_l \\odot \\hat W_l) X_l\\Vert_2^2, which the paper uses only for its reconstruction variant (Sec. 3.3), not the global LM-loss retraining over LoRA factors our record shows. Our one-liner combines the prose goal 'regain performance (minimizing perplexity or maximizing accuracy) with a minimal number of parameters' (Sec. 3 intro) with the inline MaskLoRA forward pass '(W + M \\odot BA)x' and merge rule 'W \\gets W + M \\odot BA' (Sec. 3.2) and the retrained set (LoRA factors, biases and LN parameters, Sec. 3.2); the loss \\mathcal L, the minimisation over {A_k,B_k},phi_n and the magnitude mask M_k are our reading.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Prunes each layer by magnitude, then retrains only MaskLoRA adapters, normalisation parameters and a head LoRA with AdamW for about 1000 steps, and merges $W\\leftarrow W+M\\odot BA$, which keeps the sparsity pattern.",
+    "quote": "It masks pruned elements of $BA$ during the forward pass, processing sample $x$ as $(W + M \\odot BA)x$. After retraining, the original architecture is restored by updating $W \\gets W + M \\odot BA$ and removing matrices $B$ and $A$.",
+    "solver_class": "closed-form score + top-k + fine-tuning",
+    "steps": [
+      "Magnitude pruning: per layer zero the fraction $s$ with the smallest $|W_{ij}|$; mask $M_k$.",
+      "Freeze weights; forward $(W_k^{(0)}+\\tfrac{\\alpha}{r}M_k\\odot B_kA_k)x$ with $B_k=0$; also train biases, norm parameters and a head LoRA.",
+      "AdamW on the C4 LM loss, linear schedule with 10 % warmup, about 1000 iterations.",
+      "Merge $W_k\\leftarrow W_k^{(0)}+\\tfrac{\\alpha}{r}M_k\\odot B_kA_k$; sparsity unchanged."
+    ],
+    "exactness": "approximate",
+    "gap": "Short stochastic first-order training of a nonconvex loss in a restricted low-rank, masked subspace, with the mask fixed beforehand by magnitude."
+  },
+  "note": "Chain = global retraining of the magnitude-pruned model with MaskLoRA (the paper's headline LLaMA setting) at the code's fixed lr $5\\cdot 10^{-4}$ (the paper tunes it); the paper's layer-wise reconstruction variant (Eq. 1, with Wanda/SparseGPT) is not ported.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "solution.quote: generic contribution sentence replaced by the MaskLoRA forward/merge sentence (Sec. 3.2)",
+      "solution.steps[2]: biases added to the retrained subset (paper retrains biases and LN parameters)",
+      "note: fixed learning rate 5e-4 vs the paper's tuned rate added"
+    ]
+  }
+}

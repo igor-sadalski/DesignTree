@@ -1,0 +1,125 @@
+{
+ "id": "C36",
+ "short": "SLiM",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Diagonal input scaling measures output error",
+   "text": "The adapter objective $\\|\\mathrm{diag}(d)(W - W^C - LR)\\|_F^2$ and the Wanda score $|w_{ij}|\\,d_j$ both replace the OBS output error $\\|X\\Delta\\|_F^2$ of Eq. 1 by a per-input-channel scale $d_j$ (mean $|x_j|$ in the paper, shifted RMS norm in the code). This is exact only when the calibration Gram matrix $X^\\top X$ is diagonal with entries $d_j^2$, i.e. input channels are uncorrelated.",
+   "kind": "explicit",
+   "evidence": "represents the average absolute value of inputs from a calibration set. This formulation ensures that the saliency function effectively weights the matrix elements based on their significance during compression",
+   "consequence": "With correlated input channels the adapter minimises the wrong norm: rank is spent on directions that cancel at the layer output while directions the true $X^\\top X$ amplifies stay uncorrected, so the output error after compensation can exceed what the surrogate reports.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Layer-wise output error stands in for loss",
+   "text": "Following OBS, each linear layer is compressed to keep its own output on calibration inputs and the model loss is never consulted; mask and adapter are fixed per layer with no term for how a layer's residual error propagates through later blocks.",
+   "kind": "explicit",
+   "evidence": "Optimal Brain Surgeon (OBS) \\citep{obs} simplifies this challenge by focusing on minimizing output discrepancies layer by layer, using calibration datasets.",
+   "consequence": "If equal output errors in different layers cost very different amounts of loss, or errors compound through the residual stream, the per-layer optimal adapters are jointly misallocated and the perplexity gap grows with depth beyond what any layer's own error predicts."
+  },
+  {
+   "label": "Pruning error is approximately low-rank",
+   "text": "The model assumes the removed entries $E = W \\odot M$ ($M$ marks the pruned entries, as in the chain), after saliency scaling, concentrate their energy in $r = \\lfloor 0.1\\min(d_{out},d_{in})\\rfloor$ singular directions, so a rank-$r$ adapter restores most of $W$. The paper posits $W \\approx W^C + LR$ and treats the pruning error only as additive noise, without analysing its spectrum.",
+   "kind": "explicit",
+   "evidence": "we introduce low-rank adapters that adjust the compressed weights such that $\\mathcal{W} \\approx \\mathcal{W}^C + \\mathcal{L R}$",
+   "consequence": "If the scaled pruning error has a flat spectrum (a Wanda mask removes the smallest entries of every row, which looks noise-like), the rank-$r$ adapter recovers only a small fraction of $\\|E D\\|_F^2$ and the compensated layer is barely better than Wanda alone at the cost of $r(d_{in}+d_{out})$ extra parameters."
+  },
+  {
+   "label": "Adapter overhead counted as negligible",
+   "text": "The sparsity target counts only the sparse term: the $r(d_{in}+d_{out})$ dense adapter entries per matrix are treated as negligible overhead, yet at $\\rho = 0.1$ they raise a '50 %' LLaMA-7B to about 66 % of the dense parameter count. The paper's own memory table puts SLiM-LoRA at 0.31 versus Wanda's 0.15 on LLaMA-2-7B with 4-bit weights.",
+   "kind": "explicit",
+   "evidence": "the overhead introduced by the low-rank adapters becomes negligible when $r \\ll 1$",
+   "consequence": "At an equal stored-parameter budget the design spends about 16 points of density on adapters, so part of its gain over Wanda and SparseGPT at '50 %' is extra budget, and a plain pruner at about 34 % sparsity may match it."
+  },
+  {
+   "label": "Mask fixed before the adapter",
+   "text": "The pruning mask $M$ is an input to the formulation: Wanda chooses it per row from $|w_{ij}|\\,d_j$ with no knowledge that a rank-$r$ adapter will follow, and the adapter problem is then solved for that mask only. Mask and adapter are never optimised jointly.",
+   "kind": "explicit",
+   "evidence": "we sparsify it using an off-the-shelf one-shot pruning method such as Wanda",
+   "consequence": "Entries a low-rank term could reconstruct cheaply are not preferentially pruned and entries the adapter cannot represent are not preferentially kept, so the sparse-plus-low-rank pair is worse than a mask chosen with the adapter in view (as in OATS-style alternation)."
+  },
+  {
+   "label": "Kept weights stay at dense values",
+   "text": "The rank-$r$ term is the only compensation: kept entries keep their dense values $w_{ij}$ (the code stores $W-L$ on the kept support, so the effective weight is $W\\odot(1-M)+L\\odot M$) and no OBS/SparseGPT-style update moves kept weights to absorb the pruned error. This is optimal for any given $L$ under the diagonal metric but not under the true $X^\\top X$.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 8-10 optimise only $L, R$ with $W^C$ fixed by Wanda; the code's torch.where(mask, low, W) keeps $w_{ij}$ wherever $M_{ij}=0$.",
+   "consequence": "With correlated input channels a least-squares update of the kept weights would cancel part of the pruned error at no parameter cost; the design forgoes it and must spend adapter rank on what a SparseGPT-style update gets for free.",
+   "tree_id": "Q725"
+  },
+  {
+   "label": "Calibration data represents test inputs",
+   "text": "The channel scales $d_j$ that fix both the mask and the adapter metric are measured on C4 calibration text, while the goal is loss on WikiText-2 and zero-shot tasks. The paper backs this with a C4 vs SlimPajama table, but for SLiM-LoRA with 4-bit SLiM-Quant rather than this sparsity-only design, and small OPT models still move (OPT-125M, 2:4: 57.91 vs 46.27).",
+   "kind": "explicit",
+   "evidence": "The results indicate that \\ours is largely insensitive to the choice of dataset, achieving comparable accuracy regardless of the calibration dataset used.",
+   "consequence": "If channel scales shift between calibration and test text (domain, sequence length), both the pruned entries and the adapter's weighting favour the wrong channels, and the surrogate error understates the real loss increase."
+  },
+  {
+   "label": "Same sparsity in every row and layer",
+   "text": "Following Wanda, every output row of every linear layer loses exactly $\\lfloor s\\,d_{in}\\rfloor$ entries with one global $s = 0.5$ (unstructured); no sparsity is reallocated between rows, layers or blocks.",
+   "kind": "implicit",
+   "evidence": "implicit: the chain's pseudocode marks the floor(s * din) lowest $|w_{ij}|\\,d_j$ per row in every layer with one $s$; the paper names only Wanda and the global 50 % ratio.",
+   "consequence": "Rows or layers that are far more sensitive (down-projections, first blocks) are over-pruned while robust ones keep weights they could lose, so a non-uniform allocation at the same parameter count would lose less.",
+   "tree_id": "Q7"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Rank ratio 0.1 transfers everywhere",
+   "text": "One rule $r = \\lfloor 0.1\\min(d_{out},d_{in})\\rfloor$ is used for every layer, model and sparsity; it was picked from a rank sweep on OPT-6.7B and LLaMA-2-7B with SLiM-Quant quantization on and is transferred to the sparsity-only design.",
+   "kind": "explicit",
+   "evidence": "Based on these results, a rank of $r = 0.1$ provides a substantial boost in accuracy without introducing significant overhead to inference.",
+   "consequence": "Layers whose scaled error has a longer spectrum are under-compensated and layers with a short one carry dead rank, so a per-layer rank at the same adapter budget would leave less error.",
+   "tree_id": "Q726"
+  },
+  {
+   "label": "Unmasked SVD fit serves the masked design",
+   "text": "The solver minimises $\\|(E - L)D\\|_F^2$ over all entries by truncated SVD, but the design uses $L$ only on the pruned support, so its true error is $\\|((E - L)\\odot M)D\\|_F^2$. The SVD solution is feasible but need not minimise this masked objective, which has no closed form; the solver assumes the penalty it also pays on the kept support costs little.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 11 and Algorithm 2 take the SVD of the full scaled error, while the code applies the result through torch.where(mask, low, W), discarding $L$ on kept entries; the unmasked objective equals the masked one plus $\\|(L \\odot (1-M))D\\|_F^2$.",
+   "consequence": "Rank is spent making $L$ small on the kept support instead of fitting the pruned entries, so a masked low-rank fit (alternating projections) of the same rank would leave a smaller layer error."
+  },
+  {
+   "label": "Pruned-stream inputs in one forward pass",
+   "text": "Blocks are compressed in order and block $b$'s statistics come from the calibration set pushed through the already compressed blocks $1,\\dots,b-1$ with block $b$ still dense; no block is revisited after later ones change. Algorithm 2 only takes the layer's calibration input $\\mathcal{X}$ as given.",
+   "kind": "implicit",
+   "evidence": "implicit: Algorithm 2 takes 'Calibration Input: $\\mathcal{X}$' per layer without saying whether it comes from the dense or the compressed prefix; the chain's I36 uses the compressed prefix once, which presumes those inputs are the ones the compressed model will see at test time and that early masks and adapters need no correction.",
+   "consequence": "Errors of early blocks are baked into every later channel scale, and if an early adapter leaves a channel distorted no later step repairs it, so the whole-model error exceeds the sum of the per-layer residuals.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "Shift for invertibility keeps saliency intact",
+   "text": "To make $\\mathrm{diag}(d)$ invertible the paper shifts every channel scale by a small constant and the code adds the smallest positive squared channel norm before the square root; the shifted $d_j$ drives both the Wanda score and the adapter metric and is assumed to rank channels as the unshifted one would.",
+   "kind": "explicit",
+   "evidence": "To ensure numerical stability and guarantee the invertibility of the saliency function, an identity matrix with small values can be added to $diag(\\mathbf{x})$. This adjustment is equivalent to uniformly shifting all elements of $\\mathbf{x}$ and ensures that the saliency function remains robust even when $\\mathbf{x}$ contains near-zero elements.",
+   "consequence": "If the smallest positive norm is not small relative to typical norms, near-zero channels are upweighted, so weights in dead channels survive the mask at the expense of live ones and adapter rank is spent on channels the layer barely uses.",
+   "tree_id": "R694"
+  },
+  {
+   "label": "128 calibration windows fix channel scales",
+   "text": "Only one scalar per input channel is estimated, so the solver assumes 128 random 2048-token C4 windows give channel scales accurate enough to order weights within each row and to weight the SVD; the paper reports stability across sample counts, in a sweep run with SLiM-Quant on.",
+   "kind": "explicit",
+   "evidence": "\\ours demonstrates low sensitivity to the number of calibration samples, making it effective even in scenarios with limited data.",
+   "consequence": "Noisy channel scales swap the order of weights across channels within a row and tilt the adapter toward mis-scaled channels, so the SVD solves the right problem under the wrong metric."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "RMS norm stands in for mean |x| — skeptic accepted: it is a paper-versus-code note already recorded in the chain's paper_vs_code, the record's note and the diagonal-metric item, and its reproduction consequence was wrong, because the official code itself uses the shifted RMS statistic (code.py DEVIATIONS 6: prune.py:263, lora.py:143), so the paper's numbers come from it."
+  ],
+  "added": [
+   "Adapter overhead counted as negligible — skeptic's missing item accepted: verbatim in App. Rank Analysis ('becomes negligible when $r \\ll 1$'); tab:memory_reduction (Wanda + AbsMax 0.15 vs SLiM-LoRA + SLiM-Quant 0.31 on LLaMA-2-7B) and code.py's param_ratio 0.658 confirm the overhead. The budget part of the rank item moved here."
+  ],
+  "relabelled": [
+   "Kept weights unchanged, adapter fills pruned entries -> Kept weights stay at dense values — skeptic accepted: code.py (lines 13-14, lora.py:218-221) and the chain's paper_vs_code show that the official code also stores W-L on the kept support, so the old 'may not reproduce the paper's whole-matrix variant' consequence was wrong. The real premise is that kept weights are never updated, which bites only with correlated channels, since kept = W is optimal for any L under the diagonal metric. Q725 kept.",
+   "Same sparsity in every row and layer — label kept, text reworded (skeptic accepted): the rank-ratio clause was removed because it duplicated the Q726 item, and 2:4 was removed because the chain and code.py run 50 % unstructured. tree_id Q7 added: it is tagged on the mask line of C36's pseudocode, and C2/2.2's Q7 states the same per-row budget.",
+   "Rank ratio 0.1 transfers everywhere — label kept, text reworded (skeptic accepted): the stored-parameter budget part moved to 'Adapter overhead counted as negligible', and the text now notes that the rank sweep ran with SLiM-Quant on (Fig. rank_analysis caption: 'For Naive-LoRA and \\our-LoRA, we have used the \\quantization quantization method'). Q726 kept.",
+   "Diagonal input scaling measures output error — label, text and evidence kept (skeptic: keep); tree_id Q6 added: it is tagged on the d_j line of C36's pseudocode, and C2/2.1's Q6 is the same diagonal-Gram premise. Inherited ids follow the practice of the other final files.",
+   "Pruning error is approximately low-rank / Mask fixed before the adapter — labels kept; mask notation unified to the chain's convention ($M$ marks pruned entries, so $E = W\\odot M$), as the skeptic asked. The low-rank text now cites the paper's own 'additive noise' framing.",
+   "Calibration data represents test inputs — label kept; the text now says that tab:dataset_sensitivity is for SLiM-LoRA with 4-bit SLiM-Quant and that OPT-125M moves (57.91 vs 46.27, 2:4), both checked in the paper. '128' moved out to avoid overlap with the sample-count item.",
+   "Shift for invertibility keeps saliency intact — label kept; the evidence is extended with the next verbatim sentence ('remains robust even when $\\mathbf{x}$ contains near-zero elements'). R694 kept.",
+   "128 calibration windows fix channel scales — label kept; the text notes that the sample-count sweep also ran with SLiM-Quant on (same figure caption). Kept items not changed: Layer-wise output error stands in for loss, Unmasked SVD fit serves the masked design, Pruned-stream inputs in one forward pass. No skeptic verdict was rejected; the optional tree_ids were adopted."
+  ]
+ }
+}

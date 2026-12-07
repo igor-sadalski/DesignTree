@@ -1,0 +1,49 @@
+{
+  "id": "C48",
+  "short": "MRP",
+  "author": "claude-harness",
+  "source": "papers/MRP/arxiv_text.tex, Abstract, Sec. 3.3 (Eq. 1, redundancy level), Sec. 3.4 (three principles), Sec. 4.1 (Alg. 1), Sec. 4.2 (Analysis), App. B (hyperparameters)",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: the paper frames layer-wise sparsity allocation by three empirical principles, chiefly that the pruned model's layer-wise redundancy (non-outlier ratio of Wanda scores) be as uniform as possible, measured by the max-min gap, under the global sparsity target.",
+    "quote": "The layerwise redundancy level in the sparse model should be as uniform as possible.",
+    "problem": "$\\min_{s_1,\\dots,s_L} \\max_b D_b - \\min_b D_b \\;\\text{s.t.}\\; \\tfrac1L \\textstyle\\sum_b s_b = s$, $D_b$ = non-outlier ratio after Wanda pruning at $s_b$",
+    "variables": "per-decoder-block sparsity ratios $s_b$ (masks inside a block follow from Wanda)",
+    "objective": "non-uniformity $R = \\max(\\mathrm{LRL}) - \\min(\\mathrm{LRL})$ of the layer-wise redundancy levels of the pruned model",
+    "constraints": "global sparsity equals target $s$; one ratio per Transformer block (OWL style); per-row Wanda masks within each layer; block sparsity capped at 0.75 (code, not in Alg. 1)",
+    "scope": "whole model",
+    "problem_class": "sparsity allocation across layers",
+    "symbols": "$D_b = 1 - \\#\\{A_{ij} > M\\bar A\\} / n$: redundancy (non-outlier ratio) of block $b$; $A_{ij} = \\|X_j\\|_2 |W_{ij}|$: Wanda/outlier score; $M = 5$; $\\mathrm{LRL}$: vector of $D_b$; $L$: number of blocks",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "unnumbered inline in Sec. 4.2 (Analysis, 'Uniform layerwise redundancy'); D from Eq. 1 (Sec. 3.3, \\label{eq1}); sparsity target from Algorithm 1 (Sec. 4.1); the paper writes no \\min",
+      "paper_latex": "R = \\text{max}(\\text{LRL}) - \\text{min}(\\text{LRL}).",
+      "renamed": "\\text{LRL} = [D^1, \\ldots, D^L] (per layer, superscript) -> D_b (per Transformer block, subscript), so \\text{max}(\\text{LRL}) - \\text{min}(\\text{LRL}) -> \\max_b D_b - \\min_b D_b; layerwise pruning ratios \\boldsymbol{R}[ID] -> s_b; target pruning ratio r_T -> s; the paper's name R for the gap is dropped",
+      "differences": "The paper writes no optimisation problem: \\min_{s_1,\\dots,s_L} is ours, read from Principle 3 ('as uniform as possible', Sec. 3.4) and the Sec. 4.2 sentence that a better layerwise sparsity gives 'a smaller R'. Objective: the paper's inline non-uniformity measure R (Sec. 4.2), copied with renaming. Constraint: from Algorithm 1 (\\WHILE{$r_c < r_t$} on check_sparsity) and the text 'until the global sparsity reaches the target' (Sec. 4.1); the paper checks the sparse model's global sparsity, our one-liner writes the unweighted block mean \\tfrac1L \\sum_b s_b = s. D_b: Eq. 1 defines D per layer on the current sparse model with M = 5; our record fixes the pruning metric to Wanda (the paper uses Magnitude, Wanda and SparseGPT) and indexes by Transformer block because Sec. 4.1 assigns one ratio per block (OWL style). The paper never solves this problem: Alg. 1 is a greedy argmax-LRL loop and Sec. 4.2 only shows R_{b+1} <= R_b per step.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "MRP greedily raises the sparsity of the currently most redundant block by a decaying step, re-prunes it with Wanda, and recomputes redundancy on calibration data through the current sparse model until the global sparsity target is reached.",
+    "quote": "MRP iteratively prunes in the most redundant layers, thereby making the layerwise redundancy as uniform as possible.",
+    "solver_class": "greedy sparsity allocation + closed-form score + top-k",
+    "steps": [
+      "Pre-prune all blocks uniformly at a low ratio $r$ with Wanda ($|W_{ij}|\\,\\|X_j\\|_2$, per output row).",
+      "Pass C4 calibration data through the current sparse model and compute $D_b$ for every block.",
+      "Pick $b^* = \\arg\\max_b D_b$, raise $s_{b^*}$ by step $\\delta$, re-prune block $b^*$ with Wanda.",
+      "Decay $\\delta \\leftarrow \\max(\\alpha\\delta, s_{\\min})$; repeat until global sparsity reaches $s$."
+    ],
+    "exactness": "heuristic",
+    "gap": "The uniformity objective is never optimised directly; the authors argue only that each greedy step does not increase the max-min gap, assuming small steps."
+  },
+  "note": "Our chain follows the released code where it departs from Alg. 1 / Eq. 1: each block's outlier threshold $M\\bar A$ is frozen on the dense model, the picked block is the one with the lowest outlier count divided by its surviving weights $(1-s_b)n_{blk}$ (Eq. 1 divides by all weights, so this is not exactly $\\arg\\max_b D_b$), the first decayed step is $s_0\\alpha$, block sparsity is capped at 0.75, the last step is clipped to land on $s$, and the initial ratio is $r = s - 0.2$ (our choice).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "note: claimed the code's lowest outlier ratio among kept weights equals the highest NOR; the code divides by surviving weights (Eq. 1 divides by all), so they differ; listed the other code departures (first step $s_0\\alpha$, cap 0.75, clipped last step)",
+      "constraints: marked the 0.75 block cap as a code setting absent from Alg. 1"
+    ]
+  }
+}

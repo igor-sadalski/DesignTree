@@ -1,0 +1,19 @@
+{
+ "id": "C32",
+ "short": "OBR",
+ "competes": [
+  "per row"
+ ],
+ "optimiser": [
+  "score + top-k",
+  "least squares / QP"
+ ],
+ "output": "mask + updated weights",
+ "how": "Every output row loses the same fraction: in each row its lowest-ranked weights are zeroed. The kept weights are then re-fitted to absorb the removed ones.",
+ "notes": {
+  "competes": "",
+  "solver_class": "closed-form score + top-k + closed-form least-squares update"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

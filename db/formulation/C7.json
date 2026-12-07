@@ -1,0 +1,48 @@
+{
+ "id": "C7",
+ "short": "DSnoT",
+ "author": "claude-harness",
+ "source": "papers/DSnoT/arxiv_text.tex, Sec. 3 (Eq. 1-3, Alg. 1)",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "DSnoT poses layer-wise pruning as choosing a binary mask that minimises the output reconstruction error between the dense and sparse layer at a fixed pruning rate, and refines an existing (Wanda) mask towards it without weight updates.",
+  "quote": "Therefore, it is more practical to formalize LLM pruning as a layer-wise reconstruction problem",
+  "problem": "$\\min_{M,W} \\|WX - (M\\odot W)X\\|_2 \\;\\text{s.t.}\\; 1 - \\|M\\|_0/(C_{out}C_{in}) = p$",
+  "variables": "binary mask $M$; the paper writes $\\min_{M,W}$ but DSnoT never changes weight values, it only swaps mask entries of an initial (Wanda) mask",
+  "objective": "$\\ell_2$ norm of the layer output reconstruction error $\\Delta = WX-(M\\odot W)X$ on calibration tokens, treated row by row",
+  "constraints": "fixed pruning rate p, unstructured; each prune-and-grow swap keeps every row's number of kept weights unchanged",
+  "scope": "per layer (rows handled independently)",
+  "problem_class": "layer-wise L0-constrained least squares",
+  "symbols": "$X$: calibration inputs to the layer ($C_{in}\\times NL$, called $A$ in the paper); $p$: pruning rate; $\\Delta_r$: reconstruction error of output row $r$; $C_{out}, C_{in}$: output and input channels",
+  "problem_source": {
+   "status": "copied",
+   "equation": "Eq. 1 (\\label{eq:target}, Sec. 3 Methodology, the layer-wise reconstruction problem)",
+   "paper_latex": "    \\min_{\\mathbf{M}, \\mathbf{W}} \\;  ||\\underbrace{\\mathbf{W}*\\mathbf{A}-(\\mathbf{M} \\odot \\mathbf{W})*\\mathbf{A}}_{\\Delta}||_2,  \\;\\;\\emph{s.t.} \\;\\; 1 - \\frac{\\left\\| \\mathbf{M} \\right\\|_0}{C_{\\text{out}} \\cdot C_{\\text{in}} } = p,",
+   "renamed": "\\mathbf{W} -> W, \\mathbf{M} -> M, \\mathbf{A} -> X (calibration input activations, the record's symbols note the paper calls it A); explicit matrix product * -> juxtaposition; \\frac{\\left\\| \\mathbf{M} \\right\\|_0}{C_{\\text{out}} \\cdot C_{\\text{in}}} -> \\|M\\|_0/(C_{out}C_{in}); \\emph{s.t.} -> \\text{s.t.}; the \\underbrace{...}_{\\Delta} that only names the residual is not written (annotation, not a term)",
+   "differences": null,
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Starting from a Wanda mask, each row repeatedly revives one pruned weight and removes one kept weight, chosen from the sign of the expected row error, activation mean and variance and the Wanda score, until the error falls below a threshold.",
+  "quote": "We isolate pruning-and-growing from network training, and formulate it as an iterative approach to progressively optimize sparse masks towards the desirable ones achieving minimal reconstruction error",
+  "solver_class": "closed-form score + top-k + iterative mask swap",
+  "steps": [
+   "Prune each layer with an existing criterion (Wanda) and compute the per-row reconstruction error $\\Delta_r$.",
+   "Grow: revive the pruned weight with the largest (if $\\mathbb{E}[\\Delta_r]>0$, else smallest) $W_{r,k}\\,\\mathbb{E}[X_k]/\\mathrm{Var}(X_k)$.",
+   "Prune: among kept weights whose expected contribution has the opposite sign, remove the one with smallest $|W_{r,k}|\\,\\|X_k\\|_2$.",
+   "Update $\\Delta_r$ by addition and subtraction; stop when $\\Delta_r<\\epsilon$ (Alg. 1; code: $|\\mathbb{E}[\\Delta_r]|<\\epsilon$) or after $T$ cycles."
+  ],
+  "exactness": "heuristic",
+  "gap": "Greedy one-for-one swaps driven by the expected (mean) row error rather than its norm; weights are never updated, so it only locally improves the initial Wanda mask."
+ },
+ "note": "Our chain follows the released code defaults: only attention projections (q/k/v/o) are refined, MLP layers keep the plain Wanda mask, and the growing score divides by $\\mathrm{Var}^{\\gamma}$ with $\\gamma=1$.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "step 4: Algorithm 1 stops at $\\Delta_r<\\epsilon$; the absolute value of the expected error is the code's, marked"
+  ]
+ }
+}

@@ -1,0 +1,51 @@
+{
+  "id": "C33",
+  "short": "PermLLM",
+  "author": "claude-harness",
+  "source": "papers/PermLLM/arxiv_text.tex, Sec. 3.1 (Eq. 5 soft permutation, Eq. 6 Hungarian hardening), Sec. 3.2 (block-wise), Sec. 4 (Eq. 8 permuted N:M mask, Eq. 10 cosine loss, Eq. 11 final weight)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "With weights frozen and a one-shot score fixed, learn block-diagonal input-channel permutations so that the N:M mask taken in the permuted order (max retained score) minimises the output discrepancy between dense and sparse models.",
+    "quote": "To address the aforementioned issue, PermLLM aims to directly minimize the output discrepancy between the dense model and the sparse N:M model by incorporating learnable channel permutations.",
+    "problem": "$\\min_{P_B}\\mathcal L_{\\cos}(y(W),\\,y(M_{P_B}\\odot WP_B))$, $M_{P_B}=\\arg\\max_{M\\in N{:}M}\\sum M\\odot SP_B$",
+    "variables": "block-diagonal permutation matrices $P_B$ of the input channels of each weight matrix (our chain: one shared per input group); weights frozen",
+    "objective": "cosine distance between dense and sparse model outputs on calibration tokens",
+    "constraints": "each diagonal block $P_i$ a $B\\times B$ permutation; N:M (here 2:4) mask in permuted order chosen to maximise retained score $S$",
+    "scope": "whole model (all permutations trained end to end)",
+    "problem_class": "learned channel permutation for N:M",
+    "symbols": "$S=|W_{ij}|\\,\\|X_j\\|_2$: Wanda score; $P_B=\\operatorname{diag}(P_1,\\dots,P_{N_B})$: block permutation; $M_{P_B}$: N:M mask; $y$: model output; $\\tau$: Sinkhorn temperature",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 10 (cosine loss, objective) + Eq. 8 (permuted N:M mask, inner argmax); the min over P_B is text in Sec. 4, the sparse weight M^*\\odot(W P_B^*) is Eq. 11",
+      "paper_latex": "\\mathcal{L}_{cosine} (\\mathbf{y}, \\ \\mathbf{\\widetilde{y}}) = 1 - \\frac{\\mathbf{y} \\cdot \\mathbf{\\widetilde{y}}}{||\\mathbf{y}|| \\cdot ||\\mathbf{\\widetilde{y}}||},\n    \\arg\\max_{\\mathbf{M}} \\sum_{i=0}^{C_{out}} \\sum_{k=0}^{C_{in}/M}\\sum (\\mathbf{M} \\odot \\widehat{\\mathbf{S}})_{i, k M : (k+1)M},\\ \\ \\  \\text{s.t. } \\|\\mathbf{M}_{i, k M : (k+1)M}\\|_0 = M - N. \\label{eq:perm_nm}",
+      "renamed": "\\mathcal{L}_{cosine} -> \\mathcal L_{\\cos}; \\mathbf{y}, \\widetilde{\\mathbf{y}} (dense / sparse outputs) -> y(W), y(M_{P_B}\\odot WP_B); \\widehat{\\mathbf{S}} = \\mathbf{S}\\mathbf{P}_B -> SP_B; \\mathbf{M}^*, \\mathbf{P}^*_B -> M_{P_B}, P_B; bold \\mathbf{M}, \\mathbf{W}, \\mathbf{P}_B -> M, W, P_B",
+      "differences": "The paper writes no single min-over-permutation display. Objective: Eq. 10 only defines the cosine loss; the minimisation over P_B with weights frozen is text in Sec. 4 ('PermLLM aims to directly minimize the output discrepancy between the dense model and the sparse N:M model by incorporating learnable channel permutations'; 'only W_P^i for each permutation matrix P_B is learnable, while all weight matrices remain fixed'). The sparse output's argument M_{P_B}\\odot WP_B is the pruned weight of Eq. 11 (\\widehat W' = M^*\\odot(W P_B^*)). Inner mask: Eq. 8 with \\widehat S = S P_B taken from the text; the triple sum over rows i, groups k and the M entries is collapsed into one \\sum, and the per-group constraint \\|M_{i,kM:(k+1)M}\\|_0 = M-N is written as M \\in N{:}M. Our one-liner optimises the hard permutation P_B directly and omits the paper's optimisation route: Sinkhorn relaxation \\widehat P = S^L(W_P/\\tau) (Eq. 5), Hungarian hardening (Eq. 6) and the STE soft mask (Eq. 9). Two further things the one-liner leaves implicit: P_B is block-diagonal, P_B = diag(P_1,...,P_{N_B}), defined in Sec. 3.2 prose (Eq. 5 learns one W_P^i per block); and the matching permutation of the input activations (Eq. 12, \\widehat W''_{l-1} = P^*_{l,B} \\widehat W'_{l-1}) is folded into y(\\cdot). The paper's N:M convention counts N zeros per group of M (hence \\|\\cdot\\|_0 = M-N); our M \\in N{:}M names the same set.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Relax each block permutation to a doubly stochastic matrix by Sinkhorn normalisation, harden it with the Hungarian algorithm in the forward pass, pass gradients through straight-through estimators (softmax soft mask), and train the logits with AdamW.",
+    "quote": "This hardening process can be formulated as a linear sum assignment problem and solved by using Hungarian algorithm",
+    "solver_class": "gradient descent / Adam (Sinkhorn relaxation + STE)",
+    "steps": [
+      "Wanda score $S$ from dense calibration statistics; learnable logits $W_P^i$ per $B\\times B$ block.",
+      "Soft permutation $\\hat P=\\text{Sinkhorn}(W_P/\\tau)$; hard $P=\\arg\\max_P \\operatorname{Tr}(P^\\top\\hat P)$ by Hungarian; straight-through gradient.",
+      "Mask keeps 2 of every 4 entries of $SP_B$; backward via softmax soft mask (STE).",
+      "AdamW on the logits minimising the cosine loss between dense and sparse model outputs (code: last-block hidden states); $\\tau$ linearly decayed from 1 to 0.1.",
+      "Apply the final hard $P_B^*$ and mask: $\\hat W=M^*\\odot(WP_B^*)$."
+    ],
+    "exactness": "approximate",
+    "gap": "Relaxed straight-through gradient search over a combinatorial, nonconvex space: a local solution without optimality guarantee, and the inner mask is still the Wanda top-2 rule."
+  },
+  "note": "Chain = PermLLM with the Wanda metric at 2:4; one permutation shared per input group (qkv, o, gate/up, down); the result is 2:4 only in the permuted channel order.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: section numbers were off by one (relaxation Sec. 3.1, block-wise Sec. 3.2, PermLLM Sec. 4); equation numbers added",
+      "step 4: 'final hidden states' is the code's choice, the paper says model outputs",
+      "variables: one permutation per shared-input group marked as ours"
+    ]
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "id": "C45",
+  "short": "NeuronAl",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Input-activation alignment tracks loss",
+      "text": "The problem replaces the pruned model's loss by the $\\ell_2$ distance between sum-normalised dense and sparse input activations of every projection (Eq. 2-3), on the grounds that these inputs, not layer outputs, are the 'control points' of information flow. A schedule with a lower alignment distance is taken to have a lower perplexity.",
+      "kind": "explicit",
+      "evidence": "\\algname picks the $\\lambda$ that minimizes the \\emph{neuron alignment}, which in this case correlates with the lower (hence better) perplexity performance",
+      "consequence": "If alignment distance and perplexity do not move together across the candidate windows, the argmin of Eq. 5-6 picks a schedule that aligns activations but prunes the wrong blocks or rows, as the paper's own Rec-Error ablation shows for a mis-specified proxy.",
+      "tree_id": "Q997"
+    },
+    {
+      "label": "Normalised channel-energy profile is the representation",
+      "text": "The objective compares each projection's input as a vector of per-channel $\\ell_2$ norms (over tokens and windows) divided by its own sum, so it presumes that keeping the relative energy profile across channels keeps the representation. A uniform rescaling of an input scores zero (e.g. pruned q, k, v shrinking the attention output that feeds o, or pruned gate and up shrinking what feeds down), and so does any change in token-wise values or signs that leaves per-channel energies unchanged.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 2 divides each activation vector by its own sum before the $\\ell_2$ distance, and chain step 45.2 defines $a_k,\\hat a_k$ as input channel $\\ell_2$-norms normalised by $\\|\\cdot\\|_1$, so both overall magnitude and token-level structure drop out of $\\mathcal J$.",
+      "consequence": "A window that weakens the signal reaching o and down (shrinking every residual update), or distorts token-level activations while keeping channel energies, scores as well aligned and can be chosen over a window that preserves magnitudes."
+    },
+    {
+      "label": "Deeper blocks redundant, linear schedule",
+      "text": "Candidate block allocations are restricted to the linear family $s_i = s - \\lambda + 2\\lambda\\,\\frac{i-1}{|\\mathcal B|-1}$, monotonically increasing with depth, so the formulation presumes that block sensitivity decreases with depth and that one width $\\lambda$ captures all the useful variation across blocks.",
+      "kind": "explicit",
+      "evidence": "to align with the latest discoveries in the literature of structured pruning where is consistently demonstrate how deeper blocks are redundant and can be removed with marginal performance degradation",
+      "consequence": "A model whose sensitive blocks are late or in the middle has no good candidate in the family, and since the block grid has no $\\lambda=0$ (its smallest width is 0.01) the block stage can never return the uniform schedule, only a near-uniform one.",
+      "tree_id": "Q996"
+    },
+    {
+      "label": "Misaligned rows deserve more weights",
+      "text": "The row stage presumes that an output row whose activations deviate more from the dense model is under-provisioned, so lowering its sparsity (and raising it for well-aligned rows, through the same affine GetDist map in $[s_{\\mathcal B_i}-\\lambda, s_{\\mathcal B_i}+\\lambda]$) reduces the model-level discrepancy.",
+      "kind": "explicit",
+      "evidence": "the rows that deviate more from the dense model are set as less sparse",
+      "consequence": "If a row's deviation is caused upstream or by the rows it shares a head with, giving it more weights does not restore alignment and takes capacity from rows whose own pruning is the actual cause.",
+      "tree_id": "Q998"
+    },
+    {
+      "label": "Wanda ranks weights; only ratios move",
+      "text": "Every candidate sparse model is $\\mathcal D \\odot \\mathrm{top}_{s}(\\Psi, W)$ with Wanda's $\\Psi_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ and unchanged kept weights, so the problem is faithful only if Wanda's within-row ranking is near-optimal at every block and row ratio the search may assign; that ranking is the exact row reconstruction optimum only for a diagonal Gram $XX^\\top$ (uncorrelated input channels).",
+      "kind": "explicit",
+      "evidence": "It simply reuses the scoring function $\\Psi$ from the selected pruning method $\\mathcal{P}$ and adjusts accordingly the sparsity ratios.",
+      "consequence": "Where input channels are correlated or a ratio is pushed up to $s+\\lambda$, the fixed masks are poor, and no reallocation of ratios can recover what a better mask or a weight update would give.",
+      "tree_id": "Q6"
+    },
+    {
+      "label": "One sparsity per block, seven layers",
+      "text": "The block stage assigns a single sparsity $s_b$ to all seven linear layers of block $b$ (q, k, v, o, gate, up, down), and the row stage keeps it: GetDist re-centres every layer's row vector to mean $s_b$ (up to clipping), so rows only trade weights within one matrix. The formulation therefore presumes that the layers of one block are about equally sensitive to pruning.",
+      "kind": "explicit",
+      "evidence": "First, we optimize sparsity at the granularity of transformer blocks.",
+      "consequence": "A layer that should be much sparser or denser than its block (e.g. down vs. v) is held at the block ratio by both stages, so sensitivity differences between layers of one block are never captured and the gain of a per-layer allocation is forgone.",
+      "tree_id": "Q15"
+    },
+    {
+      "label": "Layer discrepancies add after sum-normalisation",
+      "text": "Eq. 3 sums the per-layer, per-sample scores of Eq. 2 into one scalar after dividing each activation vector by its sum and by its length, which presumes these normalisations make the discrepancies of attention and MLP inputs commensurable and additive. Every projection and every block gets equal weight, so an input read by several projections counts several times (q, k, v share one LayerNorm output, three times; gate and up share another, twice), and a block counts the same whatever its effect on the loss.",
+      "kind": "explicit",
+      "evidence": "To make the comparison consistent across layers, we normalize each input activation vector as $\\mathbf{a}^{\\ell_i^j} / \\sum \\mathbf{a}^{\\ell_i^j}$.",
+      "consequence": "Discrepancies at the shared post-LayerNorm inputs and in blocks that matter little for the loss weigh as much as or more than those that drive perplexity, so the selected window serves the over-counted terms rather than the loss."
+    },
+    {
+      "label": "Rows rebalanced within ±λ of block ratio",
+      "text": "Each row of a layer gets its own sparsity from a linear schedule in $[s_{\\mathcal B_i}-\\lambda_k, s_{\\mathcal B_i}+\\lambda_k]$ whose mean is the block ratio, so the formulation presumes the best per-row allocation lies within a small symmetric band around $s_{\\mathcal B_i}$ and that the mean-preserving map keeps the model at the target sparsity.",
+      "kind": "explicit",
+      "evidence": "we generate a set of row-wise sparsity vectors $\\mathbf{s}^r_{\\lambda_k}$ using a linear schedule in $[s_{\\mathcal{B}_i} - \\lambda_k, s_{\\mathcal{B}_i} + \\lambda_k]$",
+      "consequence": "A row that should stay nearly dense cannot drop below $s_{\\mathcal B_i}-\\lambda$ and a row whose weights are all unimportant cannot be emptied, so the row stage leaves part of the gain of a free per-row allocation unused.",
+      "tree_id": "Q995"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Block window then row window, not joint",
+      "text": "The solver fixes the block window $\\lambda^*$ first and only then searches the row window $\\mu^*$ on $\\mathcal S_{\\mathcal B}$, so the pair found by two one-dimensional sweeps is presumed to be as good as the best of the $|\\Lambda_B|\\times|\\Lambda_R|$ joint combinations.",
+      "kind": "implicit",
+      "evidence": "implicit: the algorithm in Fig. alg:cap runs GetBestNeuronAL for the block step, fixes $\\mathcal S_{\\mathcal B}$, then runs it again for the row step; the paper says a further linked schedule search 'would have lead to have a combinatorial search space' and never evaluates block and row windows together.",
+      "consequence": "If the best row window depends on the block window (a wide block band needing a narrow row band, or the reverse), the sequential pair is dominated by a joint choice the solver never visits."
+    },
+    {
+      "label": "Block-local comparison ranks like global alignment",
+      "text": "Eq. 2-3 compare activations from a full dense pass and a full sparse pass; the chain instead runs block $b$ dense and then pruned on the same pruned-prefix inputs and compares channel norms over the 8 windows, presuming this sum of intra-block discrepancies ranks windows as the paper's global metric would. Under this comparison the q, k and v terms are exactly zero (their input is the shared block input after LayerNorm), and the damage down_proj does to the residual stream enters $\\mathcal J$ nowhere, because block $b+1$'s dense and pruned runs both start from it.",
+      "kind": "implicit",
+      "evidence": "implicit: the complexity appendix says the method processes 'each block independently and in parallel for the sparse and dense models' and the Rec-Error appendix claims a metric that 'depicts the global alignment between the sparse and dense models', but the chain's $a_k$ and $\\hat a_k$ both come from block $b$ on inputs already shifted by pruned blocks $1,\\dots,b-1$ (I45; code.py `_evaluate`), so error accumulated over depth is never compared.",
+      "consequence": "Because $\\mathcal J$ is blind to the down projections and to drift that compounds over depth, a window that keeps each block locally faithful while letting error build up across blocks scores well and is chosen over one that limits end-to-end drift."
+    },
+    {
+      "label": "Consumer input shift stands for row alignment",
+      "text": "The row stage needs one alignment value per output row but Eq. 2 measures inputs of length $d_{\\text{in}}$, so the chain takes row $i$'s value from channel $i$ of the dense-minus-sparse input shift of the layer's consumer (q, k, v to o; o to gate; gate, up to down; down to the next block's q) and presumes that channel reflects row $i$'s own output. This roughly holds for v (o's channel $i$ is v's row $i$ mixed over tokens within its head) and for gate and up (down's channel $i$ is their product), but q and k rows have no matching channel since each shapes its whole head's attention pattern, o's consumer channel is a post-RMSNorm residual channel coupled to all others through the residual value and the per-token norm, and down's consumer shift is exactly zero.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 6 uses $\\mathbf v^{\\text{row}}$, 'the vector of neuron alignment values associated with the rows of $\\mathbf W^{\\ell_i^j}$', without saying how a $d_{\\text{in}}$-length input score becomes a per-row value; chain step 45.3 takes it from the consumer's shift $d_{c(k)}$, keeps rows uniform when $\\sum_p u_p=0$ (always the case for down_proj, since block $b+1$'s dense and pruned runs share their q input; official lib/neuroal.py has the same zero check) and keeps block $L$ uniform.",
+      "consequence": "q and k get row sparsities unrelated to their own error, and down_proj (like every layer of block $L$) gets no row reallocation at all, so the row stage moves capacity between the wrong rows of q and k and never reaches the MLP output projections."
+    },
+    {
+      "label": "Signed raw energy loss ranks row deviation",
+      "text": "The row vector is the signed, unnormalised shift $d=a-\\hat a$ of channel norms, min-max mapped into a band of width $2\\mu$ around $s_b$, so the solver presumes that a larger loss of channel energy means a more misaligned row, while $\\mathcal J$ itself compares sum-normalised profiles. Channels whose energy rose after pruning therefore count as best aligned and are pruned hardest, and high-energy (outlier) channels get the most weights simply because their absolute loss is large.",
+      "kind": "implicit",
+      "evidence": "implicit: chain step 45.2 sets $d_k:=a_k-\\hat a_k$ and 45.3 min-max maps $u=d_{c(k)}$ with no absolute value or normalisation (the official lib/neuroal.py also stores `dense - sparse`), while the paper only says 'the rows that deviate more from the dense model are set as less sparse'.",
+      "consequence": "Rows tied to channels that gained energy after pruning are pushed to the sparse end of the band even though they deviate, and capacity follows channel scale rather than misalignment, so the row stage can move weights in the wrong direction."
+    },
+    {
+      "label": "One λ grid serves all models, sparsities",
+      "text": "The search enumerates one fixed grid of 13 window widths, $\\lambda^{\\text{set}}=[0.01,\\dots,0.25]$ (14 in the chain, which adds 0.04 and drops 0.25 at $s\\ge 0.8$), for every model, base pruner and sparsity, and reuses the same grid plus 0 for the row width $\\mu$, applied around $s_b$ rather than $s$. The grid is presumed fine enough that the alignment minimum falls on a grid point and wide enough to hold the best window at 60-80 %.",
+      "kind": "explicit",
+      "evidence": "it is designed to automatically select the best hyperparameters for a given model, pruning algorithm, and target sparsity",
+      "consequence": "If the best width lies between grid points or beyond 0.25 (at $s \\ge 0.8$ the top of the band already exceeds 1), the search returns a neighbour of the optimum, and a model that needs a different range gets no better than its best grid point."
+    },
+    {
+      "label": "Eight C4 windows rank the schedules",
+      "text": "The alignment of each candidate is measured on $\\mathcal C_\\lambda$, the first 8 of the 128 C4 calibration sequences, so differences between neighbouring windows must exceed the sampling noise of 8 windows, and a schedule chosen on C4 must remain best on WikiText2, PTB and the zero-shot tasks.",
+      "kind": "explicit",
+      "evidence": "Overall, it can be seen that our method is fairly robust w.r.t. the calibration source, seeds, and number of samples. The only exception is the OPT model, where the sensitivity to the calibration data turns out to be higher.",
+      "consequence": "With noisy alignment estimates adjacent widths swap order, so the chosen window changes with the seed, which the paper observes for OPT, and a window tuned on C4 can be sub-optimal on the test text.",
+      "tree_id": "R964"
+    },
+    {
+      "label": "Row vector from block stage stays valid",
+      "text": "$\\mathbf v^{\\text{row}}$ (the chain's $d_k$) is computed once from the model pruned at the chosen block window, and every row candidate $\\mu$ is built from that fixed vector; the solver presumes the pattern of misaligned rows does not change once rows are reallocated, so no recomputation or iteration is needed.",
+      "kind": "implicit",
+      "evidence": "implicit: the algorithm calls NeuronAL($\\mathcal D, \\mathcal S_{\\mathcal B}, \\mathcal C_\\lambda$; align=True) once before the row loop and GetDist reuses the same $\\mathbf v^{\\text{row}}$ for every $\\lambda$; nothing re-measures alignment after the rows move.",
+      "consequence": "Rows relieved at a wide $\\mu$ change the activations their consumers see, so the fixed vector is stale for the very candidates it is meant to score, and the selected row schedule over- or under-corrects."
+    },
+    {
+      "label": "Clipping without re-centring keeps mean sparsity",
+      "text": "All candidate sparsities are clipped to $[0.01, 0.99]$ after GetDist, with no re-centring, so the solver presumes that clipping is rare enough that the realised mean sparsity stays at the target $s$ and the candidates remain comparable with one another.",
+      "kind": "implicit",
+      "evidence": "implicit: GetDist (Eq. 4) preserves the mean $s$ only while every entry stays in $[0,1]$; at $s=0.8$, $\\lambda=0.2$ the last block's $1.0$ is clipped to $0.99$, and at $s=0.7$, $\\lambda=0.25$ block $L-1$ sits near 0.93 so $\\mu=0.25$ pushes many of its rows past 0.99, where they are clipped without re-centring (I45), yet the paper never mentions clipping.",
+      "consequence": "Clipped candidates end up slightly denser than $s$ and look better aligned for that reason alone, so the search is biased toward wide windows and the delivered model misses the target sparsity."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Normalised channel-energy profile is the representation — accepted: Eq. 2 divides by the sum and chain 45.2 uses l1-normalised channel l2-norms, so uniform rescaling and token-level changes score zero; distinct from 'alignment tracks loss' (which input is compared) and from the additivity item.",
+      "Signed raw energy loss ranks row deviation — accepted: chain 45.2/45.3 map the signed d_k = a_k - hat a_k with no abs or normalisation, as does the official lib/neuroal.py (`dense - sparse`, l. 171); the paper only says rows that 'deviate more' get less sparsity."
+    ],
+    "relabelled": [
+      "Input-activation alignment tracks loss — accepted: evidence is now the verbatim λ-selection sentence that alignment 'correlates with the lower (hence better) perplexity performance'; the 'control points' sentence only supported the premise and is kept as paraphrase in the text.",
+      "Deeper blocks redundant, linear schedule — accepted: dropped the OPT aside (the paper blames OPT on calibration sensitivity, 'This sensitivity analysis reveals a possible explanation ... except for the OPT family'); consequence now says the block grid has no 0, so the block stage never returns the uniform schedule.",
+      "Layer discrepancies add after sum-normalisation — accepted: removed 'sums never near zero' (the chain and the official code use positive channel norms); added equal per-projection weighting (q, k, v share one LayerNorm output, gate and up another, per the paper's footnote) and equal block weights.",
+      "Wanda ranks weights; only ratios move — kept; evidence swapped to the stronger verbatim 'It simply reuses the scoring function ... adjusts accordingly the sparsity ratios.'",
+      "One sparsity per block, seven layers — accepted: GetDist re-centres each layer's rows to mean s_b (Q995; code `g - (mean(g) - (1 - s))`), so the row stage cannot absorb layer differences as the draft claimed.",
+      "Rows rebalanced within ±λ of block ratio — kept; 'most of the gain' softened to 'part of the gain'.",
+      "One λ grid serves all models, sparsities — accepted: evidence is now the Conclusion's 'designed to automatically select the best hyperparameters for a given model, pruning algorithm, and target sparsity'; text adds that the same grid plus 0 is reused for the row width μ around s_b.",
+      "Consumer input shift stands for row alignment — accepted (a) and (c): 'mixed across heads' was wrong (v maps per head, q and k have no matching channel), and down_proj's consumer shift is exactly zero (code.py `d.sum() == 0`, official neuroal.py l. 84-88), so down_proj never gets row reallocation. Skeptic partly wrong on (b): in this block-local chain the dense and pruned runs share the prefix, so the prefix error cancels in d; o's consumer channel is instead described as coupled to all channels through the residual value and the per-token RMSNorm.",
+      "Block-local comparison ranks like global alignment — accepted: dropped tree_id R1 (R1 says pruned-prefix inputs reflect the pruned model better than dense inputs, a different claim); text now states q, k, v terms are zero and down_proj's damage and depth drift never enter J (verified in code.py `_evaluate`). The gate/up double count is left to the formulation additivity item to avoid a duplicate.",
+      "Clipping without re-centring keeps mean sparsity — kept; added the skeptic's s=0.7, λ=0.25 example (block L-1 at about 0.934).",
+      "Solution order — block-local comparison, consumer shift and the new signed-shift item moved up because they decide which layers the row stage reaches at all."
+    ]
+  }
+}

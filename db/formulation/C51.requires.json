@@ -1,0 +1,86 @@
+{
+ "id": "C51",
+ "short": "EBFT",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "local",
+  "what": "Per decoder block, with the rest of the model frozen, 10 epochs of AdamW (lr $2\\times10^{-4}$ linearly decayed to 0, weight decay 0.1, betas 0.9/0.95, batch 4 x 2048 tokens, 320 steps) on every weight of the block's 7 masked linear layers (about 202 M parameters, mask fixed) and its 2 RMSNorm gains, minimising the MSE to the dense block's output on the 128 C4 calibration windows; the paper runs plain gradient descent at lr 2e-4 for at most 10 epochs with an early stop at convergence (50-60 s per block, about 30 min for LLaMA-7B); nothing is trained end to end.",
+  "evidence": "updating the value of the variable $\\bar{W}_{mha}^{l}$ and $\\bar{W}_{mlp}^{l}$ block by block on the $D_c$, without utilizing any heuristic methods"
+ },
+ "quantities": [
+  {
+   "tag": "local-training",
+   "where": "solution",
+   "detail": "Per block: EPOCHS 10 x 32 mini-batches (128 windows / BATCH 4) = 320 AdamW steps (lr 2e-4 with a linear decay to 0 and no warmup, weight decay 0.1, betas (0.9, 0.95), eps 1e-8) on every parameter of the block: the 7 linear weights (q, k, v, o: 4 x 4096 x 4096; gate, up, down: 3 x 11008 x 4096; 202.4 M weights on LLaMA-7B) and the 2 RMSNorm gain vectors, the block cast to fp32 (fp32 weights + gradients + two AdamW moments + fp32 masks = about 4 GB) with fp16 autocast forwards of the masked linears F.linear(x, M * W). Each step is a block forward + backward on 4 x 2048 = 8,192 tokens (official: 8 x 1024), so 32 blocks x 320 = 10,240 block forward+backward passes per LLaMA-7B run, 10 passes over the calibration set per block; code reserves 40 GB VRAM and a 3 h timeout. The loss is scaled by one GradScaler shared across blocks (init 65536, growth 2 every 2,000 finite steps, backoff 0.5 and skipped step on inf/nan) and the SCALED gradient is clipped to norm 1.0 before unscaling, as in the official repo, so the optimiser sees gradients of norm about 1/S_amp. Paper: plain gradient descent at lr 2e-4, at most 10 epochs with an early stop once the loss has converged, 50-60 s per block and about 30 min for LLaMA-7B on a 16 GB GPU (0.5 h vs 5 h for the LoRA baseline on a 40 GB A100). Alg. 1's convergence test reads the training loss $E$ itself, so it needs no extra forward; our port and the official code skip it and run the fixed 320 steps. This is the heaviest item of the design: about 17x the block-forward FLOPs of a Wanda run (34 vs 2 block-forward equivalents per window and block: the dense target pass, the init validation, 10 epochs x forward + backward of about 3 forward equivalents, the final validation and the propagation), and more in wall time because of the fp32 master weights and the AdamW state over 202 M parameters; the paper's 10x is EBFT's speed-up over LoRA, not a comparison with Wanda.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "ranges between 50 and 60 seconds, resulting in a total time cost of approximately 30 minutes"
+  },
+  {
+   "tag": "gradients",
+   "where": "solution",
+   "detail": "Live autograd through one decoder block (attention + MLP, 8,192 tokens per step) of the fp32 MSE $f_b^{(t)}=\\frac{1}{dM_t}\\|F_b(X;\\{\\tilde W_k\\odot M_k\\},\\hat g_b)-Y\\|_F^2$ with respect to all 7 linear weights and the 2 RMSNorm gains, 320 times per block, 10,240 times per LLaMA-7B run (backward about 2x the forward FLOPs). The mask multiplies the weight inside the forward, so pruned entries receive zero gradient and are only moved by AdamW's weight decay before the final weight = mask * weight write-back. These are optimisation gradients, not a saliency: no gradient enters the mask choice (Wanda), and the harness's cached dense C4 weight gradients are of no use because the backward must run on the block's current fine-tuned weights under the masked forward at every step. Non-finite scaled gradients halve the loss scale and skip the step.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "$\\nabla \\bar{W_{t}^{l}}\\leftarrow$ Calculating the gradient of $\\bar{W_{t}^{l}}$ with respect to E through Bp algorithm."
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "The target $z_{ffn}^{l}$ of Eq. 4: the still-dense block $l$ applied to the 128 windows (128 x 2048 x 4096 fp16 = 2.1 GB per block, harness L['outs_densew']; official: outs = layer(inps) with the dense weights under fp16 autocast, the WrappedGPT hooks collecting the Wanda statistics in the same pass), kept for all 10 epochs and read per mini-batch, and read twice more by the no-grad init/final validation passes. Both the official code and our port apply the dense block to the SPARSE-stream inputs (outputs of the already fine-tuned sparse blocks < l), not to the dense model's own activation stream, although the paper's dense recursion of Eq. 1 reads as the latter. The formulation needs the same dense output as its reference.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "$\\min_{\\bar{W}_{mha}^{l},\\bar{W}_{mlp}^{l}}|| z_{ffn}^{l}-\\bar{z}_{ffn}^{l}||_2$"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Blocks $l=1,\\dots,L$ in forward order (outer loop of Alg. 1): block $l$'s calibration inputs are the outputs of the already pruned AND fine-tuned blocks $<l$; after its 320 steps the masked weights are written back (weight = mask * weight) and the 128 windows are pushed through the fine-tuned sparse block to give block $l+1$'s inputs and, from the still-dense block $l+1$, its targets (harness seq_loop, dense_stream=False; official prune_wanda loop). The run is therefore strictly serial, block $l+1$ cannot start before block $l$'s training has ended, and only one block has to live on the GPU (paper: a single 16 GB GPU). L block forwards over the windows per run, not L full-model forwards.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "$\\bar{z}_{attn}^{l} = MHA(\\bar{W}_{mha}^{l},LN(\\bar{z}_{ffn}^{l-1}))+\\bar{z}_{ffn}^{l-1}$"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Per block, the window inputs $\\tilde X$ of all 128 x 2048-token windows (2.1 GB fp16, harness L['inps']; official: kept on the CPU and moved per batch) are stored and reused as the 320 training mini-batches of the epoch loop, and forward hooks on the 7 linear layers hand each layer's input to the Wanda accumulator during the dense target pass (never stored). Per block the port also runs two no-grad validation forwards over all windows (init and final loss, batches of 16; official val()). The formulation's $X$ and $z^{l-1}_{ffn}$ are the same block inputs. Paper: 256 x 1024-token C4 samples, the same 262,144 tokens as our 128 x 2048.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "Specifically, we extract 256 1024-token samples from C4 and use them as the calibration dataset denoted as $D_c$."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Wanda's per-input-channel statistic per linear layer: scaler_row$_j$ = mean over windows of $\\sum_t x_{tj}^2$ (fp32, harness stats['sqnorm'], the seq_loop needs); score $|W_{ij}|\\sqrt{\\text{scaler\\_row}_j}$, per output row keep the int($d_{in}$ x density) largest by a stable descending sort (N:M: the $m-n$ largest of every $m$ consecutive inputs). Computed once per layer before the block's fine-tuning; the resulting mask is frozen for the whole loop (code: wanda_keep_mask). Paper: $m_0$ comes from any pruner (magnitude, Wanda, SparseGPT, FLAP in its tables); our chain fixes Wanda, the headline initialiser of the abstract. The other initialisers bring their own statistics (SparseGPT's Gram, inverse and OBS sweep are design C1) and are not part of EBFT; the paper never spells out the norm computation, so the evidence is our code.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "code: wanda_keep_mask"
+  }
+ ],
+ "data": {
+  "calibration": "paper: 256 1024-token samples extracted from C4 (262,144 tokens; Fig. 3 ablation from 8 to 512 samples, flat beyond 512) / our chain: the harness's 128 random 2048-token C4-train windows, seed 0 (the same 262,144 tokens), in mini-batches of 4 windows so the 320 steps per block match the official 8 x 1024 batches; the same windows feed the Wanda statistics, the dense targets and all 10 epochs of every block",
+  "beyond_calibration": "null for EBFT itself (paper and port); only the paper's LoRA baseline trains on Alpaca-GPT4 (50k rows, 2 epochs), which EBFT does not need"
+ },
+ "harness_summary": "To run our port a harness needs a strictly serial block loop that for each decoder block stores the 128 C4 window inputs and the dense block's outputs on them (2 x 2.1 GB fp16) as reconstruction targets, accumulates Wanda's per-channel squared input norms with hooks for a frozen per-row top-k mask, and then runs 320 mini-batch AdamW steps (10 epochs, lr 2e-4 with linear decay, weight decay 0.1) with a live forward + backward through the whole fp32-cast block (202 M masked linear weights plus 2 RMSNorm gains, fp16 autocast, GradScaler loss scaling and clipping of the scaled gradients) before writing the masked weights back and propagating the windows to the next block; no Gram, inverse Hessian, SVD, cached gradients, full-model evaluations or end-to-end training; the paper's early-stop convergence test (a monitor on the training loss) is not ported, and the alternative SparseGPT / magnitude / FLAP initialisers are separate designs, not part of EBFT.",
+ "review": {
+  "dropped": [
+   "hessian-inverse — Alg. 1 takes 'Initial Mask $m_{0}$' as an input ('$m_{0}$ can be obtained from any pruning methods'). The Gram, Cholesky inverse and OBS sweep belong to the SparseGPT initialiser (design C1), not to EBFT. The draft's evidence was a related-work sentence that does not grep ('SparseGPT \\cite{frantar2023sparsegpt} employs OBS \\cite{hassibi1993optimal}'). The skeptic is right.",
+   "other — the early-stop convergence test is control flow on the training loss $E$ and needs no extra computation. It now sits in the local-training detail. The skeptic is right."
+  ],
+  "added": [],
+  "changed": [
+   "training — evidence 'minimize Eq. 4' does not grep (raw: Eq.~\\ref{ourOO}). It is replaced by the verbatim fragment 'updating the value of the variable ... without utilizing any heuristic methods' (1 grep hit). Level and 'what' are unchanged.",
+   "local-training — the evidence sentence did not grep because the raw text has 'Llama-7B \\cite{touvron2023llama} ranges'. It is replaced by the time fragment (1 hit). 'roughly 10x a Wanda run' was unsupported: the paper's 10x (line 248) is the speed-up over LoRA. Checked against code.py finetune_block and the harness seq_loop: 1 dense pass + 2 _val + 10 x (fwd+bwd) + 1 propagation = about 34 vs 2 block forwards per window, about 17x. The early-stop note from the dropped 'other' entry is folded in.",
+   "dense-targets — the '...' join quoted the sparse-output definition in reverse paper order. It is replaced by verbatim Eq. 4 alone (1 hit).",
+   "sequential-propagation — 'proceed to the subsequent block' only shows the block order. It is replaced by verbatim Eq. 3 (1 hit), which feeds sparse block $l$ the sparse output of block $l-1$.",
+   "activation-norms — 'In Alg. 1, $m_{0}$' does not grep (raw: Alg.~\\ref{alg:EBFT}), and the paper never describes the Wanda norm computation. The evidence is now 'code: wanda_keep_mask', and the detail notes that other initialisers (C1 SparseGPT) are separate designs."
+  ]
+ }
+}

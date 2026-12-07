@@ -1,0 +1,51 @@
+{
+  "id": "C9",
+  "short": "RIA",
+  "author": "claude-harness",
+  "source": "removed/RIA/paper_text.txt, Sec. 3.1-3.3 (Eq. 1-3), Sec. 4 (Eq. 4)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Layer-wise post-training pruning: for each linear layer choose a mask that minimises the l2 error between dense and pruned layer outputs under an L0 budget; RIA is offered as a pruning metric for this problem.",
+    "quote": "that minimizes the ℓ2 distance error between the original and pruned layer.",
+    "problem": "$\\min_{M_\\ell} \\|W_\\ell X_\\ell - (M_\\ell \\odot W_\\ell) X_\\ell\\|_2^2 \\;\\text{s.t.}\\; \\|M_\\ell\\|_0 \\le k$",
+    "variables": "binary mask $M_\\ell$ of each linear layer; retained weights stay unchanged (optional reconstruction is only mentioned)",
+    "objective": "l2 distance between the dense and pruned layer outputs on calibration inputs",
+    "constraints": "at most $k$ remaining weights per weight matrix (unstructured, uniform sparsity); the N:M version (Eq. 5-6) is not used here",
+    "scope": "per layer",
+    "problem_class": "layer-wise L0-constrained least squares",
+    "symbols": "$X_\\ell$: calibration input to layer $\\ell$; $k$: number of remaining weights; $a$: activation exponent (0.5); $RI$: relative importance",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. 1",
+      "paper_latex": "                                                                                                                                                                                                                                        2\n                                                                                                                                    argmin||W X −(M ⊙W)·X|| , s.t.. ||M || ≤k,                                                                                                                                                                          (1)\n                                                                                                                                                                      l      l                   l                 l              l     2                                       l     0\n                                                                                                                                            M\n                                                                                                                                                l",
+      "renamed": "\\argmin_{M_l} -> \\min_{M_\\ell} (same minimiser; our line states the problem, the paper's its solution); layer subscript l -> \\ell; the explicit product dot in (M_l \\odot W_l)\\cdot X_l dropped. PDF text: the superscript 2 (line above) and subscripts l, 2, 0 (line below) belong to ||...||_2^2, ||M_l||_0; 's.t..' is a PDF artefact.",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Eq. 1 is not solved directly: each weight is scored by its magnitude relative to its row and column L1 sums, times the input-channel activation norm to the power a, and the lowest scores are removed.",
+    "quote": "the proposed relative importance (RI) aims to re-evaluate the importance of each weight element Wij based on all connections that originate from the input neuron i or lead to the output neuron j.",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Collect input-channel norms $\\|X_j\\|_2$ on calibration data (code: block by block on the pruned activation stream)",
+      "Relative importance $RI_{ij} = |W_{ij}|/\\sum_p |W_{pj}| + |W_{ij}|/\\sum_q |W_{iq}|$",
+      "Score $RIA_{ij} = RI_{ij}\\,(\\|X_j\\|_2)^a$ with $a = 0.5$",
+      "Zero the $s$ fraction of lowest scores in each weight matrix; no weight update"
+    ],
+    "exactness": "heuristic",
+    "gap": "The score is not derived from Eq. 1; top-k only maximises the summed retained score (the paper's Eq. 4 surrogate), which does not bound the output error."
+  },
+  "note": "Chain C9 is the unstructured RIA score with per-matrix top-k; the paper's channel permutation for N:M sparsity (heuristic channel allocation + Hungarian linear sum assignment, Eq. 6) is not part of this design.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "problem: Eq. 1 uses the squared l2 norm ||.||_2^2 (superscript 2 in the PDF text), record had ||.||_2",
+      "solution quote: generic 'magnitude-based pruning ... threshold' sentence replaced by the RI definition sentence (Sec. 3.2)",
+      "step 1: block-by-block collection on the pruned stream is the code's, marked (code)",
+      "source: Eq. 4 is in Sec. 4 (N:M), not Sec. 3.1-3.3"
+    ]
+  }
+}

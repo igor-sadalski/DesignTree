@@ -1,0 +1,137 @@
+{
+  "id": "C33",
+  "short": "PermLLM",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Output cosine distance stands for loss",
+      "text": "The quality of a sparse model is measured as the mean per-token cosine distance $1-\\cos(y,\\tilde y)$ between the dense and sparse outputs (in the chain, the last decoder block's hidden states before the final norm and head) on calibration tokens, taken as an accurate proxy for the calibration loss; it is scale-blind, treats every token equally and makes the dense output the target even where the dense model errs.",
+      "kind": "explicit",
+      "evidence": "Specifically, we utilize a cosine similarity loss to encourage alignment between the outputs of the two models",
+      "consequence": "A permutation that aligns output directions on average can still move the logits of the few tokens that dominate perplexity, so the cosine loss falls while perplexity or zero-shot accuracy does not.",
+      "tree_id": "P610"
+    },
+    {
+      "label": "Weights frozen; permutation is the only decision",
+      "text": "Only the block permutation logits $W_P^i$ are trained; every weight matrix keeps its dense values and no reconstruction, fine-tuning or retraining compensates the removed weights, so a good 2:4 model is assumed reachable by reordering input channels alone.",
+      "kind": "explicit",
+      "evidence": "only $\\mathbf{W}^i_P$ for each permutation matrix $\\mathbf{P}_B$ is learnable, while all weight matrices remain fixed",
+      "consequence": "Where no reordering gives a 4-group two adequate weights, the error stays uncompensated and compounds through the blocks, which a weight-updating method such as SparseGPT would partly absorb (it still wins on OPT ARC-E and OBQA).",
+      "tree_id": "O1"
+    },
+    {
+      "label": "Wanda score picks the pair per group",
+      "text": "Inside each permuted group of 4 channels the kept pair is the 2 largest $S_{ij}=|W_{ij}|\\,\\|X_j\\|_2$ (Eq. 8 with $\\hat S = S P_B$); the formulation trusts the handcrafted Wanda score to rank weights within a group even though it rejects the same score as a quality metric for the permutation.",
+      "kind": "explicit",
+      "evidence": "the pruning mask $\\mathbf{M}\\in\\mathbb{R}^{C_{out}\\times C_{in}}$ is determined to maximize the sum of the retained importance metrics",
+      "consequence": "If the Wanda score misranks two weights of the same group, no permutation can keep the right one, because $P_B$ only decides which channels share a group.",
+      "tree_id": "Q635"
+    },
+    {
+      "label": "Block-diagonal permutations hold a good reordering",
+      "text": "Each permutation is block-diagonal, $P_g=\\operatorname{blkdiag}(P_{g,1},\\dots,P_{g,d_{in}/B})$ with $B=64$, and one column order is shared by every output row of every layer that reads the same input (12,288 rows for q/k/v and 22,016 for gate/up in a 7B model), so a channel can only be regrouped within its own 64-block and in a way that suits all those rows at once; this family is assumed to contain a reordering nearly as good as a free per-row or full $C_{in}!$ one.",
+      "kind": "explicit",
+      "evidence": "we apply a block-wise learnable channel permutation that only allows channel permutation operates within the block to reduce the training cost",
+      "consequence": "Important channels that sit in the same 64-block keep competing for the same 4-groups while a lighter block elsewhere could host them, and a grouping that suits some rows is forced on all; the block-size ablation shows the cost (WikiText-2 9.39 at $B=64$ vs 9.07 at $B=128$).",
+      "tree_id": "Q636"
+    },
+    {
+      "label": "Uniform 2:4 in every linear layer",
+      "text": "Every linear layer of every block (q, k, v, o, gate, up, down) takes exactly 50 % sparsity in a 2:4 pattern and only the embeddings and the head stay dense, so each layer is assumed to tolerate the same cut and the only decision is which channels share a group.",
+      "kind": "explicit",
+      "evidence": "We employ N:M semi-structured pruning for linear layers, skipping the initial embedding layer and the final classification head.",
+      "consequence": "A permutation only reshuffles weights within a fixed 50 % budget per layer, so no sensitive layer can be spared and the error of layers that cannot take 2:4 stays (LLaMA-3.1 8B still ends at WikiText-2 perplexity 14.03 vs 6.24 dense)."
+    },
+    {
+      "label": "C4 calibration windows represent test text",
+      "text": "The 128 random C4 windows of 1024 tokens that fix both the channel norms $\\|X_j\\|_2$ and the output-matching loss are assumed to represent the text the sparse model meets at test time (WikiText-2 and the five zero-shot tasks).",
+      "kind": "explicit",
+      "evidence": "The results demonstrate that the learned permutation performs consistently well across different datasets, which indicates robustness of PermLLM.",
+      "consequence": "The learned permutation is tuned to the calibration text: calibrating LLaMA-2 7B on WikiText-2 instead of C4 moves its WikiText-2 perplexity from 9.39 to 8.31 and its RTE accuracy from 63.54 to 53.07, so a mismatched set costs whole points.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Dense-pass score stays valid while training",
+      "text": "The Wanda score $S_k$ uses channel norms $\\|X_{j,:}\\|_2$ cached from a single dense forward pass and never refreshed, although the inputs later layers actually receive change once earlier layers are masked; this departs from one-shot Wanda/RIA, which feed each layer the outputs of the already-pruned prefix.",
+      "kind": "implicit",
+      "evidence": "implicit: chain steps 33.1/I33 cache $\\|X_{j,:}\\|_2$ once from the dense model (the official PermLLM loop likewise passes dense block outputs on) and step 33.2 ranks every layer's 4-groups with that fixed $S_k$; the paper only says $\\mathbf{X}$ is the input from calibration.",
+      "consequence": "Inside every group the kept pair is ranked by dense-input norms, so in later layers a channel whose input norm grows or shrinks once upstream layers are sparse has its weights kept or dropped wrongly, and the permutation can only partly route around a misranking it cannot see."
+    }
+  ],
+  "solution": [
+    {
+      "label": "Identity STE through Hungarian hardening",
+      "text": "The forward pass hardens each soft block $\\tilde P_u$ to the closest permutation $\\arg\\max_P \\operatorname{Tr}(P^\\top \\tilde P_u)$ (a linear sum assignment solved exactly by the Hungarian algorithm) and the backward pass sets $\\partial P/\\partial \\hat P = 1$; the gradient of the cosine loss with respect to the soft matrix is assumed to be a descent direction for the hard permutation actually used.",
+      "kind": "explicit",
+      "evidence": "By propagating gradients through this approximation, the STE preserves gradient flow across the computational graph, thereby ensuring end-to-end trainability of the permutation learning framework.",
+      "consequence": "When the soft and hard matrices disagree, the logits are pushed in a direction that does not change, or worsens, the hard assignment, and the loss stalls on a permutation the gradient cannot leave.",
+      "tree_id": "Q638"
+    },
+    {
+      "label": "Softmax mask gradient stands for top-2",
+      "text": "The 2-of-4 argmax mask has zero gradient almost everywhere, so the backward pass uses a per-group softmax of the permuted scores, $\\operatorname{sm}_4(S_k \\hat P_g)$, with no temperature on the raw scores and summing to 1 where the hard mask keeps 2; its gradient is assumed to indicate which channels should move into or out of a group.",
+      "kind": "explicit",
+      "evidence": "the backward pass introduces a soft mask $\\widehat{\\mathbf{M}}$ to enable gradient computation",
+      "consequence": "If the surrogate gradient (scale-dependent and normalised to one kept weight instead of two) points elsewhere than the true change of the top-2 selection, the permutation logits are moved toward regroupings that do not lower the hard-mask loss.",
+      "tree_id": "Q639"
+    },
+    {
+      "label": "Five Sinkhorn steps approximate a DSM",
+      "text": "The soft permutation is $\\operatorname{softmax}_{\\text{row}}(\\bar B_u/\\tau)$ followed by only $L_{\\text{sink}}=5$ row and column normalisations (the limit is never reached), with the scaled logits clamped to $[-1,1]$; this truncated relaxation is assumed close enough to a doubly stochastic matrix to be a smooth, meaningful stand-in for a permutation.",
+      "kind": "explicit",
+      "evidence": "By default, we set the iteration number of Sinkhorn normalization to 5, which generally yields satisfactory performance.",
+      "consequence": "A matrix far from doubly stochastic lets the Hungarian hardening and the STE gradient disagree; the ablation with 0 Sinkhorn iterations loses up to 3 points of average zero-shot accuracy (49.18 vs 52.17).",
+      "tree_id": "Q637"
+    },
+    {
+      "label": "Annealed AdamW converges in 50 epochs",
+      "text": "Mini-batch AdamW (lr $10^{-3}$; weight decay 0.1 and a cosine schedule from the code) on a nonconvex objective that is piecewise constant in the hard permutation is assumed to reach a good permutation within the paper's 50 iterations, read as 50 epochs of 8 batches (400 steps), while $\\tau$ is decayed linearly per epoch from 1 toward 0.1 (0.118 in the last epoch), so that the soft matrix ends close to the hard one.",
+      "kind": "explicit",
+      "evidence": "The temperature $\\tau$ is linearly decayed from 1 to 0.1 to control the hardness of the soft permutation matrix",
+      "consequence": "Decaying too fast freezes the blocks near their random initialisation, decaying too slowly leaves soft and hard permutations apart at the end; either way the final hard $P_g$ is a local, possibly poor, solution, and the authors note larger blocks already need more iterations to converge.",
+      "tree_id": "Q640"
+    },
+    {
+      "label": "Random start, last iterate shipped unchecked",
+      "text": "The block logits start at random, so the first hard permutation is a random in-block shuffle rather than the CP heuristic, and the permutation shipped is the hard $P_g$ of the last step (the official best-loss tracker is reset every epoch); nothing compares it on the calibration loss with Wanda or Wanda+CP.",
+      "kind": "implicit",
+      "evidence": "implicit: I33 initialises $A_u\\sim\\mathcal U(-1/\\sqrt{B},1/\\sqrt{B})$ and D33 keeps the final step's hard $P_g$; the paper never says how the permutation logits start or which iterate is kept, and no step of the chain falls back to Wanda or Wanda+CP when the learned permutation is worse.",
+      "consequence": "If 400 steps do not leave the random start's basin, or the loss drifts up in late epochs as $\\tau$ falls, the shipped permutation can be worse than plain Wanda+CP, which a fall-back check would have caught."
+    },
+    {
+      "label": "128 truncated windows suffice to train",
+      "text": "The solver fits about 48M permutation logits for a 7B model ($32\\times(3\\cdot4096+11008)\\times64$, one $d_{in}\\times B$ set per shared-input group) and every channel norm from 128 C4 windows truncated to their first 1024 tokens (about 131k tokens), in mini-batches of 16; this budget is assumed to give stable statistics and gradients rather than a permutation fitted to those tokens.",
+      "kind": "implicit",
+      "evidence": "implicit: steps I33/33.4 train all $(A_u,\\alpha_g)$ on the 128 x 1024 cached tokens with batches of 16 and hold out nothing; the paper reports only that 128 samples of 1024 tokens are used.",
+      "consequence": "With too few tokens per logit the output-matching loss is minimised on the calibration text and the permutation generalises worse than the handcrafted one it replaces, undetected because no held-out loss is monitored.",
+      "tree_id": "R604"
+    },
+    {
+      "label": "Fixed constants transfer across models",
+      "text": "Block size 64, 5 Sinkhorn iterations, $\\tau$ from 1 to 0.1, 50 epochs and lr $10^{-3}$ are fixed for every model and size (block size picked on LLaMA-2 7B, the Sinkhorn count only checked at 0 vs 5), with no per-model search.",
+      "kind": "explicit",
+      "evidence": "with the learning rate set from \\{1e-3, 5e-3\\} for all models",
+      "consequence": "On a model whose score scale or hidden size differs, the same schedule under- or over-anneals and the permutation is left untrained or frozen early, with no per-model check."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Permuted 2:4 order is deployable — skeptic right: the chain evaluates $W_k\\odot(\\operatorname{top2}(S_kP_g)P_g^\\top)$ in the original channel order and never runs the Eq. 12 folding or the CUDA kernel, so deployability does not touch the loss; the paper also measures the CP cost ('reduces the total runtime from 3.288ms to 0.039ms', 1.67x speed-up 'even with channel permutations'), which contradicts the lost-speed-up consequence."
+    ],
+    "added": [
+      "Uniform 2:4 in every linear layer — skeptic right: Sec. 5.1 states 'We employ N:M semi-structured pruning for linear layers, skipping the initial embedding layer and the final classification head.', and the chain masks every q/k/v/o/gate/up/down at 2:4, so the permutation cannot move budget between layers; LLaMA-3.1 8B 14.03 vs dense 6.24 checked in Table 1."
+    ],
+    "relabelled": [
+      "Block-diagonal permutations hold a good reordering — text reworded (label kept): $P$ permutes columns and the chain shares $P_g$ across q/k/v and gate/up, so one order serves 12,288 / 22,016 output rows; block-size numbers 9.39 vs 9.07 re-checked.",
+      "Dense-pass score stays valid while training — consequence fixed: the permutation optimises the cosine loss, not the score, so what breaks is the in-group top-2 choice; added the departure from Wanda/RIA, confirmed in the official code (prune_ria recomputes outputs after pruning each block, prune_permllm passes dense outputs on).",
+      "Last iterate is the kept permutation -> Random start, last iterate shipped unchecked — skeptic right: the chain's code draws $A_u$ uniform at random (no Wanda+CP warm start, none in the paper either), the last epoch runs at $\\tau=0.118$ and CosineAnnealingLR over 400 steps ends near lr 0, so the 'noisy final step' story was wrong; the real gap is no fall-back check against Wanda+CP.",
+      "Constants tuned on LLaMA-2 7B transfer -> Fixed constants transfer across models — skeptic right: tab:sinkhorn's caption says LLaMA-2 7B but its rows are Qwen-2.5 7B and LLaMA-3.1 8B (and appear swapped vs Tables 1-2), and the lr is 'set from \\{1e-3, 5e-3\\} for all models', not tuned per model; evidence swapped to that fragment.",
+      "Annealed AdamW converges in 50 epochs — kept (skeptic: keep); text now says the paper's '50 iterations' are read as 50 epochs of 8 batches, weight decay and the cosine schedule come from the code, and $\\tau$ is updated per epoch, ending at 0.118.",
+      "Softmax mask gradient stands for top-2 — kept (skeptic: keep); added the skeptic's optional point that the soft mask sums to 1 per group while the hard mask keeps 2.",
+      "128 truncated windows suffice to train — kept (skeptic: keep); text now quantifies about 48M logits fitted on about 131k tokens, computed from the chain's group sizes.",
+      "C4 calibration windows represent test text — kept (skeptic: keep); consequence adds the RTE swing 63.54 -> 53.07 from tab:cali_data.",
+      "Wanda score picks the pair per group — kept with the original evidence; the skeptic's optional PermLLM-specific fragment contains a raw \\Cref and is no more specific about the Wanda score, so it was not swapped in."
+    ]
+  }
+}

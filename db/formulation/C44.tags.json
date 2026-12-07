@@ -1,0 +1,20 @@
+{
+ "id": "C44",
+ "short": "ISC",
+ "competes": [
+  "across layers",
+  "per column block"
+ ],
+ "optimiser": [
+  "allocation search",
+  "OBS (SparseGPT-type)"
+ ],
+ "output": "mask + updated weights",
+ "how": "Layers get different sparsities; inside a layer, one threshold per block of 128 columns over all rows, block by block (SparseGPT-style), so rows can differ. The kept weights are then re-fitted to absorb the removed ones.",
+ "notes": {
+  "competes": "",
+  "solver_class": "sparsity allocation + greedy OBS with weight update"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

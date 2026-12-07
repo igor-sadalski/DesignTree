@@ -1,0 +1,18 @@
+{
+ "id": "C59",
+ "short": "Thanos",
+ "competes": [
+  "per matrix"
+ ],
+ "optimiser": [
+  "OBS (SparseGPT-type)"
+ ],
+ "output": "mask + updated weights",
+ "how": "One threshold over the whole weight matrix, so rows can end up with different sparsity (one threshold over all rows and the remaining columns at every block step). The kept weights are then re-fitted to absorb the removed ones.",
+ "notes": {
+  "competes": "one threshold over all rows and the remaining columns at every block step",
+  "solver_class": "greedy OBS with weight update"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

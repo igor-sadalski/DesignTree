@@ -1,0 +1,77 @@
+{
+  "id": "C55",
+  "short": "QK-Wanda",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: one-shot closed-form single-deletion scores (squared Wanda score times the opposite projection's coordinate energy) with top-k masking per block, pruned weights zeroed, surviving weights and biases unchanged, no fine-tuning before or after.",
+    "evidence": "All methods used sequential, one-shot unstructured pruning without retraining or survivor updates; biases and the original attention computation remained fixed."
+  },
+  "quantities": [
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Blocks $b = 1..L$ in forward order: the statistics of block $b$ are collected on the pruned stream (calibration windows pushed through pruned blocks $1..b-1$), both Q/K masks and the five Wanda masks of the block are applied in place with no weight update, and the pruned block is re-run to produce block $b+1$'s inputs (code: prune_model via T['seq_loop'], hooks deactivated for the re-run). About two forward passes of the model over the calibration set; blocks cannot be pruned in parallel.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "Propagate calibration sequences through the pruned block."
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward pass per decoder block over the $N$ windows with the block still dense, on inputs produced by the already pruned earlier blocks; forward hooks on q_proj/k_proj capture the (tokens $\\times d$) input $X$ and the module outputs $Q$, $K$ (fp16, cast to fp32 for the energies) of each sequence, and hooks on the other five linears capture their input $X$; everything is consumed on the fly into energies and never stored whole (code: _QKAcc.hook_q, _QKAcc.hook_k, _QKAcc._pair, T['seq_loop']). The formulation states its objective $\\|\\widehat Q^\\top \\widehat K - Q^\\top K\\|_F^2$ on the same pre-RoPE projections of $X$: its reference $Q^\\top K$ is the same block's dense projections on the same input, which this pass already yields, and the design never forms the $T \\times T$ products (only the paper's held-out evaluation diagnostic $E_{\\mathrm{QK}}$ does).",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "a forward pass through the QK projections costs $O(NTd(D_Q+D_K))$"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Opposite-projection head-coordinate energies and their cross products with the input energies, the statistic that separates QK-Wanda from Wanda: forward hooks on the outputs of q_proj and k_proj give, per calibration sequence $n$, $e_q^{(n)}[h,i] = \\|Q^{(h,n)}_{i:}\\|_2^2$ and $e_k^{(n)}[g,i] = \\|K^{(g,n)}_{i:}\\|_2^2$, accumulated in fp32 from the fp16 module outputs (stacks of shape $[N, D_Q]$ and $[N, D_K]$); query energies are summed over the heads $\\mathcal H_g$ sharing a key head (GQA); the interaction factors $\\Gamma_Q = E_K^\\top E_X / N$ ($D_K \\times d$, repeated per query head) and $\\Gamma_K = E_Q^{\\mathrm{grp}\\top} E_X / N$ are two fp32 matrix products over the $N$ sequences ($O(N d D_K)$), then $S_Q = W_q^2 \\odot \\Gamma_Q / m$ and $S_K = W_k^2 \\odot \\Gamma_K / m$ (code: _QKAcc.scores). Mask selection is one stable fp32 argsort of the pooled $n_Q + n_K$ scores of the block (33.5M entries on LLaMA-7B, $O(P \\log P)$) zeroing the $\\lceil s(n_Q+n_K) \\rceil$ lowest (code: _shared_qk_masks); both masks are chosen before either is applied. Closed form: no $T \\times T$ product, no gradient, no Hessian; the paper measures full pruning at 1.3 % (A100) and 3.1 % (H200) longer than Wanda.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "The QK scores require only per-sequence input and head-coordinate energies, costing $O(NT(d+D_Q+D_K))$ to accumulate. Combining these energies across sequences costs $O(NdD_K)$, with query-side factors reused by heads sharing a key"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Per-input-channel squared norms $\\|X_{j:}\\|_2^2$ (sum over tokens of $x_j^2$) of every linear layer's input in fp32 (TF32 off): for q_proj/k_proj kept per sequence as an $[N, d]$ stack $e_x^{(n)}[j]$ so that the products with the opposite-projection energies are formed within each sequence before averaging (one 2048-token window = one sequence in our chain); for v_proj, o_proj, gate, up and down the window mean of the token-summed squares (harness Stats 'sqnorm', Wanda's scaler_row) gives the row-wise Wanda score $|w_{ij}| \\sqrt{\\tfrac{1}{N}\\|X_{j:}\\|_2^2}$ (code: layer_fn, _row_mask). Pooled Wanda statistics are not enough for Q/K: the per-sequence stack is required.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "rather than multiplying separately averaged energies. No product connects tokens from different sequences."
+    },
+    {
+      "tag": "extra-data",
+      "where": "solution",
+      "detail": "The paper's calibration protocol, an input of Alg. 1, uses 524,288 C4 training tokens (seed 0): 256 windows of 2048 tokens, twice the usual 128, cut into 8192 independent 64-token sequences (each a separate attention context in the within-sequence energy products), chosen from perplexity sensitivity sweeps over window count and segmentation. Our chain uses the benchmark's 128 x 2048 windows, each window one sequence; the paper's Llama-2-7B context-length table (unmasked QK-Wanda, separate matrix budgets, 50 % QK sparsity, same 524,288-token pool) gives 5.5326 (64 x 8192) vs 5.5361 (2048 x 256) WikiText-2 PPL, a 0.0035 difference. No labelled data.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "256 windows of length 2048, segmented into 8192 independent sequences of length 64"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 524,288 C4 train tokens, seed 0 = 256 windows x 2048 tokens segmented into 8192 sequences x 64 tokens, FP32 statistics; chain: 128 random 2048-token C4 train windows, seed 0, each window one sequence, fp32 energies with TF32 off",
+    "beyond_calibration": "null for running the design (the calibration set itself is the doubled 256 x 2048 C4 pool, see extra-data); evaluation only, not needed to prune: the held-out QK-error diagnostic $E_{\\mathrm{QK}}$ uses 16 C4 validation sequences x 512 tokens (seed 20260810), and the calibration-protocol choice came from WikiText-2 / C4 perplexity sweeps that our chain does not repeat"
+  },
+  "harness_summary": "A harness must run one block-sequential calibration pass (128 x 2048 C4 windows pushed through already-pruned blocks) with hooks on both the inputs and the outputs of q_proj/k_proj that keep per-sequence fp32 token-summed squared energies of the input channels and of every Q/K head coordinate, form the two $N$-sequence cross products $\\Gamma_Q, \\Gamma_K$ (GQA-grouped), score $W^2 \\odot \\Gamma / m$, stable-sort one pooled Q+K score vector per block, and apply pooled Wanda input norms row-wise to the other five projections; no $T \\times T$ products, Hessian, gradients, weight updates, training or search.",
+  "review": {
+    "dropped": [
+      "iterative-solver — progressive re-scoring (App. iterative) is an ablation of causal QK-Wanda-M with row-wise or per-matrix budgets ('separately for Q and K'), not of the shared-budget base method; the paper reports 'The tested schedules did not improve PPL' and excludes the study from the main aggregate; Alg. 1 scores each block once and code.py has no re-scoring loop.",
+      "dense-targets — the formulation's reference $Q^\\top K$ is the same block's dense projections on the same input, produced in the same pass (covered by forward-activations, where both); the $T \\times T$ products appear only in the held-out diagnostic $E_{\\mathrm{QK}}$, which is evaluation; the paper states 'No $T\\times T$ product matrix, gradients, or updates to retained weights are needed'.",
+      "other (causal / RoPE / centering accumulators) — a second 'other' entry describing the QK-Wanda-M/MR/C extensions, not this design ('We therefore retain the simple unmasked objective as the base method'); code.py fixes VARIANT = 'unmasked' and computes no prefix/suffix cumulative sums or RoPE second moments."
+    ],
+    "added": [],
+    "changed": [
+      "forward-activations — detail: $Q$, $K$ are the fp16 q_proj/k_proj module outputs cast to fp32 (code: _QKAcc._pair .float()), not fp32 projections; added that the formulation's reference products come from these same-input dense projections and are never formed by the design.",
+      "extra-data — where 'both' -> 'solution': the 256-window pool is a calibration-protocol input of Alg. 1, and the 16 held-out C4 validation sequences feed only the evaluation diagnostic $E_{\\mathrm{QK}}$ (now marked evaluation-only in data.beyond_calibration); the 0.0035 PPL gap is now qualified as unmasked QK-Wanda with separate matrix budgets, as in the paper's table.",
+      "other (opposite-projection energies) — kept as is; detail now says the energies are accumulated in fp32 from fp16 outputs and cites the measured overhead over Wanda (1.3 % A100, 3.1 % H200) behind cost 'cheap'.",
+      "sequential-propagation — moved first: all five remaining quantities are cheap, so they are ordered by work, and this one spans the whole model (about two model forwards)."
+    ]
+  }
+}

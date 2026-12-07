@@ -1,0 +1,141 @@
+{
+  "id": "C78",
+  "short": "RobOP",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Gram is current up to sampling noise",
+      "text": "In the LLM branch the Gram $XX^\\top$ is taken to be largely up to date, because blocks are pruned in order on inputs from the pruned prefix and pruning a layer does not change its own input; finite-sample noise, which the paper names a major remaining source, is the only error the uncertainty set models. In the ported pipeline all seven linears of a block take their inputs from one forward pass of that block while it is still dense (I78).",
+      "kind": "explicit",
+      "evidence": "finite number of samples used to estimate H",
+      "consequence": "If the within-block staleness outweighs sampling noise (every linear after q/k/v is fitted on inputs computed through its block's still-dense sublayers), a ball sized for sampling noise targets the wrong error and no choice of $\\gamma$ corrects it.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Worst-case Frobenius ball models Gram error",
+      "text": "The error in $XX^\\top$ is modelled as an adversarial $\\Delta$ with $\\|\\Delta\\|_F\\le r:=\\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N$, and each layer minimises its worst-case reconstruction error over that ball (Eq. 11). The worst case puts the whole budget along the update, $\\Delta_0=r\\,dd^\\top/\\|d\\|_2^2$ (proof of Thm. 3.1).",
+      "kind": "explicit",
+      "evidence": "Theorem 3.4 motivates an uncertainty set for the Hessian",
+      "consequence": "Real sampling error is spread over all $d_{in}^2$ entries, so the worst case overstates its effect on any one update; at the radius the noise implies the min-max model over-penalises weight changes, and only a much smaller $\\gamma$ helps.",
+      "tree_id": "Q1693"
+    },
+    {
+      "label": "Gram error scales as trace/√N",
+      "text": "Theorem 3.4 ($\\mathbb E\\|\\hat M-M\\|_F^2\\lesssim\\mathrm{Tr}(M)^2/N$) is taken to fix the size of the Gram error, so the radius $\\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N$ is the right uncertainty set and $\\gamma$ of order one matches the expected sampling error with $N=128\\times2048$ tokens.",
+      "kind": "explicit",
+      "evidence": "close to the second order moment matrix M, by an amount",
+      "consequence": "The radius is not a calibrated noise level: the selected trace-set $\\gamma$ for Llama is $5\\cdot10^{-7}$ to $5\\cdot10^{-3}$ (Table 7), and in 5 of 6 settings the resulting ridge is smaller than ALPS's fixed $0.01\\,\\mathrm{Tr}(XX^\\top)/p$ dampening, so the gain comes from re-tuning a dampening, mostly downward, rather than from covering the estimated noise."
+    },
+    {
+      "label": "One isotropic radius fits layers and directions",
+      "text": "The trace set adds the same ridge $r=\\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N$ along every direction of a layer's weight change, with one $\\gamma$ for the whole model. This presumes that the Gram error is spread evenly over input directions, and that the constant hidden in Theorem 3.4's $\\lesssim$ (set by each layer's sub-Gaussian norm and Assumption A.1 constant) is the same for every layer.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 12 adds $rI$ to $H$ (in the code before ALPS's channel normalisation $D_k$) and Sec. 4.2 searches one scalar $\\gamma$, while the paper's own Lemma 3.7 and Eq. 15 size the error along eigen-direction $i$ as $\\gamma\\sqrt{\\xi_i\\,\\mathrm{Tr}(XX^\\top)/N}$, which shrinks with $\\xi_i$.",
+      "consequence": "Low-variance input channels, whose Gram entries (error of order $\\sqrt{M_{ii}M_{jj}/N}$) carry little absolute error, get a ridge that can dominate their curvature while outlier channels, where the error concentrates, are barely regularised, and one model-wide $\\gamma$ can correct neither this nor a layer-to-layer mismatch."
+    },
+    {
+      "label": "Calibration tokens are i.i.d. sub-Gaussian draws",
+      "text": "Theorem 3.4 needs the inputs $X_i$ to be i.i.d. draws of a sub-Gaussian vector whose centred version satisfies Assumption A.1; the $N$ in the radius counts tokens, which are dependent within each 2048-token window, and the paper's boundedness argument for sub-Gaussianity leaves the outlier channels of LLM activations free to inflate the norm.",
+      "kind": "explicit",
+      "evidence": "rely on independence assumptions, which may be restrictive",
+      "consequence": "With correlated tokens the effective sample size is far below $N=262{,}144$ and heavy-tailed channels inflate the hidden constant, so the true Gram error neither has the size nor the $1/\\sqrt N$ dependence the trace-scaled radius encodes."
+    },
+    {
+      "label": "Layer reconstruction stands in for loss",
+      "text": "Each linear layer is pruned to minimise $\\|\\bar W X-WX\\|_F^2$ on its calibration inputs, independently of the others, and a smaller (worst-case) layer error is taken to mean a better pruned model; RobOP robustifies this proxy but keeps it.",
+      "kind": "explicit",
+      "evidence": "the weights to minimally impact the difference between the",
+      "consequence": "If per-layer errors interact or matter unequally for the loss, the $\\gamma$ and support that minimise the worst-case layer error need not minimise perplexity, and robustness to Gram noise cannot close that gap.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "C4 Gram matches test-time inputs",
+      "text": "The second moment $M=\\mathbb E[YY^\\top]$ around which the ball is centred is that of C4 calibration text, assumed equal to the layer-input second moment on the evaluation text (C4 test, WikiText2, PTB, zero-shot tasks).",
+      "kind": "implicit",
+      "evidence": "implicit: Theorem 3.4 treats the calibration tokens as samples of the test-time input variable $Y$, and Eq. 11 centres the ball on the C4 Gram, covering sampling noise but not a shift between C4 and the evaluation text.",
+      "consequence": "A domain shift moves the true Gram outside a ball sized for sampling noise, so the robust problem guards against the smaller error and leaves the larger one untouched.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Same sparsity for every layer",
+      "text": "Every linear layer is pruned to the same fraction (60, 70 or 80 % unstructured), so the robust ridge changes only how each layer meets its budget, not how the budget is shared across layers.",
+      "kind": "explicit",
+      "evidence": "Llama models at 60%, 70%, and 80% uniform",
+      "consequence": "Layers whose Grams are noisier or whose outputs matter more cannot keep more weights, so at the same global sparsity the model loses more perplexity than a non-uniform allocation would.",
+      "tree_id": "Q1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Ridge problem equals the robust problem",
+      "text": "The solver minimises $\\tfrac12 d^\\top(H+rI)d$ with $r=\\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N$ (Eq. 12) in place of the min-max problem (11). This is exact if each output row gets its own worst-case perturbation (the block-separable set of Eq. 10); for the single $\\Delta$ shared by all rows in Eq. 11 the inner maximum is $\\tfrac r2\\|\\sum_i d_id_i^\\top\\|_F\\le\\tfrac r2\\sum_i\\|d_i\\|_2^2$, so the ridge is only an upper bound.",
+      "kind": "explicit",
+      "evidence": "Corollary 3.5. Problem (11) is equivalent to solving",
+      "consequence": "When the row updates $d_i$ are not aligned, ALPS minimises a looser, more conservative objective than Eq. 11 and shrinks weight updates more than the stated uncertainty set warrants; only the $\\gamma$ search can absorb the mismatch."
+    },
+    {
+      "label": "C4 validation choice of γ generalises",
+      "text": "$\\gamma$ is chosen to minimise perplexity on 1024 held-out C4 windows (drawn from the same C4-train stream as the calibration windows in the released code), and that choice is assumed to carry over to C4 test, WikiText2, PTB and the zero-shot tasks.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 4.2 picks $\\gamma$ on 1024 C4 samples (C4-train windows 128..1151 of the calibration draw in the released code), and Table 2 reports all test sets with that single $\\gamma$ (Table 7), which presumes the choice transfers.",
+      "consequence": "The selected $\\gamma$ is tuned to C4: for Llama-2-13B at 80 % the trace set improves C4 test perplexity (36.33 to 35.26) while PTB moves from 503.36 to 518.84 (Table 2b; all three robust sets give 514.66-529.50), so a $\\gamma$ that helps on the validation text need not help elsewhere."
+    },
+    {
+      "label": "Log grid brackets a good γ",
+      "text": "The 16-point log grid $\\{10^{-7},5\\cdot10^{-7},\\dots,1,5\\}$ is assumed to contain a value near the best $\\gamma$, with validation perplexity U-shaped in $\\gamma$ so the grid minimum is close to the true one; because the best $\\gamma$ changes across models and sparsities (App. B.2), the whole prune-and-evaluate loop is rerun for every setting.",
+      "kind": "explicit",
+      "evidence": "Figure 3 shows a U-shaped trend in WikiText2 perplexity",
+      "consequence": "If the validation curve is not unimodal or its minimum is narrow relative to the half-decade spacing, the returned $\\gamma$ over- or under-regularises, and since the selected value moves over four decades across models and sparsities ($5\\cdot10^{-7}$ to $5\\cdot10^{-3}$, Table 7), every new setting needs all 16 full prunes."
+    },
+    {
+      "label": "Unchanged ALPS solves the ridge problem",
+      "text": "ALPS's ADMM support search, with its $\\rho$ schedule ($\\rho_0=0.1$, flip-driven factors, 300-iteration cap) designed around its own fixed $0.01$-trace dampening, is assumed to find a near-optimal support of the ridge-regularised problem for every $\\gamma$ in the grid, so robustness needs no change beyond $H$.",
+      "kind": "explicit",
+      "evidence": "can robustify existing pruning algorithms by changing only",
+      "consequence": "At the $\\gamma$ actually selected ($\\le5\\cdot10^{-5}$ in 5 of 6 Llama settings, Table 7) the ridge is about $5\\cdot10^{-4}$ to $4\\cdot10^{-2}$ of the $0.01\\,\\mathrm{Tr}(XX^\\top)/p$ dampening ALPS's schedule was tuned with, so the normalised Gram is much less well conditioned, and if ADMM then stops at a poorer support the validation curve mixes solver quality with the robustness trade-off.",
+      "tree_id": "Q9"
+    },
+    {
+      "label": "Extra 1024 validation windows are available",
+      "text": "Tuning $\\gamma$ uses 1024 C4 windows on top of the 128 calibration windows (8 times the data that estimates the Gram), so the method assumes such held-out text is available besides the calibration set, which widens the data budget of O1 (dense model and calibration set only).",
+      "kind": "explicit",
+      "evidence": "Toselect the best value of γ, we use an additional validation",
+      "consequence": "In the small-data regime RobOP targets (8-32 calibration sequences, Fig. 1) such a validation set may not exist; pooled into the Gram, all 1152 windows would cut the sampling noise RobOP guards against by about $3\\times$ with no robustification."
+    },
+    {
+      "label": "Ten CG steps reach refit optimum",
+      "text": "After the support is fixed, ten masked conjugate-gradient steps (tolerance $10^{-4}$) are assumed to reach the least-squares weights on the support for every $\\gamma$, including the smallest, where the ridge ($\\approx 2\\cdot10^{-10}\\,\\mathrm{Tr}(XX^\\top)$ at $\\gamma=10^{-7}$) no longer improves the conditioning of the support-restricted Gram.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.2 robustifies ALPS by changing only the computation of $H$, so ALPS's masked CG refit (10 iterations, rtol $10^{-4}$, I78) runs unchanged while the robust ridge replaces the $0.01\\,\\mathrm{Tr}(XX^\\top)/p$ dampening (Sec. 4.2) that conditioned it in ALPS.",
+      "consequence": "For small $\\gamma$, which includes the selected values (5 of 6 trace-set $\\gamma$ in Table 7 give a ridge well below ALPS's dampening), the refit stops short of the optimum on the support, so the validation perplexity of those settings mixes under-converged CG with the effect of the radius.",
+      "tree_id": "Q13"
+    },
+    {
+      "label": "fp32 is numerically safe for Gram",
+      "text": "The token-summed Gram and the masked CG run in 32-bit floats (only the eigendecomposition behind the ADMM resolvent $(\\bar\\Sigma+\\rho I)^{-1}$ is done in fp64, and $\\rho\\gt0$ protects it), on the premise that, unlike the Fisher case, the reconstruction Gram causes no instability, even at the near-zero ridge of the smallest grid values.",
+      "kind": "explicit",
+      "evidence": "use 32-bit precision, as we do not observe similar instability.",
+      "consequence": "At $\\gamma=10^{-7}$ the ridge is about $8\\cdot10^{-7}$ of an average diagonal entry ($d_{in}=4096$), comparable to fp32 accumulation error over 262,144 tokens, so the lowest grid points differ from each other and from no ridge only by round-off and their CG residuals are set by precision rather than by the radius."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "One uncertainty scale fits every layer — merged into the new 'One isotropic radius fits layers and directions', whose second clause states the same one-constant-per-layer premise; it also overlapped 'Gram error scales as trace/√N'."
+    ],
+    "added": [
+      "One isotropic radius fits layers and directions — implicit in the ported trace set: Eq. 12 adds the same $rI$ (before ALPS's channel normalisation in the code) with one model-wide $\\gamma$, while the paper's own Lemma 3.7 and Eq. 15 size the error along eigen-direction $i$ as $\\gamma\\sqrt{\\xi_i\\mathrm{Tr}(XX^\\top)/N}$ (checked in paper_text.txt)."
+    ],
+    "relabelled": [
+      "Finite-sample noise is the main Gram error -> Gram is current up to sampling noise — the paper says 'A major source' and 'H is therefore largely up to date' (grep), not 'the main' error; drift from earlier blocks is already inside the pruned-prefix Gram (R1), so the consequence now names only within-block staleness (code docstring: one forward of the still-dense block), extended from the skeptic's o_proj/down_proj to every linear after q/k/v, since gate/up also see the dense attention output.",
+      "Gram error scales as trace/√N — text trimmed ('with one dimensionless γ') so it no longer overlaps the new isotropy item; evidence and consequence kept.",
+      "Calibration tokens are i.i.d. sub-Gaussian draws — text now names the paper's boundedness argument ('bounded and hence sub-Gaussian', Sec. 3.2) that leaves outliers free; kept explicit.",
+      "C4 validation choice of γ generalises — explicit -> implicit: the quoted Sec. 4.2 fragment only states the selection procedure; transfer is presumed because Table 2 reports C4/WikiText2/PTB/zero-shot with one γ per setting (App. B.2, Table 7); consequence now quotes the trace-set row of Table 2b (C4 36.33 -> 35.26, PTB 503.36 -> 518.84).",
+      "Log grid brackets a good γ — consequence reworded: App. B.4 plots γ down to 1e-8 and still shows the U, so 'the optimum may lie below the grid' was removed; the risk is now a non-unimodal or narrow minimum and the four-decade spread of selected γ (Table 7).",
+      "Unchanged ALPS solves the ridge problem — consequence reworded: at large γ the support tends to plain magnitude (x_norm includes r), which is the ridge problem's own optimum, not a solver failure; the risk now sits at the selected small γ. Skeptic's lower ratio 4e-4 corrected to 5e-4 (Llama-2-13B d_in=5120: 5e-7·5120/5.12).",
+      "Extra 1024 validation windows are available — the 'better spent than enlarging the calibration set' claim is not the paper's and now sits only in the consequence ($\\sqrt{1152/128}=3$); tree_id O1 removed because O1 restricts the inputs to θ and C and this item widens that budget rather than saying the same thing.",
+      "Ten CG steps reach refit optimum — evidence pointer fixed: Sec. 4.2 never mentions PCG; now cites Sec. 3.2 ('changing only the computation of H', grep) and I78, and the consequence notes the selected γ are affected, not only the low end of the grid.",
+      "fp32 is numerically safe for Gram — text corrected: the ADMM resolvent comes from an fp64 eigh cast to fp32 (code: torch.linalg.eigh(XtX.double())) and ρ>0 protects it; the fp32 parts are the token-summed Gram and the masked CG, and the consequence quantifies the γ=1e-7 ridge (8e-7 of an average diagonal entry)."
+    ]
+  }
+}

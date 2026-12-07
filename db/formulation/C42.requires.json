@@ -1,0 +1,85 @@
+{
+ "id": "C42",
+ "short": "DaSS",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "no gradient-based training: closed-form Wanda-type scores (weight magnitude times the GLU intermediate-activation norm) plus a per-column or per-row top-k, no weight update, no fine-tuning; the paper explicitly rejects gradient-based group importance as too memory-hungry for LLMs.",
+  "evidence": "Without weight updating, it still matches the performance of SparseGPT even at high sparsity as demonstrated in Section 4.4."
+ },
+ "quantities": [
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "Only for the appendix variant DaSS+skip 1/4 (LLaMA2-70B, MMLU): a search over which 20 consecutive decoder layers to leave dense, each candidate pruned LLaMA2-70B scored on the first 10 MMLU tasks with the section's Chain-of-Thought Hub MMLU evaluation (5-shot in the main MMLU table): start indices 0, 10, 20, 40, 60 at 4:8 sparsity (Table tab:accuracy_sideways), then a finer search over the start index in [0, 20]; the chosen start (layer 10) is reported for 4:8, 2:4 and 50 %. The 10 selection tasks are part of the 57-task MMLU mean that is then reported, so selection overlaps the test. The base DaSS method needs no evaluation loop: $\\alpha=0.5$ came from the authors' preliminary studies and is used for all experiments without per-model tuning; the sweep over $\\alpha\\in\\{0.25, 0.5, 0.75, 1.0\\}$ is a post-hoc ablation. Not ported (neither our code.py nor the official prune_wandinter has it).",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "We continue to search for the better skipping layers with the start layer index range in [0,20]. We found that starting skipping from layer 10 can achieve the best performance in the subset."
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "Only for the appendix variant DaSS+skip 1/4: the skip-window search selects with labelled MMLU questions, the first 10 of the 57 tasks run through Chain-of-Thought Hub's MMLU evaluation (based on the official MMLU implementation). This is data beyond the 128 x 2048 C4 calibration windows, and a subset of the benchmark whose 57-task mean is then reported, so selection overlaps the test. Base DaSS and our port use only the calibration windows.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "We use the first 10 tasks of MMLU to study pruning sensitivity."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Decoder blocks are pruned in forward order: block $b$ is run dense on the calibration stream that already passed through the pruned blocks $1,\\dots,b-1$ (statistics collected), its linears are masked, then the windows are re-run through the pruned block to feed block $b+1$; two block forwards per block, one pass over the model, no extra passes. The paper inherits this from Wanda's official pipeline and never states it; it only excludes the forward pass from its pruning-speed table.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: prune_model -> T[\"seq_loop\"](model, windows, layer_fn, needs=NEEDS) (harness seq_loop: dense block on the pruned-stream inputs, then the pruned block feeds the next block); official prune_wandinter (papers/DaSS/code/lib/prune.py): outs[j] = layer(inps[j]...) after masking, then inps, outs = outs, inps; paper only: 'not including the forward pass process, in accordance with the approach described by \\citet{sun2024a}'"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One calibration forward pass (128 random 2048-token C4 train windows, seed 0) with a forward hook on every nn.Linear of the current block; for the MLP the only input that matters is the down-projection input, i.e. the GLU intermediate activation $y=\\sigma(xW^{(1)})\\otimes xW^{(2)}$ (one $d_{int}$-wide activation per token), consumed on the fly for its channel norms and never stored; the attention linears' inputs are hooked the same way for their Wanda scores.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "consisting of 128 sequences of 2048 tokens each, randomly selected from the first shard of the C4 dataset"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per intermediate neuron $i$ the $\\ell_2$ norm $\\|y_i\\|_2$ of the GLU intermediate activation over all calibration tokens: one fp32 vector of length $d_{int}$ per block, read from the down_proj hook (code: L['stats']['mlp.down_proj']['sqnorm'], the mean over windows of the sum of squared token activations, a constant rescaling that leaves rankings unchanged). It enters the gate/up scores as $\\|y_i\\|_2^{\\alpha}$ with $\\alpha=0.5$ (code: sqnorm ** 0.25, indexed by output row $i$) and the down_proj score as $\\|y_j\\|_2$ (indexed by input column $j$, plain Wanda). The paper's MLP needs no hidden-state input norms $\\|X_j\\|_2$ for gate/up (collected by the harness but unused); the attention linears use Wanda's $\\|X_j\\|_2$ of their own inputs (paper Sec. 4.1 for whole-model pruning, our chain always).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Thus, we use the norm of intermediate activations $\\| \\mathbf{y} \\|_2$ as the group importance indicator."
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Input-balanced ranking: for gate_proj and up_proj the $\\lfloor s\\,d_{out}\\rfloor$ lowest scores of each input COLUMN are zeroed (stable sort along dim 0, i.e. across the $d_{int}$ output rows, the non-contiguous axis the paper blames for its small slowdown over Wanda); for N:M the groups of $M$ consecutive weights run down each column, i.e. the gate/up zeros fall in every $M$ consecutive OUTPUTS of a column (official prune_wandinter: topk along dim=0), which a harness with row-wise comparison groups and a row-wise N:M checker does not recognise (code.py DEVIATIONS 2); down_proj and the attention linears keep Wanda's per-output-row sort along dim 1. The record's formulation states this per-column / per-row selection as its constraint, so it is required by the formulation as well as the solution. Score tensor and sort are $O(d_{out} d_{in})$ per layer, no Hessian, inverse, gradient or weight update.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "we choose to use input-balanced pruning for \\texttt{Gate-Proj} and \\texttt{Up-Proj} pruning, in which the weights are compared for each input individually."
+  }
+ ],
+ "data": {
+  "calibration": "128 sequences of 2048 tokens each, randomly selected from the first shard of the C4 dataset (paper, the same set as SparseGPT and Wanda) / our chain: 128 random 2048-token C4 train windows, seed 0",
+  "beyond_calibration": "none for DaSS itself; only the appendix DaSS+skip 1/4 variant selects the 20 skipped layers of LLaMA2-70B on the first 10 MMLU tasks (labelled questions, Chain-of-Thought Hub evaluation), which are part of the 57-task MMLU mean it then reports"
+ },
+ "harness_summary": "A harness needs one hooked calibration forward pass per decoder block on the already pruned stream that yields the per-channel squared l2 norms of each linear's input (for the MLP only the down_proj input, i.e. the GLU intermediate activation y), then a per-column top-k (and column-wise N:M) of |W_ij| * ||y_i||_2^0.5 for gate/up and a per-row top-k of |W_ij| * ||y_j||_2 (down_proj) or |W_ij| * ||X_j||_2 (attention, Wanda) with no Hessian, inverse, gradient, SVD or training; the appendix DaSS+skip 1/4 variant additionally needs an MMLU-scored search (labelled first-10-task subset) over which 20 layers to leave dense.",
+ "review": {
+  "dropped": [],
+  "added": [
+   "extra-data — accepted: the appendix DaSS+skip 1/4 search scores candidates on labelled MMLU questions (verbatim line 394 'We use the first 10 tasks of MMLU to study pruning sensitivity.'), data beyond the 128 x 2048 C4 windows and overlapping the reported 57-task mean; chain_uses=false (not in code.py or official prune_wandinter)."
+  ],
+  "changed": [
+   "forward-activations — evidence replaced: the old sentence ('The computation of activation norms is straightforward ...') supports the norms, not the calibration pass; now the verbatim line-113 fragment on 128 x 2048 C4 sequences.",
+   "other — where solution -> both: the record's formulation states the per-input-column (gate/up) / per-output-row (down) selection as its constraint; detail now says gate/up N:M zeros fall in every M consecutive outputs of a column (official topk along dim=0), which the harness's row-wise N:M check does not recognise (code.py DEVIATIONS 2); evidence swapped to the definitional line-96 sentence.",
+   "model-evaluation-loop — kept, detail refined: the start-index sensitivity table ran at 4:8 sparsity, the 10 selection tasks are part of the reported 57-task MMLU mean, and alpha=0.5 came from preliminary studies (used for all experiments without per-model tuning) rather than 'a priori'.",
+   "sequential-propagation — kept, evidence strengthened with the official prune_wandinter loop (re-run of the pruned block, then inps, outs = outs, inps).",
+   "activation-norms — kept unchanged: verified code.py y2**0.25 by output row for gate/up equals ||y_i||^0.5 up to an N^{-1/4} factor (WrappedGPT scaler_row = sum of squared norms / nsamples), matching the official torch.pow(scaler_row, 0.25)."
+  ]
+ }
+}

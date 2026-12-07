@@ -1,0 +1,49 @@
+{
+ "id": "C26",
+ "short": "EvoPress",
+ "author": "claude-harness",
+ "source": "papers/EvoPress/arxiv_text.tex, Sec. 3 (Method: three unnumbered display equations, Alg. 1), Sec. 4.2",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "Pick one compression level per layer from a precomputed database so that the KL divergence between dense and compressed outputs is minimal under a total size budget; a discrete black-box problem over level tuples.",
+  "quote": "Formally, given a base model M, we seek to maximize the performance of the compressed model while satisfying the compression constraint:",
+  "problem": "$\\min_{v\\in[m]^n} D_{KL}(P_M\\,\\|\\,Q_{\\hat M_v})$ s.t. $g(\\hat M_v)\\le C$",
+  "variables": "level tuple $v$: one sparsity level per linear layer; the weights of each level are fixed in a SparseGPT database",
+  "objective": "token-averaged KL divergence between dense and compressed next-token distributions on calibration data",
+  "constraints": "total parameter count $g(\\hat M_v)\\le C$ (mean sparsity $s$); adjacent levels differ by a fixed number of weights; unstructured masks from SparseGPT",
+  "scope": "whole model",
+  "problem_class": "sparsity allocation across layers",
+  "symbols": "$M$: dense model; $\\hat M_v$: model stitched from database level $v_k$ of each layer; $P_M,Q_{\\hat M_v}$: output distributions; $g$: model size; $C$: budget; $n$: layers; $m$: levels",
+  "problem_source": {
+   "status": "copied",
+   "equation": "unnumbered display in Sec. 3 (Method), paragraph 'Fitness Environment', third displaymath (arxiv_text.tex line 243)",
+   "paper_latex": "\\hat{M}^* = \\argmin_{v \\in [m]^n} D_{KL}(P_M \\parallel Q_{\\hat{M}_v}) \\; \\, \\text{subject to} \\; \\, g(\\hat{M_v}) \\leq C,",
+   "renamed": "\\hat{M}^* = \\argmin_{v \\in [m]^n} -> \\min_{v\\in[m]^n} (problem written as its optimal value instead of naming the optimiser \\hat{M}^*; same direction, same domain), \\parallel -> \\|, \\hat{M}_v / \\hat{M_v} -> \\hat M_v, \\leq -> \\le, \\text{subject to} -> s.t.",
+   "differences": null,
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Build a level database by pruning each layer independently with SparseGPT at several sparsities, then run a $(1+\\lambda)$ evolutionary algorithm with budget-preserving level-switch mutation and multi-step selection on growing token samples.",
+  "quote": "We approach this optimization problem using evolutionary search, which is a specific form of randomized search.",
+  "solver_class": "greedy OBS with weight update + evolutionary search",
+  "steps": [
+   "Per layer $k$, SparseGPT at levels $s+lD/n_k$ (step $D$ weights) fills the database",
+   "Start from uniform levels $v=(0,\\dots,0)$",
+   "Each generation: $\\lambda$ offspring by level switches (one layer up, one down), so the budget is preserved",
+   "Multi-step selection: rank offspring by KL on growing token samples; the parent survives unless an offspring beats it"
+  ],
+  "exactness": "heuristic",
+  "gap": "Randomised local search without optimality guarantee (proved only for linear fitness); database levels are per-layer SparseGPT solutions, not re-optimised for the stitched model."
+ },
+ "note": "The paper calibrates on FineWeb-Edu tokens; our chain uses the benchmark's 128 C4 windows for both the database and selection. Starting from uniform levels matches the paper's text for sparsity (Alg. 1 shows random initial candidates).",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "formulation.quote: the abstract fragment 'By formulating dynamic compression as a general optimization problem' does not state the problem; replaced by the Sec. 3 sentence introducing argmax f s.t. g <= C",
+   "source: noted that the problem equations are unnumbered display math"
+  ]
+ }
+}

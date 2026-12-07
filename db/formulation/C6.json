@@ -1,0 +1,51 @@
+{
+  "id": "C6",
+  "short": "OWL",
+  "author": "claude-harness",
+  "source": "papers/OWL/arxiv_text.tex, Sec. 3.2 (LOD, Eq. 1) and Sec. 3.3 (OWL); App. per-block vs per-layer",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: OWL poses choosing one sparsity per decoder block, averaging to the target and within plus or minus lambda of it, so that blocks with more Wanda-score outliers are pruned less; no objective is written.",
+    "quote": "Therefore, there is a need of an ideal layerwise sparsity that aligns effectively with the layerwise outlier distribution while maintaining computational and memory efficiency.",
+    "problem": "find $s_1,\\dots,s_L$ with $s_b \\propto 1-D_b$ (paper's rule), $s_b\\in[s-\\lambda,s+\\lambda]$, $\\frac1L\\sum_b s_b = s$",
+    "variables": "per-decoder-block sparsity ratios (the masks inside each block then follow from Wanda)",
+    "objective": "none written; in words, preserve outlier weights by aligning block sparsity with the layerwise outlier distribution (LOD)",
+    "constraints": "mean sparsity $s$ over blocks; each $s_b$ within $\\lambda$ of $s$; inside a block, unstructured Wanda pruning per output row at $s_b$",
+    "scope": "whole model (allocation across decoder blocks), then per row",
+    "problem_class": "sparsity allocation across layers",
+    "symbols": "$A_{ij}=|W_{ij}|\\,\\|X_j\\|_2$: Wanda outlier score; $D_b$: fraction of $A_{ij}$ in block $b$ above $M$ times the block mean; $M$: outlier threshold; $\\lambda$: allowed deviation; $L$: number of blocks",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "no display equation; three inline fragments in Sec. 3.3 (OWL), paragraph 'To address this issue, we propose...' (line 241 of arxiv_text.tex); D defined by Eq. 1 (Sec. 3.2, LOD)",
+      "paper_latex": "$ S_i \\propto 1-D_i $ ; $S_i \\in [S-\\lambda, S+\\lambda]$ ; while maintaining an average sparsity of $S$ across all layers",
+      "renamed": "S_i -> s_b, D_i -> D_b, S -> s, n layers -> L blocks (paper indexes layers i=1..n but assigns one ratio per Transformer block, App. per-block)",
+      "differences": "The paper writes no problem equation: the proportionality rule $S_i \\propto 1-D_i$ and the band $S_i \\in [S-\\lambda, S+\\lambda]$ are two separate inline math fragments of Sec. 3.3, and the mean constraint is stated only in words ('maintaining an average sparsity of $S$ across all layers'), which our one-liner writes as $\\frac1L\\sum_b s_b = s$. Our line joins the three into one 'find ... with ...' statement (separator ' ; ' in paper_latex is ours) and adds the tag '(paper's rule)'; the definition of $D_b$ (Eq. 1) is kept in symbols, not in the problem line.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "A closed-form allocation rule: compute each block's outlier ratio on the dense model, map it linearly to a sparsity in the plus-or-minus lambda band with mean equal to the target, then prune each block row-wise with Wanda.",
+    "quote": "Guided by the principle that layers with a higher proportion of outliers should have a lower sparsity",
+    "solver_class": "sparsity allocation + closed-form score + top-k",
+    "steps": [
+      "On the dense model, compute $A_{ij}=|W_{ij}|\\,\\|X_j\\|_2$ for every linear of each decoder block $b$.",
+      "Outlier ratio $D_b$ = share of scores with $A_{ij} > M\\bar A_b$, $\\bar A_b$ the block mean.",
+      "Paper: $s_b \\propto 1-D_b$ inside $[s-\\lambda,s+\\lambda]$ with mean $s$; (code) min-max rescale $D_b$ to $[0,2\\lambda]$ and set $s_b = s-\\tilde r_b+\\operatorname{mean}(\\tilde r)$.",
+      "Prune blocks sequentially with Wanda: per output row, zero the $\\lfloor s_b d_{in}\\rfloor$ lowest $|W_{ij}|\\,\\|X_j\\|_2$.",
+      "$M$ and $\\lambda$ chosen by a small hyperparameter sweep."
+    ],
+    "exactness": "heuristic",
+    "gap": "No loss is optimised: the linear outlier-to-sparsity map and $M$, $\\lambda$ are set by principle and a sweep, not derived from an objective."
+  },
+  "note": "Chain = OWL with Wanda as the base pruner (the paper's two variants are OWL w. Wanda and OWL w. SparseGPT); one ratio per decoder block as in the paper's per-block appendix; N:M and structured variants not ported.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "problem: paper's rule is $S_i \\propto 1-D_i$, not merely 'decreasing in D_b'",
+      "step 3: min-max rescaling to [0,2 lambda] is the code's rule, marked (code); paper states only proportionality, band and mean",
+      "note: paper pairs OWL with Wanda and SparseGPT only, not with magnitude"
+    ]
+  }
+}

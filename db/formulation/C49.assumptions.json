@@ -1,0 +1,121 @@
+{
+  "id": "C49",
+  "short": "OPTIMA",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer output error stands for loss",
+      "text": "The quantity to keep low is the squared Frobenius distance $\\|XW - X(M\\odot\\hat W)\\|_F^2$ between the pruned and dense outputs of one linear layer on calibration inputs, with every output channel and every token weighted equally; the paper's own limitations section concedes this is not perfectly aligned with task accuracy.",
+      "kind": "explicit",
+      "evidence": "under the assumption that keeping each layer's output close to the dense model's keeps the end-to-end error small",
+      "consequence": "If some output channels or tokens matter more to the downstream loss than others, the exact minimiser of the equal-weight reconstruction can lower the layer error without improving accuracy: with Wanda masks at 50 % unstructured on Gemma 2 2B, OPTIMA cuts WikiText2 perplexity from 327.45 to 215.63 while the six-task average falls from 50.27 to 50.10, a case the paper files under 'lower layer-wise error does not help end to end'.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Layers are independent subproblems",
+      "text": "Pruning the whole model is modelled as a sequence of independent per-layer problems, each with its own input Gram $H = X_l^\\top X_l$, so the errors of different layers are presumed to add up without cross-layer curvature terms.",
+      "kind": "explicit",
+      "evidence": "To make PTP tractable, the problem is decomposed into independent layer-wise subproblems.",
+      "consequence": "If errors of consecutive layers interact or compound through depth, each layer reconstructed optimally on its own still lets the end-to-end error grow faster than the sum of per-layer errors predicts.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Mask fixed; kept weights the only decision",
+      "text": "The support $\\mathcal S_j$ of every column is taken from an external mask selector before the update and is not a decision variable; the problem of Eq. 5 only chooses the free entries of $\\Delta w_j$ with the pruned entries pinned to $-(w_j)_i$, in place of the joint mask-and-weight problem of Eq. 1.",
+      "kind": "explicit",
+      "evidence": "After selecting $\\mathbf{M}_l$ (e.g., by magnitude), the problem simplifies to \\autoref{eq:weight_only}, which is a convex least-squares problem",
+      "consequence": "If the jointly optimal mask differs from the selector's, the minimum of Eq. 5 stays above the joint optimum of Eq. 1 whatever solver is used, so exact solving caps the gain at what the fixed mask allows; the paper's ADMM comparison finds two exact fixed-mask solvers within 0.15 accuracy points and points to mask selection as the remaining headroom."
+    },
+    {
+      "label": "Calibration Gram represents the data",
+      "text": "The input covariance $H$ built from 128 C4 windows of 2048 tokens stands in for the curvature on the evaluation text and tasks, so minimising reconstruction error under this $H$ is taken to preserve performance elsewhere.",
+      "kind": "implicit",
+      "evidence": "implicit: App. A takes every calibration statistic (the Hessians $H$ and the Wanda norms) from 128 C4 windows of 2048 tokens, and chain I49 does the same, while every reported metric is WikiText2 perplexity or six zero-shot tasks; App. F varies only the C4 draw and the sample count, never the calibration source, and the paper never claims that C4 matches the evaluation text.",
+      "consequence": "If the C4 calibration activations differ from the evaluation distribution, the kept weights are fitted to the wrong covariance and the pruned model degrades on WikiText2 and the zero-shot tasks even though the calibration objective is minimised exactly.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Same sparsity in every row and layer",
+      "text": "Every linear layer is pruned to one ratio $s$ and, within a layer, every output row gives up the same $\\lfloor s\\,d_{in}\\rfloor$ columns; the budget is never allocated across rows or layers.",
+      "kind": "implicit",
+      "evidence": "implicit: the chain prunes every linear layer of every block to the same $s$ (50 % unstructured on the harness) and the Wanda mask removes $\\lfloor s\\,d_{in}\\rfloor$ entries per output row, so each row QP has the same number of free variables (tree Q7 for rows, Q1 for layers); the paper departs from uniformity only in its 2:4 runs, which the chain does not perform, where it leaves attention dense because 'attention projections are parameter-light yet accuracy-critical'.",
+      "consequence": "If some rows or layers are far more sensitive than others, forcing all of them to the same ratio wastes reconstruction capacity where pruning is cheap and loses accuracy where it is expensive; the paper's 2:4 runs show the extreme case, where extending 2:4 to attention collapsed every method to near-random accuracy.",
+      "tree_id": "Q7"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Wanda score picks a good support",
+      "text": "Each row's pruned set $E_i$ is the $\\lfloor s\\,d_{in}\\rfloor$ columns with the smallest $|w_{ij}|\\,\\|X_{j,:}\\|_2$, a diagonal proxy of the same Gram objective, chosen on the dense weights and never revisited; this support is assumed close to what a joint choice of mask and update would give.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 takes the masks as an input and Sec. 4 couples the update with the masks Wanda generates; the paper states that per-column optimality does not imply global optimality of the joint mask-and-weight problem, so the design relies on the diagonal-score support being near the joint optimum's support.",
+      "consequence": "If the full-Gram update would favour a different support (for instance keeping correlated columns the diagonal score discards), the solver returns the exact optimum of a poor mask and the gain over plain Wanda shrinks or reverses.",
+      "tree_id": "Q605"
+    },
+    {
+      "label": "PCG to tolerance reaches the minimiser",
+      "text": "The paper certifies each column QP with rAPDHG at relative and absolute tolerance $10^{-2}$; the design instead runs support-masked Jacobi-preconditioned conjugate gradients on all rows at once until $\\|g_i\\|_2 \\le 10^{-3} r_{0,i}$ or $T=1000$ steps, and assumes the stopped iterate is as good as the exact per-row least-squares solution.",
+      "kind": "explicit",
+      "evidence": "Tightening the tolerance by one to two orders of magnitude changes the six-task average by at most about 0.6 points with no consistent direction",
+      "consequence": "If some rows stall before the relative residual is met (the step cap is hit on an ill-conditioned Gram), they keep only a partial compensation (CG lowers each row's objective monotonically, so they are not made worse), and because the paper's tolerance ablation covers only LLaMA 3.2 1B and Gemma 3 1B at 50 %, its 'loses no accuracy' verdict is assumed, not shown, to carry over to the harness LLaMA-7B and to a step-capped PCG.",
+      "tree_id": "Q1115"
+    },
+    {
+      "label": "Calibration-error gate blocks bad updates",
+      "text": "A layer's updated weights, cast to fp16, are kept only if their mean row quadratic error $\\mathcal E$ under $Q_k$ is strictly below that of the uncompensated masked weights. The chain keeps this matrix-level test but drops the paper's rule that reverts a matrix when fewer than 95 % of a batch's QPs converged, and the paper's report that the fallback never fires with Wanda masks was measured only on LLaMA 3.2 1B, with the full two-part fallback.",
+      "kind": "explicit",
+      "evidence": "The fallback costs compute but guarantees that the layer-wise reconstruction error is never worse than with the mask selector's own update.",
+      "consequence": "Because the test averages over rows, rows that stall or get worse in the fp16 cast are accepted whenever the matrix average improves, so the gate guarantees only 'no worse than the masked Wanda weights' on calibration, not that every row reaches its QP optimum.",
+      "tree_id": "Q1116"
+    },
+    {
+      "label": "Pruned-block inputs for later layers",
+      "text": "Decoder blocks are processed in forward order; the inputs $\\tilde X_k$ that build $Q_k$ and the Wanda scores for block $b$ are recomputed through the already pruned and updated blocks $1,\\dots,b-1$, and these drifted activations are assumed to be the right inputs for reconstruction.",
+      "kind": "explicit",
+      "evidence": "Layers are processed sequentially: once the weight matrices of layer $L$ have been pruned and updated, the activations are recomputed with the updated weights",
+      "consequence": "The target is $\\tilde X_k W_k$, the dense weights applied to drifted inputs, not the dense model's own activations $X_k W_k$, so each layer reproduces whatever drift the earlier blocks introduced instead of correcting it, and large upstream drift anchors the reconstruction to the wrong outputs.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Dense same-block inputs for every matrix",
+      "text": "Every linear layer of block $b$ takes its inputs, Gram $Q_k$ and Wanda norms from one forward pass of the still-dense block, so the attention output and MLP down projections are reconstructed on inputs produced by the unpruned Q/K/V and Up/Gate projections, not by the pruned versions they receive at test time.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 captures the inputs of every weight matrix of layer $L$ from one forward pass of $L(\\mathbf X)$ before any matrix of $L$ is updated and recomputes activations only after the whole layer (line 20); chain I49 says 'block $b$ dense' and code.py prunes each linear 'on the statistics of one forward of the dense layer'.",
+      "consequence": "If pruning Q/K/V or Up/Gate noticeably shifts the inputs of the attention output or down projection, those matrices are fitted to activations they never see at test time; these are also the only projections on which the paper's fallback ever fires (with SparseGPT and Thanos masks on LLaMA 3.2 1B)."
+    },
+    {
+      "label": "128 windows estimate the full Gram",
+      "text": "The $d_{in}\\times d_{in}$ token-mean covariance (up to $d_{in} = 11{,}008$ for the down projection of the harness LLaMA-7B) is estimated from 128 windows of 2048 tokens (262,144 tokens) and used as the exact curvature with no damping or shrinkage, since the paper defines optimality 'with respect to the estimated Hessian'; this sample is assumed large enough that the per-row solves are not driven by sampling noise.",
+      "kind": "explicit",
+      "evidence": "\\ours's perplexity stays below Wanda's at every size from 32 to 256 samples and changes little with the sample count",
+      "consequence": "If the Gram estimate is noisy in its off-diagonal entries, the exact undamped solve transfers pruned columns' contributions onto kept columns through spurious correlations and the updated weights do not generalise; the paper's evidence against this (sample-size sweep, five-draw variance) comes only from LLaMA 3.2 1B, and the sweep reports only WikiText2 perplexity."
+    },
+    {
+      "label": "Undamped free-coordinate Gram is definite",
+      "text": "The solver works on the raw token-mean Gram $Q_k = \\frac1M X_k X_k^\\top$ with no damping; the sub-matrix on each row's kept columns must be positive definite so that the per-row minimiser is unique and fixed by the calibration data.",
+      "kind": "explicit",
+      "evidence": "the minimizer is unique when $\\mathbf{H}$ restricted to the free coordinates is positive definite, and $\\mathbf{H}$ is not damped",
+      "consequence": "If kept channels are dead or collinear on the calibration windows, the free sub-Gram is singular and the per-row minimiser is not unique, so the kept weights along those directions are set by the PCG start $D=0$, the $10^{-12}$ diagonal floor and the zero-step guard rather than by the data, and the paper's unique per-column optimum no longer pins them down."
+    },
+    {
+      "label": "Shifted channel norms rank like Wanda",
+      "text": "Following the official run script, the design adds a small floor $c$ (the smallest positive channel squared norm) to every column's $\\|X_{j,:}\\|_2^2$ before taking the square root in the Wanda score; this is assumed to leave the per-row ranking of $|w_{ij}|\\,\\|X_{j,:}\\|_2$ essentially unchanged.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper describes the masks only as Wanda's and never mentions the --shift_zero_metrics option of its run script; chain I49 applies $\\tilde s_j = s_j + \\min_{q:s_q>0} s_q$ before $\\sqrt{\\cdot}$ (code.py adds $\\min(1, \\min_{q:s_q>0} s_q)$ when some channel is exactly zero), so a dead channel scores $|w_{ij}|\\sqrt{c}$, still small, and the ranking changes only among columns whose squared norm is comparable to $c$.",
+      "consequence": "If a dead channel carries a large $|w_{ij}|$, it can keep a slot that has zero curvature in $Q_k$ while a live column is pruned, which raises the error OPTIMA must absorb and makes the free sub-Gram singular; the effect is limited to such near-dead channels.",
+      "tree_id": "R694"
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Exact undamped minimiser is the target — duplicate: its failure mode (fitting Gram sampling noise) is the '128 windows estimate the full Gram' item and its 'undamped' part is the definiteness item; it was also mislabelled implicit, since the paper states 'Optimality here is defined with respect to the estimated Hessian' and '$\\mathbf{H}$ is not damped' (Sec. 3.1); folded into the 128-window item."
+    ],
+    "added": [
+      "Dense same-block inputs for every matrix — confirmed missing: Alg. 1 line 2 captures every matrix's inputs from one forward pass of $L(\\mathbf X)$ before any update and recomputes only at line 20, and I49/code.py use the dense block; distinct from R1, which concerns earlier blocks."
+    ],
+    "relabelled": [
+      "Calibration Gram represents the data — explicit -> implicit: the quoted Sec. 2 sentence only defines post-training pruning; grep finds no claim that C4 represents WikiText2 or the zero-shot tasks, and App. F varies only the C4 draw and sample count."
+    ]
+  }
+}

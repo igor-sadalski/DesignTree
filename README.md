@@ -39,6 +39,10 @@ built from the same `data/tree.json`.
   7B · 50 % hold elsewhere?
 - **plain story.** The tree in prose: one box per stretch of the derivation between two branch points, each
   branch told as a departure from the story so far.
+- **formalization → solution.** One separate path per published design, nothing merged: how the paper models
+  the pruning problem (explicit, implicit or only a score) and how it solves that model (solver class, exact /
+  approximate / heuristic, what is left unsolved), with verbatim quotes from the paper. Filters by problem class,
+  solver, sparsity pattern and training needs. Records in `db/formulation/`.
 - **shared formalization and designs.** Designs grouped by the identical function they minimise, so you see
   which methods are the same problem attacked with different solvers, and whether they output a mask or
   updated weights.
@@ -48,7 +52,7 @@ built from the same `data/tree.json`.
   curated designs with a slider through the run, so you see how a search moves through the performance space.
 
 Click any box for its full text; click a design for its pseudocode, code, assumptions and score. A URL hash
-(`#planes`, `#ood`, `#story`, `#shared`, `#sharedbench`, `#spawn`) opens a panel directly.
+(`#planes`, `#ood`, `#story`, `#form`, `#shared`, `#sharedbench`, `#spawn`) opens a panel directly.
 
 ## What is where
 
@@ -62,6 +66,7 @@ db/                 the source records tree.json was built from (human-readable 
   chains/C<n>/      one design: chain.json (its derivation path, assumptions, pseudocode), code.py (the port
                     of the method, prune_model() hook of the benchmark), results/*.json (benchmark runs)
   narrative.json    the prose used by the plain-story tab
+  formulation/      the formalization -> solution records (C<n>.json + assumptions / requires / tags / unified)
   shared/           the shared-formalization records
   reference.json    the dense model's perplexity (scores are shown as multiples of it)
   surrogate_quality.json   fidelity measurements of the surrogates, shown in the design panel

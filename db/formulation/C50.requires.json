@@ -1,0 +1,84 @@
+{
+  "id": "C50",
+  "short": "ROSE",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: one-shot closed-form OBS mask selection and weight updates per linear layer (SparseGPT), run on a column order chosen by a magnitude-times-activation-norm heuristic, with no fine-tuning before or after.",
+    "evidence": "a new one-shot layerwise pruning method based on the second-order pruning framework"
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Once per linear layer, after reordering: Cholesky of the damped, permuted $P_k^\\top H P_k$, cholesky_inverse, then the upper Cholesky factor $U$ of its inverse ($O(d_{in}^3)$, fp32, TF32 off). The 128-column-blocked sweep then reads rows of $U$ only: OBS scores $(w'_{ij})^2/U_{jj}^2$ to pick each block's mask and rank-1 compensation $w'_{i,j+1:} \\mathrel{-}= (w'_{ij}/U_{jj})\\,U_{j,j+1:}$ for every column, lazily batched per block ($O(d_{out} d_{in}^2)$, a sequential loop over all 4096-11008 columns of LLaMA-7B). No per-column re-inversion, but the per-column prune-and-update sweep is SparseGPT's, which the final C1 record costs expensive; our harness measured prune_s 284.7 s for ROSE on LLaMA-7B at 50 % (C1 SparseGPT 237.9 s, Wanda 24.01 s), and the paper reports 5.15 vs 4.76 minutes for SparseGPT on LLaMA2-7B. Because the factor is of the permuted Gram, a harness cannot reuse a cached SparseGPT factor for a columnar layer: the permutation must be known before factoring (App. A: 'the pruning order must be fully determined before pruning is executed'; code: sparsegpt, called on H[:, order][order, :]).",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "The inverse Hessian information used for weight compensation during the whole pruning process can be stored in the lower triangular matrix $\\mathbf{L}$ obtained from the Cholesky decomposition"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "$H_k = \\frac{2}{N}\\sum_{n} \\tilde X_k^{(n)} \\tilde X_k^{(n)\\top}$ per linear layer in fp32, accumulated window by window over the 128 calibration windows from the pruned-prefix model's inputs, once per layer for all linears of a decoder block at once ($d_{in}^2$ fp32, 485 MB for the 11008-wide down projection). ROSE then symmetrically permutes it, $P_k^\\top H_k P_k$ (an index gather, no recomputation; Algorithm 1 reorders $X$ instead, which is the same Gram), applies the dead-channel guard and adds $0.01 \\cdot \\mathrm{mean}(\\mathrm{diag}\\,H)$ to the diagonal. The formulation's objective $\\|W_l X_l - \\hat W_l X_l\\|_2^2$ is a quadratic in the same $H$ (code: _update).",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "let $\\mathbf{H}=\\mathbf{XX}^{\\top}$ denote the corresponding Hessian matrix"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward pass per decoder block over 128 x 2048-token C4 windows; forward hooks on every nn.Linear deliver the (tokens x $d_{in}$) input $\\tilde X_k$ of that layer, consumed one window at a time by the Hessian and channel-norm accumulators and never stored whole. The formulation's objective is stated on the same $X_l$, and Algorithm 1 takes $\\mathbf{X}$ as an input (code: _update, one call per window).",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "let $\\mathbf{X} \\in \\mathbb{R}^{(B \\times L) \\times N}$ represent the input activation matrix, where $B$ represents the batch size and $L$ denotes the sequence length"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are pruned in forward order $b = 1..L$; the 128 calibration windows are captured at block 0 and pushed through the already-pruned blocks $1..b-1$ so that block $b$'s linears see pruned-model inputs (each block runs twice: once with hooks to accumulate $H$ and the channel norms, once after pruning to feed the next block). Inherited unchanged from SparseGPT; about two forward passes of the model over the calibration set, blocks cannot be pruned in parallel. The paper only describes layer-wise pruning as sequential; the pruned-input feed itself is in our driver and chain I50 (code.py docstring: 'prune each, rerun the layer'), not stated by the paper.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "aims to remove less significant weights from each layer sequentially while maintaining overall model performance"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Per-input-channel $\\ell_2$ norm $\\|X_j\\|_2$ for the Wanda-type pre-pruning score $S_{ij} = |W_{ij}| \\cdot \\|X_j\\|_2$ on the unpruned weights, once per linear layer. Our port accumulates $\\tilde s_j = \\frac{2}{N}\\sum_n \\frac{1}{n}\\|\\tilde X_{j,:}^{(n)}\\|_2^2$ on the window inputs already rescaled by $\\sqrt{2/n}$ (early windows weigh more than in Wanda, following the official code) and uses $\\sqrt{\\tilde s_j}$; it is a by-product of the same hooks as $H$ and costs one vector of $d_{in}$ per layer (code: _update, scaler).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "where $\\cdot$ represents the element-wise product and $\\|\\mathbf{X}_j\\|_2$ denotes the $\\ell_2$ norm of the corresponding input activation"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "ROSE's own step, pre-pruning plus two-level reordering (code: column_order): per 128-column block one sort of the flattened $d_{out} \\times 128$ scores to take the smallest as the loss matrix (the code keeps scores $\\le$ the $\\lfloor s\\, d_{out} |B_b| \\rfloor$-th sorted value, i.e. $\\lfloor s\\, d_{out} |B_b| \\rfloor + 1$ entries ties aside; the chain writes $\\lfloor s\\, d_{out} |B_b| \\rfloor$), column loss $l_j$ = column sum of those, block loss $L_b$ = sum over the block; per layer the relative range of block losses ($(\\max - \\min)/\\max$ in the code and our chain, $(\\max - \\min)/\\mathrm{mean}$ in the paper's Eq. 7) tested against $\\eta = 0.5$; if columnar, argsort of columns inside each block by $l_j$ and of blocks by $L_b$ gives the permutation $P_k$, applied as a gather of $W$ (cols) and $H$ (rows and cols, $d_{in}^2$ entries) before the OBS sweep and inverted on $\\hat W$ afterwards. Weight-and-norm only, no data pass beyond the one already needed for $H$.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "two additional lightweight steps compared to SparseGPT: computing the pruning loss and performing reordering operation. The overall pruning time increases marginally relative to SparseGPT (from 4.76 minutes to 5.15 minutes on the LLaMA2-7B"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 128 samples of 2048 tokens randomly selected from the first shard of C4 (official code: slow tokenizer); chain: 128 random 2048-token C4 train windows, seed 0, from the harness's allenai/c4 shard with the fast tokenizer, captured at decoder block 0 and pushed through the pruned blocks",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness must run SparseGPT's block-sequential calibration pass (128 x 2048-token windows through already-pruned blocks) accumulating per linear layer a damped fp32 Gram Hessian $H = XX^\\top$ plus per-input-channel squared norms, compute from the unpruned weights a per-128-column-block Wanda-score pre-pruning loss, its column and block sums and their relative range, permute $W$ and $H$ by the resulting order when the range exceeds 0.5, Cholesky-factor the permuted inverse Hessian once per layer and run the column-sequential blocked OBS sweep with rank-1 updates, then unpermute; no gradients, no training, no search, no stored dense outputs (the reconstruction-error study behind $\\eta = 0.5$ is analysis, not part of the run).",
+  "review": {
+    "dropped": [
+      "dense-targets — accepted the critique after re-checking: Algorithm 1 (App. B) takes the 'identification threshold $\\eta$' as an input and code.py hard-codes THRESHOLD = 0.5; neither stores dense layer or block outputs. The reconstruction errors appear only in analyses (Fig. 1, Sec. 5.2 tables, App. D.4 'we compare the reconstruction error after reordering weight blocks with that of SparseGPT', which fixed 0.5 on LLaMA3-8B at 70 %), and Eq. 1's objective needs only $W$ and $H$, so the formulation needs no stored targets either."
+    ],
+    "added": [],
+    "changed": [
+      "hessian-inverse — cost moderate -> expensive (own re-check; the critique's claim that moderate matches C1 is wrong): the final C1 SparseGPT record costs the same once-per-layer factor plus column-sequential OBS sweep expensive, as do the finished SparseGPT-wrapping records C6, C9, C18; ROSE runs that sweep unchanged on the permuted layer (code.py sparsegpt) and our run took 284.7 s vs 237.9 s for SparseGPT and 24.01 s for Wanda. Detail now cites the timing and App. A 'the pruning order must be fully determined before pruning is executed'; evidence (line 150) kept.",
+      "sequential-propagation — kept, detail notes that the paper's fragment (line 117) is its generic description of layer-wise pruning and the pruned-input feed is only in our driver and chain I50; no stronger fragment exists in arxiv_text.tex (grep: sequential/propagat/previous layer).",
+      "other — kept, detail corrected per the critique's nit: the code's loss matrix keeps scores <= the int(numel*s)-th sorted value, i.e. floor(s d_out |B_b|)+1 entries (ties aside); paper Eq. 7 mean-vs-max discrepancy re-verified (line 241).",
+      "gram-hessian, forward-activations, activation-norms — re-checked against code.py (_update: H <- H n/(n+1) + (sqrt(2/n) x)(sqrt(2/n) x)^T, scaler from the rescaled x; column_order uses |W| sqrt(scaler)) and the paper (lines 131, 202, 209 verbatim); kept unchanged. Training level none re-checked (line 560; no backward pass or optimizer in code.py); nothing missing."
+    ]
+  }
+}

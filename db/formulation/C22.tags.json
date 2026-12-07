@@ -1,0 +1,19 @@
+{
+ "id": "C22",
+ "short": "DSF",
+ "competes": [
+  "per matrix"
+ ],
+ "optimiser": [
+  "ADMM",
+  "alternating"
+ ],
+ "output": "extra parameters",
+ "how": "One threshold over the whole weight matrix, so rows can end up with different sparsity (a magnitude mask over each whole factor matrix inside the ADMM steps). It stores the weights as a product of factors.",
+ "notes": {
+  "competes": "a magnitude mask over each whole factor matrix inside the ADMM steps",
+  "solver_class": "alternating minimisation + ADMM / operator splitting"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

@@ -1,0 +1,143 @@
+{
+ "id": "C28",
+ "short": "LoSA",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Layer output error stands for loss",
+   "text": "Eq. 1 replaces the test loss by the sum over layers of the unweighted squared output error $\\|W_iX_i-(M_i\\odot(W_i+B_iA_i))X_i\\|_2^2$ on calibration inputs, following SparseGPT; every output coordinate of every layer is treated as equally harmful to the loss.",
+   "kind": "explicit",
+   "evidence": "we conceptualize the implementation of sparsity in LLMs as a layer-wise reconstruction problem. Our objective is to minimize the difference in output between each layer of a sparse LLM and its corresponding dense counterpart.",
+   "consequence": "If the loss is more sensitive to some layers or output directions than others, the per-layer errors $\\mathcal L_i$ that drive the rank allocation mis-measure the damage and recovery capacity goes to the wrong layers.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Masked low-rank update repairs kept weights",
+   "text": "The only change allowed to the kept weights is a rank-$r_i$ product $B_iA_i$ masked to the support of $M_i$ (so it can be merged into the sparse matrix); the correction needed after removing 50--70 % of the weights is assumed to be expressible by such a masked low-rank update of mean rank $\\Omega^t$ (6 to 10, at most 8 in the chain's fixed-width factors).",
+   "kind": "explicit",
+   "evidence": "Using low-rank adaptation can effectively restore the performance of sparse LLMs. ... we dynamically sparsify the low-rank adaptation, ensuring they align with the sparsity patterns of the LLM weights",
+   "consequence": "When the needed correction has mass outside the support or rank above the allotted $r_i$ (at most 8 in the chain), the family cannot express it; the paper's own Sparse LoRA rows show the support mask alone costing about 0.2 perplexity and 0.4--0.9 accuracy points against unmasked LoRA at 70 %.",
+   "tree_id": "Q485"
+  },
+  {
+   "label": "Redundant (correlated) layers are less important",
+   "text": "From the multi-layer Information-Bottleneck objective (Eq. 3) the paper takes a layer whose representation shares much mutual information with the other layers to be dispensable, and defines importance as $p_i=e^{-\\sum_{j\\ne i}I(X_i,X_j)}$ on the decoder-layer inputs; redundancy of the representation is equated with low sensitivity of the loss to pruning that layer's weights.",
+   "kind": "explicit",
+   "evidence": "This implies that layers that are highly correlated with others are less important.",
+   "consequence": "A layer that copies much of the residual stream (high CKA with its neighbours) but whose weights carry a large irreplaceable update gets the highest sparsity and the loss rises more than under uniform rates.",
+   "tree_id": "Q487"
+  },
+  {
+   "label": "Sparsity cost linear in layer rates",
+   "text": "Eq. 6 models the allocation as the linear program $\\min_s p^\\top s$ s.t. $\\frac1n\\sum_i s_i=\\Theta$: the damage of pruning layer $i$ is taken to grow linearly in $s_i$ with slope $p_i$, with no interaction between layers and no curvature as a layer approaches 100 % sparsity.",
+   "kind": "explicit",
+   "evidence": "determining the layer-wise sparsity rate is transformed into a linear programming problem",
+   "consequence": "Eq. 6 alone is optimised at a vertex (the least important layers pruned completely), so the official code, followed by the chain, adds an unstated box $[\\bar s_t-\\delta_t,\\bar s_t+\\delta_t]$ with $\\delta_t\\in\\{0.01,0.02,0.03\\}$; the allocation then shifts uniform rates by only $\\pm\\delta_t$ (two levels in the chain, which solves the LP exactly), and with no curvature term nothing signals that a layer has been pruned too far."
+  },
+  {
+   "label": "One rate and rank per decoder layer",
+   "text": "Although Eq. 1 indexes weight matrices $W_i$, the importance $p_i$ is computed on decoder-layer hidden representations and the rank $r_i$ on decoder-layer outputs, so all seven linear layers of a decoder block share one sparsity $s_i$ and one adapter rank $r_i$.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 4--7 compute $I(X_i,X_j)$ between the hidden representations $X_1,\\dots,X_n$ of the $n$ layers and Fig. 3 plots one sparsity rate per layer of LLaMA, so the per-matrix $s_i$ of Eq. 1 is in fact one rate per decoder layer (the chain: every $k\\in\\mathcal B_b$ gets $s_b$ and $r_b$).",
+   "consequence": "Linear layers of different sensitivity inside one block (e.g. down_proj vs v_proj) receive the same rate and the same rank, so any gain from a per-matrix allocation is forgone.",
+   "tree_id": "Q15"
+  },
+  {
+   "label": "Per-layer errors add, inputs fixed",
+   "text": "Eq. 1 sums the $n$ layer errors $\\mathcal L_i$ with each layer's input $X_i$ held fixed, so the error of one layer is presumed not to change what the next layer sees and the total damage to be the sum of separable per-layer terms.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 1 writes the objective as $\\sum_{i=1}^n\\mathcal L_i$ with fixed feature maps $X_i$, and both the LP (Eq. 6) and the rank rule (Eq. 8) treat each layer's cost or error as its own quantity.",
+   "consequence": "When a layer's error is amplified or cancelled by later layers, $\\sum_i\\mathcal L_i$ misranks how harmful an allocation is, so rates and ranks chosen layer by layer need not lower the end-to-end loss.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "C4 and tuning text match test text",
+   "text": "The feature maps $X_i$ in Eq. 1 and Eq. 7 come from 128 C4 sequences and the adapters are trained on 10K Alpaca-GPT4 samples (the chain: chunks of the same 128 C4 windows), while quality is read on WikiText-2 and seven zero-shot tasks; the masks, importances, errors and adapters fitted on that text are assumed to carry over.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3.1 fixes 128 C4 sequences for sparsification and a random 10K subset of Alpaca-GPT4 for fine-tuning, and evaluates on WikiText-2 and lm-eval-harness; no sentence relates these distributions.",
+   "consequence": "If the fine-tuning text differs from the test text the adapters fit the former, and in the chain, where each C4 token is seen about ten times, the adapters can memorise the calibration windows instead of lowering WikiText-2 perplexity.",
+   "tree_id": "P1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Mask and rates ignore adapter repair",
+   "text": "Although Eq. 1 is posed as one joint problem, each round the layer rates (RMI linear program) and the mask (Wanda on the merged weights) are chosen without regard to what the support-masked adapters can repair, and the adapters are then fitted to whatever support results; no round is accepted or rejected by the value of Eq. 1 or of the loss.",
+   "kind": "explicit",
+   "evidence": "Our optimization objective underscores the necessity of determining three critical parameters in the joint optimization process for sparse fine-tuning: sparsity mask $\\boldsymbol{M}$, layer-wise sparsity rates $\\boldsymbol{s}$, and the rank allocations for each layer $\\boldsymbol{r}$. To derive the sparsity mask $\\boldsymbol{M}$, we leverage existing sparsity methods such as SparseGPT",
+   "consequence": "A rate or mask that the adapters could cheaply repair is treated the same as one they cannot, and because no round is checked against Eq. 1 or the loss, a round that makes the model worse is kept and built on in every later round."
+  },
+  {
+   "label": "Wanda score re-masks merged weights",
+   "text": "Each round the mask of $W^t+B^tA^t$ is taken by zeroing, in every output row, the $\\lfloor s_b\\,c_{\\text{in}}\\rfloor$ lowest $|w_{ij}|\\,\\|X_j\\|_2$ (Wanda, pruned-stream norms); its square is the exact output error of removing that one weight alone, but the error of removing several weights of a row equals the sum of their scores only when the input Gram matrix is diagonal. The mask is presumed good at the shifted rates and after the adapters have moved the weights.",
+   "kind": "explicit",
+   "evidence": "Get sparse mask $\\boldsymbol{M}^t$ of $\\boldsymbol{W^{t}+B^{t}A^{t}}$ through SparseGPT or Wanda",
+   "consequence": "With correlated input channels the score misranks sets of weights, and because it is taken on $W^t+B^tA^t$, adapter corrections fitted to the previous support decide which weights survive the next mask.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Linear CKA on 64 windows estimates RMI",
+   "text": "The intractable $I(X_i,X_j)$ is replaced by linear normalised HSIC (CKA) between flattened layer inputs, computed in the chain from $64\\times 64$ centred Gram matrices of $N_c=64$ calibration windows and then normalised to sum one before $p_b=\\exp(-\\beta\\tau_b/\\sum_l\\tau_l)$; this linear, sample-based statistic is assumed to rank layers as the true mutual information would.",
+   "kind": "explicit",
+   "evidence": "we use the feature maps to estimate the RMI indicator, making the practical calculation of RMI possible",
+   "consequence": "Adjacent residual-stream inputs have near-identical CKA, so the normalised importances differ by only about 0.002 (noted in the chain's code) and the exactly solved LP splits layers into the $\\bar s_t-\\delta_t$ and $\\bar s_t+\\delta_t$ groups on differences that estimation noise from 64 windows can flip."
+  },
+  {
+   "label": "Error-proportional ranks, cuts keep leading columns",
+   "text": "Ranks follow the fixed rule $r_i=\\lfloor\\mathcal L_i/\\mathcal L_{\\text{avg}}\\cdot\\Omega^t\\rceil$ (chain: clipped to $[1,16]$, effective rank capped at the factor width $R=8$), presuming one more rank unit helps in proportion to a block's relative error. When a block's rank falls its adapters keep only the leading columns $B_{k,:,1:r_b}A_{k,1:r_b,:}$ and drop the rest, presuming those columns carry the useful correction (in the chain the dropped columns stay in the width-8 factors and return with their old values if the rank rises again).",
+   "kind": "explicit",
+   "evidence": "Layers with higher reconstruction errors are assigned larger ranks, while those with lower errors receive smaller ranks, maximizing the reduction in reconstruction error for sparse LLMs. ... When $\\boldsymbol{B}, \\boldsymbol{A}$ decrease their rank, the new adaptations directly inherit parameters from the original adaptations and the extra parameters are discarded.",
+   "consequence": "A block whose error is large but not repairable by a low-rank update wastes rank, most blocks saturate at the width 8 once $\\Omega^t$ reaches 9--10 so the allocation collapses towards uniform at the highest sparsity, and since LoRA columns are not ordered by importance each rank cut, made just after $\\mathcal L_i$ was measured with the full correction, removes an arbitrary share of the trained correction for one round's 1,000 samples to relearn.",
+   "tree_id": "Q488"
+  },
+  {
+   "label": "LM-loss fine-tuning solves Eq. 1",
+   "text": "The adapters $B,A$ are trained by AdamW (Paged AdamW in the paper) on the language-modelling loss of the fine-tuning text (Alpaca-GPT4; C4 chunks in the chain), not on the reconstruction objective of Eq. 1; a lower LM loss on that text is taken to lower $\\sum_i\\mathcal L_i$ and the test loss within 1,000 samples per round (6,000 in the last).",
+   "kind": "implicit",
+   "evidence": "implicit: Alg. 1's step 'Update low-rank adaptation weight' and Sec. 3.1 train $\\boldsymbol{B^tA^t}$ with Paged AdamW on 10K Alpaca-GPT4 samples, while Eq. 1 and the rank rule are stated on layer-wise reconstruction error; the paper never relates the two objectives.",
+   "consequence": "The adapters can lower the fine-tuning loss while the reconstruction errors that steer the ranks stay uncontrolled, and with few samples per round a round's adapters are under-trained before the next re-masking discards part of their support."
+  },
+  {
+   "label": "Rounds and rank budget transfer",
+   "text": "Only $T=5$ and $\\Omega^1=6$ were chosen by a sweep (Fig. 2: 70 % Wanda LLaMA-2-7B, a fixed 10K samples) and are reused for every model from 7B to 70B, every sparsity from 40 % to 90 % and both base pruners; the learning rate $2\\times10^{-4}$, the LoSA factor width (8 in the official code and the chain) and the per-round sample split (1,000 in rounds 1--4, 6,000 in round 5, from the official main.py) are fixed and never tuned in the paper.",
+   "kind": "explicit",
+   "evidence": "We set the fine-tuning steps $T=5$ and initial average rank $\\Omega^{1}=6$. ... a larger T may result in insufficient training of the model after each sparsification, which in turn leads to a further increase in perplexity",
+   "consequence": "At another model size, sparsity or base pruner the same five steps, rank budget and per-round sample counts can under- or over-train each round (Fig. 2 shows perplexity rising on both sides of the chosen $T$ and $\\Omega^1$), so the recovery gain over LoRA can shrink without a new sweep."
+  },
+  {
+   "label": "Cubic schedule, masks recomputed each round",
+   "text": "Sparsity is raised in five rounds by $\\Theta^t=\\Theta^f(1-(1-t/T)^3)$, i.e. 48.8, 78.4, 93.6, 99.2 and 100 % of the target, while the mean rank rises linearly by $\\Omega^{t+1}=\\Omega^t+1$; the mask is recomputed on the merged weights and the adapters re-tuned after each step, the ramp being presumed to let the adapters repair each increment before the next.",
+   "kind": "explicit",
+   "evidence": "the cubic sparsity schedule prunes the network more aggressively in the initial phase when redundant connections are abundant, and then gradually reduces the number of weights pruned each time as fewer weights remain in the network ... since the reconstruction error tends to increase with the rising sparsity rate, we linearly increase the average rank",
+   "consequence": "Round 1 chooses 49 % of the target zeros on effectively dense weights ($B=0$, so $W+BA=W$) before the adapters have learned anything, and because zeroed weights never return (official quirk kept in the chain) most of the final support is fixed before any repair, even where a later linear program lowers that layer's rate.",
+   "tree_id": "Q486"
+  },
+  {
+   "label": "Pruned-stream errors, cached dense outputs",
+   "text": "Blocks are pruned in forward order on inputs from the already-pruned prefix (Wanda norms and $O_b^{(t)}$), while the dense outputs $D_b$ are stored once from the dense pass, so $\\mathcal E_b=\\frac1d\\sum_c\\|D_{b,:,c}-O_{b,:,c}^{(t)}\\|_2^2/\\|D_{b,:,c}\\|_2^2$ compares block $b$ against dense targets on a drifted input stream.",
+   "kind": "implicit",
+   "evidence": "implicit: the implementation (I28) records $D_b$ in one dense pass and then runs blocks $1,\\dots,L$ sequentially on the pruned prefix for both the Wanda statistics and $O_b^{(t)}$; the paper says only that the reconstruction error takes 46 seconds to compute.",
+   "consequence": "$\\mathcal E_b$ of late blocks is inflated by upstream error, so the rank rule sends capacity to the end of the network regardless of which block was actually damaged, and the dense targets drift further from reachable outputs as sparsity rises.",
+   "tree_id": "R1"
+  }
+ ],
+ "review": {
+  "dropped": [],
+  "added": [
+   "Rank cuts keep leading adapter columns — skeptic accepted on the substance: Sec. 2.3 states verbatim that when $\\boldsymbol{B}, \\boldsymbol{A}$ decrease their rank 'the new adaptations directly inherit parameters from the original adaptations and the extra parameters are discarded', and both the chain (B[:, :k] @ A[:k]) and the official PEFT layer (layer.py 294, 332-334, iter_rank slices of width-8 factors) keep the leading columns. Folded into the rank item, now 'Error-proportional ranks, cuts keep leading columns' (Q488), so the solution side stays at 8. One correction to the skeptic: only columns that were trained and later cut come back with stale values; columns unused since initialisation still have $B=0$ and return as a zero update (Kaiming-uniform $A$ in the code, Gaussian in the paper)."
+  ],
+  "relabelled": [
+   "Mask and rates ignore adapter repair (was 'Mask, rates, ranks set by separate proxies') — skeptic accepted: narrowed to the coupling no other item covers (rates and mask chosen without regard to what the masked adapters can repair, adapters fitted to whatever support results, no round checked against Eq. 1 or the loss); the per-proxy restatements are their own items and the adapter objective stays in 'LM-loss fine-tuning solves Eq. 1'. Evidence extended to the verbatim 'joint optimization' sentence (Sec. 2.1) plus the next sentence's SparseGPT fragment.",
+   "Error-proportional ranks, cuts keep leading columns (was 'Rank proportional to relative reconstruction error') — skeptic's keep verdict confirmed (Eq. 8 verbatim, mean ranks 6-10, allocate_ranks clip [1,16], width 8, saturation in rounds 4-5); label and text extended with the accepted missing item; evidence joins the Eq. 8 sentence and the inheritance sentence of Sec. 2.3.",
+   "Masked low-rank update repairs kept weights — label and Q485 kept; skeptic right on the rank: the mean is $\\Omega^t$ = 6, 7, 8, 9, 10 by Eq. 9 ($\\Omega^1=6$, +1 per step), at most 8 in the chain's and official code's fixed-width factors, so 'mean rank 8 in the chain' was wrong. Added the verbatim intro fragment 'we dynamically sparsify the low-rank adaptation, ensuring they align with the sparsity patterns of the LLM weights'. Sparse LoRA numbers re-checked in tab:SparseLoRA.",
+   "Sparsity cost linear in layer rates — label kept; consequence reworded as the skeptic asked: the $\\pm\\delta_t$ box is in the official lib/prune.py (delta_ratio 0.01/0.02/0.03, bnds passed to SLSQP) and copied by the chain, and the paper states no bounds (no 'bound' in arxiv_text.tex). Partly against the skeptic's wording: 'two levels' holds only for the chain, which solves the LP exactly; official SLSQP stops short of the vertex with 9-14 of 32 layers between the bounds (code.py DEVIATIONS 2), so the text says 'two levels in the chain'.",
+   "Per-layer errors add, inputs fixed — label and P4 kept; consequence replaced with the separability failure, because the old one (upstream damage in a layer's measured error) is the pruned-stream effect already covered by 'Pruned-stream errors, cached dense outputs' (R1).",
+   "Wanda score re-masks merged weights — label and Q6 kept; skeptic right that the draft was wrong: $|w_{ij}|\\,\\|X_j\\|_2$ squared is always the exact error of removing that one weight alone, and the diagonal Gram (Q6) is needed only for the errors of several removed weights in a row to add. 'Weights zeroed earlier never return' moved to the cubic-schedule item (official quirk, code.py DEVIATIONS 7).",
+   "LM-loss fine-tuning solves Eq. 1 — label kept; text says AdamW (Paged AdamW in the paper), since the chain uses torch AdamW in fp32 (code.py DEVIATIONS 3).",
+   "Rounds and rank budget transfer — label and Alg./Sec. 3.1 evidence kept; skeptic right that the draft overclaimed: only $T$ and $\\Omega^1$ were swept (Fig. 2, 70 % Wanda LLaMA-2-7B, fixed 10K samples); the paper never tunes the learning rate, the LoSA factor width (its only rank-8 sentence is about the LoRA baseline) or the 1,000/6,000 per-round split (official main.py split_size and train[4000:10000]). Evidence adds the verbatim under-training remark for larger $T$.",
+   "Cubic schedule, masks recomputed each round — label and Q486 kept; skeptic right that 'least-trained adapters repair most damage' misled, since the adapters persist and keep training in rounds 3-5 (8,000 samples, 6,000 on the final support); the consequence is now the irreversible round-1 zeros chosen on effectively dense weights ($B=0$). Added the paired linear rank ramp with its verbatim sentence (Sec. 2.4).",
+   "Kept unchanged after re-checking the skeptic's keep verdicts against the paper, chain and official code: 'Layer output error stands for loss' (P5), 'Redundant (correlated) layers are less important' (Q487), 'One rate and rank per decoder layer' (Q15), 'C4 and tuning text match test text' (P1; 10,000 samples over 1,024 chunks, about ten passes), 'Linear CKA on 64 windows estimates RMI' (nsamples=64 for 7B in prune.py) and 'Pruned-stream errors, cached dense outputs' (R1)."
+  ]
+ }
+}

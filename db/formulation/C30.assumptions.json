@@ -1,0 +1,137 @@
+{
+  "id": "C30",
+  "short": "MaskPro",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Calibration text stands for test distribution",
+      "text": "Eq. 1 takes the expectation over an underlying distribution $\\mathcal D$, but the design only ever sees C4-en training text (1 to 320k samples in the paper, 128 in most ablation tables; 16 fixed batches of 32 128-token chunks in the port), which must rank masks the way WikiText-2 perplexity and the zero-shot tasks would.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 1 is written with $\\xi\\sim\\mathcal D$, 'the minibatch sampled from the underlying distribution', yet the experiments use C4-en as the calibration/training set and evaluate on WikiText and zero-shot tasks; the paper never states that C4 represents those.",
+      "consequence": "A mask that lowers the C4 loss can raise WikiText perplexity or lower zero-shot accuracy, so the learned mask is tuned to the wrong distribution.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Mask only, kept weights frozen",
+      "text": "The only decision variable is the binary mask $m$; the dense weights $w$ are never updated during learning or afterwards, so no reconstruction can absorb the error a removed weight leaves behind.",
+      "kind": "explicit",
+      "evidence": "In the test, we freeze weight updates and directly apply masks.",
+      "consequence": "At 50 % sparsity the frozen kept weights cannot compensate for removed ones, so the pruned model keeps an error that an OBS-style update (as in the SparseGPT initialiser) would partly remove.",
+      "tree_id": "P520"
+    },
+    {
+      "label": "Strict 2:4 in every group",
+      "text": "Every group of $M=4$ consecutive weights of every linear layer keeps exactly $N=2$, so sparsity is 50 % in each layer, row and group; the pattern is justified by hardware support, not by the loss.",
+      "kind": "explicit",
+      "evidence": "retaining only $N$ out of every $M$ consecutive weights",
+      "consequence": "No layer, row or group can be spared or pruned harder, so a sensitive layer loses half its weights and the loss stays above what a non-uniform or unstructured 50 % mask would reach.",
+      "tree_id": "Q545"
+    },
+    {
+      "label": "Expected loss over swaps improves the mode",
+      "text": "Eq. 1 is replaced by the expected loss $\\Phi(\\pi)=\\mathbb E_{m\\sim p(m\\mid\\pi)}\\mathbb E_\\xi[f(m\\odot w,\\xi)]$, which is multilinear in the per-group mask distributions $p(m_i\\mid\\pi_i)$ (not in the softmax probabilities) and reaches the best mask's loss only as the logits diverge. At the finite logits the solver holds ($C\\approx10$, about $2\\times10^5$ groups swapped per sample) $\\Phi$ is the loss averaged over a cloud of random swaps around the mode, and the formulation presumes that lowering this smoothed loss moves the mode to a lower-loss mask.",
+      "kind": "explicit",
+      "evidence": "the discrete problem~\\eqref{objective2} can naturally be converted into a continuous optimization task focused on learning the optimal categorical distributions",
+      "consequence": "$\\Phi$ rewards modes whose random-swap neighbourhood is good on average, so the mask it favours need not be the one whose own loss is lowest.",
+      "tree_id": "P521"
+    },
+    {
+      "label": "128-token windows stand for full context",
+      "text": "The loss $f$ in Eq. 1 is evaluated only on 128-token sequences (official sqlen 128; the port takes the first four 128-token chunks of each of the 128 C4 windows, 512 chunks in all), so the mask is rewarded only for next-token predictions with at most 127 tokens of context, while WikiText-2 perplexity is scored on 2048-token windows.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper never states the training sequence length; Eq. 1 is written for a generic minibatch $\\xi$, but the official code (inference_loss.py and train.py, sqlen 128) and the port's chunking feed only 128-token sequences to $f$, while the benchmark scores 2048-token WikiText-2 windows.",
+      "consequence": "Heads and channels that matter mainly for attention beyond position 128 get no reward signal, so the mask can prune them freely and long-context perplexity rises above what the training residual promised."
+    },
+    {
+      "label": "Dense model redundant enough at 50 %",
+      "text": "The dense checkpoint is assumed to carry enough redundancy that a 2:4 mask alone, with no retraining, leaves a usable model; the paper attributes Gemma-7B's poor sparse results to its weights not being sparse enough.",
+      "kind": "explicit",
+      "evidence": "The weights of the Gemma-7B model are not sufficiently sparse, resulting in suboptimal performance of its corresponding sparse model and unstable PPL results.",
+      "consequence": "Where the redundancy is missing, no choice of mask recovers the loss and the gap to the dense model stays large whatever the solver does.",
+      "tree_id": "O1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Loss residual isolates the mask effect",
+      "text": "The reward $f(m_t\\odot w,\\xi)-f(m_0\\odot w,\\xi)$ presumes that minibatch difficulty enters the loss as an offset shared by $m_t$ and $m_0$, so that subtracting the initial-mask loss on the same minibatch leaves a signal that depends on the mask alone.",
+      "kind": "explicit",
+      "evidence": "we propose to use the loss residual to update the logits, which can distinguish the loss variations independently caused by mask changes",
+      "consequence": "If mask and minibatch effects interact (a mask that helps easy batches but hurts hard ones), the residual still mixes them and the logits are pushed by batch luck, the failure the paper shows for the vanilla estimator.",
+      "tree_id": "Q548"
+    },
+    {
+      "label": "Moving average tracks the optimal baseline",
+      "text": "The variance-optimal baseline is $\\delta^\\star=\\mathbb E_{\\hat p}[f(m\\odot w)-f(m_0\\odot w)]$ under the reweighted distribution $\\hat p\\propto p\\,(\\nabla\\log p)^2$; the solver replaces it by an exponential moving average ($\\alpha=0.99$) of past residuals under $p$ itself and treats $\\delta$ as independent of the current sample, so the estimator stays unbiased (the port updates $\\delta$ with $r_t$ before the step, which scales the effective residual by $\\alpha$ and is still unbiased).",
+      "kind": "explicit",
+      "evidence": "After a long iteration $t$ and enough samplings, $\\delta$ can achieve significant and stable performance.",
+      "consequence": "By the proof of Theorem 2, $\\mathrm{Var}[g_{sr}]-\\mathrm{Var}[g_r]=A\\delta^2+B\\delta$, so the tracker helps only while $\\delta$ lies between 0 and $2\\delta^\\star$; a $\\delta$ averaged under $p$ instead of $\\hat p$ and lagging the policy by about $1/(1-\\alpha)=100$ steps can leave that interval, and then it adds variance and the logit updates get noisier."
+    },
+    {
+      "label": "Search stays near the SparseGPT mask",
+      "text": "Logits start at $\\pi_0=C\\,m_0$ with $m_0$ the SparseGPT 2:4 mask and $C=10$, so a sampled group departs from $m_0$ with probability $1-e^{2C}/((e^C+1)(e^C+2))\\approx1.4\\times10^{-4}$, about $2\\times10^5$ of the $1.6\\times10^9$ groups per sample; the solver presumes a better 2:4 mask lies within such local moves and that 10,000 single-sample steps reach it.",
+      "kind": "explicit",
+      "evidence": "choosing a sufficiently large $C$ during initialization allows the training to remain stable",
+      "consequence": "With small $C$ or a random $m_0$ almost every sample is a bad mask and learning is chaotic or needs hundreds of thousands of steps; with large $C$ a better mask far from $m_0$ in Hamming distance is never visited.",
+      "tree_id": "Q547"
+    },
+    {
+      "label": "One scalar reward credits every group",
+      "text": "Each step multiplies the same scalar $r_t-\\delta$ into $\\nabla_{\\pi_i}\\log p(m_{t,i}\\mid\\pi_i)$ of all $d/4\\approx1.6\\times10^9$ groups. At $C=10$ a group leaves $m_0$ with probability about $1.4\\times10^{-4}$ per step, about 1.4 times in the whole 10k-step run, so the solver presumes that each group's fate, resting on roughly one global residual shared with about $2\\times10^5$ other groups that changed in the same sample, still lands on the right side.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 12 and Algorithm 1 apply one minibatch residual to the log-probability gradient of every group; Theorem 2 proves the estimator is unbiased and lower-variance than vanilla PG but says nothing about how many samples the per-group credit assignment needs, and Sec. 5 reports 10k iterations.",
+      "consequence": "Groups whose flip was harmless receive the same push as the ones that caused the loss change, so logits of rarely flipped groups drift with noise and the final mask differs from $m_0$ partly at random."
+    },
+    {
+      "label": "Four coupled logits suffice for the search",
+      "text": "Each group's mask is drawn by 2-way sampling without replacement from $\\mathrm{softmax}(\\pi_i)$, $\\pi_i\\in\\mathbb R^4$, a 3-parameter family inside the 5-dimensional simplex over the 6 masks of a group; MaskLLM keeps one logit per mask, but both factorise over groups (Eq. 2) and both reach every 2:4 point mass (Theorem 1, logits $C\\,m$ with $C\\to\\infty$). The solver presumes the coupling costs nothing for the search, although raising one weight's logit raises all three pairs that contain it, so the policy gradient cannot up-weight one specific swap alone.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 4.1 replaces MaskLLM's 6-way categorical per group by 4 softmax logits to get $\\mathcal O(d)$ memory; Theorem 1 shows every mask is reachable, not that the search through this coupled family is as efficient, and memory is the only argument the paper gives for it.",
+      "consequence": "Coupled updates move probability onto unintended pairs, so the search is slowed or misdirected and can end at a worse mask within the 10k-step budget.",
+      "tree_id": "Q546"
+    },
+    {
+      "label": "Top-2 logits give the learned mask",
+      "text": "After training the mask is read off as the two largest logits of each group, which is exactly the mode of $p(\\cdot\\mid\\pi_T)$ (a pair's probability rises with both members' probabilities and $p(m\\mid\\pi)$ factorises over groups), instead of the best of several sampled masks scored on calibration data, the alternative the paper calls more refined; the solver presumes the mode scores at least as well.",
+      "kind": "explicit",
+      "evidence": "we directly select the top-$N$ positions with the highest logits within each group of $M$ elements as the mask",
+      "consequence": "The mode itself is never scored during training, since every sample differs from it in about $2\\times10^5$ groups, and in groups whose second and third logits end up close its choice rests on a single noisy update, so it can score worse than the best sampled masks.",
+      "tree_id": "Q549"
+    },
+    {
+      "label": "Few fixed windows do not overfit",
+      "text": "The port cycles 16 fixed batches (512 chunks of 128 tokens) for 625 epochs, and the paper trains on as few as 1 sample; the solver presumes the mask learned on this small fixed set keeps its gain on held-out text, although App. A.4 notes that a falling training loss 'does not necessarily imply a continually decreased loss on the test dataset'.",
+      "kind": "explicit",
+      "evidence": "MaskPro is indeed not very sensitive to the number of samples",
+      "consequence": "The residual on the 16 fixed batches keeps improving while held-out perplexity plateaus, so the training gain overstates the held-out gain (the paper's 1-sample masks lose slightly, 49.18 vs 49.62 average zero-shot accuracy from SparseGPT initialisation)."
+    },
+    {
+      "label": "Hyper-parameters transfer across models",
+      "text": "$\\eta=50$, $C=10$ and $\\alpha=0.99$ from the paper's LLaMA-2-7B row are reused unchanged by the port on LLaMA-1-7B and, in the paper, on 13B/30B models with only $C$ retuned; the paper picks $\\eta$ per model from $\\{25,50,100,200\\}$ and reports insensitivity to $\\alpha$ near 0.99 and to $C$ in 9-12.",
+      "kind": "explicit",
+      "evidence": "We retain the same hyperparameter settings used for the 7B model, with the only adjustment being a slight tuning of the initialization logits magnitude.",
+      "consequence": "The sharp risk is $C$: $C=8$ has no result in the paper's sensitivity table and $C=6$ leaves over 90 % of sampled masks very poor (App. A.2), while a much larger $C$ makes the samples nearly identical to $m_0$, so a model whose working range of $C$ differs gets a mask no better than the initialiser."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "End-to-end loss, not layer error — Eq. 1's objective is the model loss itself, which the brief takes as the real pruning goal, so it is a definition, not an assumption; the remaining data gap is the P1 item, and the 'too flat or noisy to estimate' consequence is a solver issue covered by the residual, tracker and credit-assignment items (skeptic accepted).",
+      "Sampled loss above half initial loss — Theorem 2's condition cannot bind here: the $m_0$ minibatch loss is 2.95 (App. A.2), half is about 1.48, below what even the dense 7B model reaches on C4 (about 2), and the paper itself calls it 'almost easily satisfied'; the failure case cannot occur (skeptic accepted)."
+    ],
+    "added": [
+      "128-token windows stand for full context — official sqlen 128 (papers/MaskPro/code/inference_loss.py, default 128) and the port's 128-token chunks reward only short-context predictions, while WikiText-2 is scored on 2048-token windows; the paper never states the length, so implicit. Corrected the skeptic's wording: the port uses only the first four 128-token chunks of each 2048-token window, not the whole window."
+    ],
+    "relabelled": [
+      "Relaxed expectation keeps the mask optimum -> Expected loss over swaps improves the mode — $\\Phi$ is multilinear in the per-group mask distributions, not the softmax probabilities ($p(\\{j,k\\})=p_jp_k(\\frac1{1-p_j}+\\frac1{1-p_k})$), and reaches the best mask's loss only as the logits diverge; at $C\\approx10$ it is a swap-smoothed loss; the old failure case duplicated the top-2 readout item.",
+      "Group-factored four-logit policy is expressive enough -> Four coupled logits suffice for the search — moved formulation -> solution and explicit -> implicit: MaskLLM also samples every group independently (Eq. 2) and both families reach every 2:4 point mass, so only the search path differs; the quoted fragment only describes the sampling scheme. Q546 kept.",
+      "Moving average tracks the optimal baseline — consequence reworded: the Fig. 2a oscillations belong to $g_r$ without the tracker (Sec. 5 'Optimizers'); the App. C proof gives $\\mathrm{Var}[g_{sr}]-\\mathrm{Var}[g_r]=A\\delta^2+B\\delta$; evidence switched to the more direct App. C sentence.",
+      "Top-2 logits give the learned mask — text fixed: top-2 logits per group is exactly the mode of $p(\\cdot\\mid\\pi_T)$; the contrast is with the best of several sampled masks; consequence now names the never-scored mode and near-tied logits.",
+      "Few fixed windows do not overfit — consequence reworded: App. A.4 shows held-out performance plateauing while training loss falls, not rising; 1-sample masks lose only 49.18 vs 49.62.",
+      "Hyper-parameters transfer across models — consequence reworded: a factor-2 change of $\\eta$ is inside the paper's 25-200 grid; the real risk is $C$ ($C=8$ has no result, $C=6$ leaves over 90 % of samples very poor).",
+      "One scalar reward credits every group — text sharpened with the per-group departure count (about 1.4 departures per group over 10k steps).",
+      "Calibration text stands for test distribution — minor: sample counts corrected (1 to 320k, 128 in most ablations) and the App. A.4 quote moved to the few-windows item."
+    ]
+  },
+  "notes": "Design C30 = MaskPro 2:4 mask learning from a SparseGPT initial mask, frozen weights. tree_ids P1 and O1 are the trunk assumptions inherited by node 30.1; R1/R2 (pruned-stream inputs and Gram damping of the SparseGPT initialiser, node I30) are left out as initialiser details. Q548 is attached to the residual item only; the moving-average item is listed separately without a tree id. All explicit evidence fragments were grep-verified against papers/MaskPro/arxiv_text.tex (whitespace aside). Revised after skeptic review on 2026-11-30."
+}

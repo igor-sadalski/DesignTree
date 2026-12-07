@@ -1,0 +1,135 @@
+{
+  "id": "C8",
+  "short": "E-Sparse",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Retained score stands in for output error",
+      "text": "The paper replaces the layer output error $\\min \\frac12\\|Y-W_{N:M}X\\|_F^2$ (Eq. 4) by the sum of retained scores $\\sum \\xi_{cj}$ (Eq. 5), so the mask that keeps the most $|w_{cj}|(\\mathrm{IR}_c+\\alpha\\,\\mathrm{AM}_c)$ is taken to be the mask with the smallest output error.",
+      "kind": "explicit",
+      "evidence": "Considering that the importance metric in \\eqref{metric} contains the information from both weights and activation, we simplify the above problem to minimizing the sparse loss of $\\xi_{cj}$",
+      "consequence": "If retained score and output error disagree, top-k of the score keeps weights that leave a large $\\|Y-\\hat W X\\|_F$ and perplexity rises although the score is maximal."
+    },
+    {
+      "label": "Layer output error stands in for loss",
+      "text": "Pruning quality is judged one fully connected layer at a time by how well the sparse layer reproduces its dense output $Y$ on calibration inputs (Eq. 4, $\\min_\\theta\\frac12\\|Y-W^{\\theta}_{N:M}X\\|_F^2$), so this local error stands in for the model's loss. Each layer is posed on its own, with no term for how one layer's error changes the next layers' outputs.",
+      "kind": "explicit",
+      "evidence": "We are committed to finding an optimal channel order $\\theta$, which can minimize the output loss caused by M:N sparsity.",
+      "consequence": "When per-layer errors compound or cancel across the decoder blocks, the layer-by-layer optimum is not the model-level optimum and end-to-end perplexity degrades more than the layer errors suggest.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Magnitude times activation norm tracks importance",
+      "text": "The dominant part of the score is Wanda's $|w_{cj}|\\,\\mathrm{AM}_c$ with $\\mathrm{AM}_c=\\|X_c\\|_2$: one shared multiplier per input channel, which equals the output error of removing $w_{cj}$ alone only when the input channels are uncorrelated (diagonal Gram). In the port this term decides most of the mask, since the median $\\mathrm{IR}_c/(70\\,\\mathrm{AM}_c)$ is only 0.02-0.16 per linear on LLaMA-7B.",
+      "kind": "explicit",
+      "evidence": "A recent work ~\\cite{sun2023simple} found that the norm of activation in LLMs can be used to measure channel importance.",
+      "consequence": "Weights whose effect on the output depends on correlations between input channels are mis-ranked, because one multiplier per channel cannot see those correlations and the entropy term adds no cross-channel information.",
+      "tree_id": "Q6"
+    },
+    {
+      "label": "Entropy measures channel importance beyond norm",
+      "text": "The Shannon entropy of channel $c$'s activations over $K$ histogram bins, $\\mathrm{IR}_c=-\\sum_k p_k^c\\log p_k^c$, is taken to measure how much information the channel carries, and more information is taken to mean that its weights matter more, beyond what the norm $\\mathrm{AM}_c$ already says. The paper motivates this by channels whose entropies 'differ considerably, despite some sharing the same input feature norm'.",
+      "kind": "explicit",
+      "evidence": "Apart from the global information (channel amplitude), \\name introduces entropy to measure the local information of channels (information richness), thereby comprehensively measuring the importance of channels.",
+      "consequence": "If a high-entropy channel (one with spread-out, noisy activations) matters no more to the output than its norm says, the entropy offset keeps its weights and prunes weights of low-entropy channels the output depends on.",
+      "tree_id": "Q23"
+    },
+    {
+      "label": "Entropy plus scaled norm ranks channels",
+      "text": "Eq. 3 adds the entropy $\\mathrm{IR}_c$, bounded by $\\ln K\\approx4.6$ nats, to the scaled norm $\\alpha\\,\\mathrm{AM}_c$ inside one channel multiplier. This presumes that a plain sum of the two signals ranks channels and that both terms count in it.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 3, $\\xi_{cj}=|w_{cj}|(\\mathrm{IR}_c+\\alpha\\,\\mathrm{AM}_c)$, only says the fine- and coarse-grained indicators are 'integrated'; arxiv_text.tex gives no reason for a sum over another combination and no value or normalisation for $\\alpha$ (the 'same magnitude' remark for $\\alpha=70$ survives only as a commented-out line of the LaTeX source, sec/5_experiment.tex:20).",
+      "consequence": "When one term swamps the other the sum is effectively a single signal: with $\\alpha=70$ the port measures $70\\,\\mathrm{AM}_c$ of 0.5-22,800 against $\\mathrm{IR}_c$ of 0.1-4.4 on LLaMA-7B, and only 0.4-2.3 % of the layer-0 2:4 mask entries differ from Wanda's, so the design collapses toward Wanda.",
+      "tree_id": "Q24"
+    },
+    {
+      "label": "Kept weights are not updated",
+      "text": "The only decision is the binary mask; the surviving weights keep their dense values, so the formulation has no reconstruction step that could compensate for a removed weight.",
+      "kind": "explicit",
+      "evidence": "a novel method to prune LLMs without modifying the remaining weights",
+      "consequence": "At high sparsity or on small models the uncompensated error of each removed weight accumulates and the pruned layer drifts further from $Y$ than an update-based method would at the same mask."
+    },
+    {
+      "label": "Uniform row-wide budget replaces N:M groups",
+      "text": "Every linear layer and every output row loses the same fraction $s$; the paper gets this from N:M on all matmuls (every result is 2:4 or 4:8), where $\\xi$ only has to order weights within each group of $M$ adjacent inputs. Our port instead keeps the top weights over all $d_{in}$ inputs of a row, which needs $\\xi$ to compare weights across all channels, a setting no result in the paper tests.",
+      "kind": "explicit",
+      "evidence": "enables the N:M sparsity of weights for all the matrix multiplications in LLMs",
+      "consequence": "Sensitive layers and rows lose as many weights as robust ones, and if the entropy offsets mainly break near-ties inside groups of $M$ adjacent weights, the row-wide port loses the 0.10-0.76 perplexity gain over Wanda of Table 4 (rows 1-2) or falls behind Wanda.",
+      "tree_id": "Q7"
+    },
+    {
+      "label": "Calibration text represents the test distribution",
+      "text": "The channel entropies and norms are measured on 128 C4 training sequences, but the mask is judged on WikiText perplexity and zero-shot tasks, so the per-channel activation statistics must be the same on both.",
+      "kind": "implicit",
+      "evidence": "implicit: the score is built only from calibration activations ('we sample the same 128 sequences from C4 \\cite{raffel2020exploring} training data as calibration dataset') and the paper never argues that their channel statistics match the evaluation text.",
+      "consequence": "Channels that carry little information on C4 web text but much on the target domain are scored low and pruned, and the gain over Wanda does not carry to that domain.",
+      "tree_id": "P1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Per-window statistics estimate IR and AM",
+      "text": "The paper defines $\\mathrm{IR}_c$ and $\\mathrm{AM}_c=\\|X_c\\|_2$ on one activation matrix $X\\in\\mathbb{R}^{o\\times C}$; the code bins each 2048-token window on its own per-channel $[\\min,\\max]$ and averages the window entropies, and takes Wanda's root window-mean squared norm ($\\|X_c\\|_2/\\sqrt{128}$ of the pooled matrix). These estimates must agree with the statistics the paper used.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.2 says only 'we first divide it into $K$ different bins' and, for the norm, 'we follow \\cite{sun2023simple}'; the bin range, the pooling over the 128 sequences and the norm's normalisation are left to the implementation (I8).",
+      "consequence": "Per-window entropy runs about 0.6 nats above one pooled histogram (median 3.0 vs 2.4 on LLaMA-13B in the port's check) and an all-token norm is up to 11x larger, so another reasonable pooling, bin range or norm scale shifts the entropy offsets between near-tied channels and yields a mask different from the paper's.",
+      "tree_id": "R3"
+    },
+    {
+      "label": "One alpha fits all layers, models, sparsities",
+      "text": "A single $\\alpha$ (70 in the code, taken from arXiv v1; arxiv_text.tex gives no value) weights norm against entropy in every layer of LLaMA and OPT and at every sparsity $s$ the chain runs, although the paper reports only 50 % patterns (2:4, 4:8).",
+      "kind": "implicit",
+      "evidence": "implicit: $\\alpha$ appears only in Eq. 3, with no value, per-layer rule or sensitivity study in arxiv_text.tex; the port fixes $\\alpha=70$ for all layers, models and sparsities.",
+      "consequence": "Where a layer's activation scale, the model or the sparsity differs from the setting $\\alpha$ was tuned on, the entropy term's share of $\\xi$ changes, so the gain over Wanda is uneven across layers and models and may vanish or reverse at other sparsities."
+    },
+    {
+      "label": "128 calibration windows fix channel statistics",
+      "text": "The per-channel entropy and norm estimated from 128 C4 sequences (2048 tokens each in our port) are treated as stable enough that the mask does not depend on which sequences were drawn.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 5.1 takes 'the same 128 sequences from C4' from Wanda's setting and reports one run per cell; the paper studies neither the number nor the draw of calibration sequences for the entropy.",
+      "consequence": "If the histogram entropy is noisy at this sample size, masks differ between calibration draws and part of the reported 0.10-0.76 perplexity gain over Wanda may be draw noise."
+    },
+    {
+      "label": "K = 100 bins transfer everywhere",
+      "text": "The bin count $K=100$ is chosen once and reused for every channel, layer and model, so the entropy ranking of channels must not change materially with $K$.",
+      "kind": "explicit",
+      "evidence": "We set $K$ to 100 empirically, which can achieve good results.",
+      "consequence": "Channels with few distinct values or heavy tails saturate at different $K$, and since $\\mathrm{IR}_c\\le\\ln K$ also caps the entropy term against $\\alpha\\,\\mathrm{AM}_c$, a $K$ tuned with one $\\alpha$ on LLaMA can reorder channels on OPT or another layer and move the mask away from the tuned one."
+    },
+    {
+      "label": "Inputs come from already pruned blocks",
+      "text": "Statistics for block $b$ are computed on calibration activations that have passed through blocks $1,\\dots,b-1$ after their pruning, following Wanda's sequential one-shot setting, so the score sees inputs close to those the pruned model will see at test time.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper only says 'Following the one-shot sparsity setting of Wanda' and never states whether entropies are measured on dense or on sequentially pruned inputs; the implementation (I8) uses pruned-prefix inputs.",
+      "consequence": "If a channel's entropy changes once earlier blocks are pruned, a score computed on the other kind of input ranks the channel for a distribution the deployed model never sees.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Sublayers scored on still-dense block inputs",
+      "text": "Within decoder block $b$, every linear layer gets its entropy and norm from one pass of the calibration windows through the still-dense block (I8), so o_proj is scored on inputs from unpruned q/k/v_proj, gate/up_proj on the output of the unpruned attention, and down_proj on unpruned gate/up_proj.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper says only 'Following the one-shot sparsity setting of Wanda'; chain node I8 builds block $b$'s inputs from $\\mathcal C$ pushed through pruned blocks $1,\\dots,b-1$ with 'block $b$ still dense', so no statistics are refreshed between the linears of a block.",
+      "consequence": "If pruning q/k/v_proj or gate/up_proj shifts the entropy or norm of the later layers' input channels, those layers are masked for activations the pruned model never produces, and the error compounds within the block."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Sublayers scored on still-dense block inputs — skeptic right: chain node I8 takes block b's inputs through pruned blocks 1..b-1 with 'block b still dense', and arxiv_text.tex says only 'Following the one-shot sparsity setting of Wanda', so no statistics are refreshed between the linears of a block. This is separate from the across-block R1 item and matches C2's final item; the text also covers gate/up_proj, whose inputs come from the unpruned attention."
+    ],
+    "relabelled": [
+      "Layer output error is the goal -> Layer output error stands in for loss — skeptic right: the old fragment ('can be formulated as a constrained optimization problem') only says a problem is posed. The new evidence is the verbatim 'We are committed to finding an optimal channel order $\\theta$, which can minimize the output loss caused by M:N sparsity.' and tree_id P5 is added, as in C2. The per-layer independence clause stays in the text.",
+      "Entropy measures channel information richness -> Entropy measures channel importance beyond norm — skeptic right: 'The larger the entropy, the higher the information richness.' only defines entropy. The evidence is now the verbatim line-71 sentence that ties entropy to channel importance on top of channel amplitude, and the text quotes 'differ considerably, despite some sharing the same input feature norm'. Q23 is kept.",
+      "Weight importance is magnitude times channel term -> Magnitude times activation norm tracks importance — skeptic right: the old text overlapped the retained-score and additive-entropy items, and Q24 belongs to the entropy augmentation. The item is refocused on Wanda's $|w_{cj}|\\,\\mathrm{AM}_c$, which dominates $\\xi$ (code.py scale check: median $\\mathrm{IR}/(70\\,\\mathrm{AM})$ 0.02-0.16). Its single multiplier per channel is the diagonal-Gram reduction, so it is retagged Q6, with the verbatim 'norm of activation ... measure channel importance' sentence as evidence. The cross-channel-correlation consequence is kept.",
+      "Entropy and norm add on one scale -> Entropy plus scaled norm ranks channels — skeptic right: the item stays implicit, because the alpha=70 'same magnitude' sentence is only a commented-out line in arxiv_source/sec/5_experiment.tex:20 (checked) and is absent from arxiv_text.tex. It is refocused on Eq. 3's additive form (bounded $\\mathrm{IR}_c\\le\\ln K$ plus $\\alpha\\,\\mathrm{AM}_c$) with tree_id Q24. The consequence now uses the port's measured scales (70 AM 0.5-22,800 vs IR 0.1-4.4; 0.4-2.3 % of layer-0 2:4 mask entries differ from Wanda). Transfer of alpha across layers and models stays in the solution item.",
+      "Same sparsity in every layer and row -> Uniform row-wide budget replaces N:M groups — now also covers the moved solution item, as the skeptic suggested, because the formulation side is at its 8-item cap. The verbatim 'all the matrix multiplications' evidence and Q7 are kept, and the text adds the N:M-group vs row-wide comparison.",
+      "Entropy gain transfers to unstructured pruning — moved from solution to formulation and merged into 'Uniform row-wide budget replaces N:M groups'. Skeptic right: row-wise top-k is exact for the retained-score model with a per-row budget, so the open question is whether replacing N:M groups with a row-wide budget keeps the model faithful. Every result in the paper is 2:4 or 4:8, and the Table 4 ablation is 'on LLaMA models in 2:4 sparse pattern'.",
+      "Calibration text represents the test distribution — label and text kept; tree_id P1 added, matching C2's 'Calibration inputs match test inputs' (P1 is on the chain's path via C1/1.1).",
+      "128 calibration windows fix channel statistics — explicit -> implicit; skeptic right. The quoted 'Such methods only need a small number of calibration data' is Related Work about SparseGPT/Wanda ('existing popular solutions'), the paper has no calibration-size or seed study, and '2048 tokens' never appears in arxiv_text.tex, so the text marks it as the port's.",
+      "Per-window histograms estimate channel entropy -> Per-window statistics estimate IR and AM — skeptic right: R3 covers both the entropy and the norm, and the paper says only 'we follow \\cite{sun2023simple}' for $\\mathrm{AM}_c$. The outlier rank-flip consequence is replaced, because an outlier's large $\\alpha\\,\\mathrm{AM}_c$ cannot be overturned by an entropy of at most $\\ln 100$. The new consequence uses the port's numbers (per-window vs pooled IR median 3.0 vs 2.4 on LLaMA-13B; all-token norm up to 11x larger).",
+      "One alpha fits all layers and models -> One alpha fits all layers, models, sparsities — reworded as the skeptic suggested: the rationale shared with the additive-form item is cut, and transfer across sparsities is added (the paper reports only 2:4/4:8, while the chain runs any $s$). It stays implicit.",
+      "K = 100 bins transfer everywhere — label, evidence and kind kept; the consequence now also says that $\\mathrm{IR}_c\\le\\ln K$ caps the entropy term against $\\alpha\\,\\mathrm{AM}_c$. The skeptic's keep verdicts were also checked and stand: retained score (verbatim, no tree id), kept weights not updated (verbatim), and pruned-block inputs (R1)."
+    ]
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "id": "C22",
+  "short": "DSF",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: the alternating ADMM factorisation and the masked ADMM finalisation are closed-form linear solves per step and the factorised product is written back as is; the paper's post-hoc studies (LLM: two days on 4 A100s with a knowledge-distillation loss on a 1B sample of the Redpajama dataset, AdamW, 1M-token batches; vision: 50 epochs on CIFAR-10 / 20 SGD epochs on ImageNet) are optional fine-tuning experiments outside the method, and our port never trains.",
+    "evidence": "In this work, we work with the post-training neural network sparsification scenario. ... We also tested a limited full model fine-tuning of pruned LLMs. We finetune for two days on 4 A100 GPUs."
+  },
+  "quantities": [
+    {
+      "tag": "iterative-solver",
+      "where": "solution",
+      "detail": "Alternating minimisation over the two factors of every decoder linear, run on the Wanda-scaled weight $M_k$ only (no $X$ or $\\Sigma_k$ inside the loop): $T_{\\text{out}}=40$ outer iterations, each an $A$ step then a $B$ step, each step an $\\ell_0$-constrained least-squares solved by $T_{\\text{in}}=5$ warm-started ADMM iterations with the first-step penalty annealed as $\\rho_0=\\min(1,t/37)^3$, i.e. 80 inner solves per layer. Each inner solve first forms the column-normalised (by $\\sqrt{\\operatorname{diag}(F^\\top F)}$), ridge-damped ($\\lambda=10^{-2}\\cdot$ mean diagonal) Gram $\\bar F^\\top\\bar F+\\lambda I$ of the fixed factor and inverts it twice ($+\\rho I$ with $\\rho=1$ and $+\\rho_0 I$): 160 explicit fp32 $d_{\\min}\\times d_{\\min}$ inverses per layer (4096 x 4096 on every LLaMA-7B linear). The support is refreshed in the first 2 inner iterations by full sorts: 80 over the $d_{\\min}d_{\\max}$ entries of the B-step factor, 80 over the $d_{\\min}^2$ entries of the square A-step factor, plus one initial magnitude-prune sort of $M_k$. In all about 400 dense fp32 matmuls of $d_{\\min}^2d_{\\max}$ flops and about 320 of $d_{\\min}^3$ flops per layer, followed by the finalisation (20 masked ADMM iterations on the output-side factor under $\\Sigma_k$, see hessian-inverse). The paper reports about 30 min for a 7B model on one Nvidia 4090 against 10-15 min for ADMM pruning or SparseGPT; our port budgets 10 h and 32 GB of GPU memory (code: alternate, find_other2, mag_prune, finalize).",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "We solve it using an iterative ADMM solver ... mentioned in preliminaries, which heuristically finds matrix mask and corresponding values. ... We can prune the 7B models in apx. 30 minutes on one Nvidia 4090 GPU ... Default DSF used 40 outer and 5 inner iterations."
+    },
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Once per linear layer in the finalisation: an explicit fp32 torch.inverse of the column-normalised projected calibration Hessian $\\bar B\\Sigma_k\\bar B^\\top+\\rho I$ ($\\rho=1$, $d_{\\min}\\times d_{\\min}$ = 4096 x 4096 on LLaMA-7B; forming $B_b\\Sigma_kB_b^\\top$ and $B_b\\Sigma_kW_k^\\top$ takes two $d_{\\min}d_{\\text{in}}^2$ products, up to 4096 x 11008 x 11008 for down_proj), reused in all 20 masked ADMM iterations that refit the output-side factor with both masks fixed (code: finalize XXinv). The 160 inverses inside the alternating factoriser are of a weight factor's Gram, not of $\\Sigma_k$, and are listed under iterative-solver. Paper only, not ported (chain_uses false for this part): the vision-only refit of the input-side factor $A$ solves the Sylvester equation $X^\\top XABB^\\top+\\rho A=X^\\top XWB^\\top+\\rho(Z-U)$ through the eigendecompositions $X^\\top X=QDQ^\\top$ ($d_{\\text{in}}\\times d_{\\text{in}}$) and $BB^\\top=RER^\\top$ once per layer; the paper does not use it for LLMs.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "This is a straightforward modification of the ADMM algorithm. ... which can be solved using the eigendecomposition of $X^TX$ and $BB^T$. ... we do not use it when compressing large language models."
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "The layer input Gram $\\Sigma_k=\\frac{2}{N}\\sum\\tilde X_k^\\top\\tilde X_k$ ($d_{\\text{in}}\\times d_{\\text{in}}$, fp32 with allow_tf32 off) per linear layer, accumulated once over the 128 windows on the pruned stream. The formulation's objective $\\|XW-XAB\\|_F^2=\\operatorname{tr}((W-AB)\\Sigma_k(W-AB)^\\top)$ is defined through it; the solution uses only its diagonal for the Wanda-type scaling during the two-factor search and the full matrix in the finalisation products $\\bar B\\Sigma_k\\bar B^\\top$ and $\\bar B\\Sigma_k W_k^\\top$ (code: harness stats 'gram', factorize, finalize).",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "We fix all sparsity masks and apply the ADMM algorithm for finding $B$ so that $||XW - XAB||_2^2$ is minimized."
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Per input channel $i$ the calibration norm $\\sqrt{\\operatorname{diag}(\\Sigma_k)}+10^{-8}$ (equal to $\\sqrt{2/N}\\,\\|X_i\\|_2$, a uniform constant away from the paper's $\\|X_i\\|_2$), one fp32 vector of length $d_{\\text{in}}$ per linear layer, used to scale the weight $W'_{ij}=\\|X_i\\|_2W_{ij}$ before the two-factor projection and to unscale the input-side factor afterwards (code: factorize norm = H.diag().sqrt() + 1e-8; the harness also collects 'sqnorm' but the code reads the Gram diagonal).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "More formally we calculate matrix $W'$, such that $W'_{ij} = ||X_i||_2 \\cdot W_{ij}$"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are processed in forward order: block $b$'s linears are factorised on inputs produced by the already factorised blocks $1,\\dots,b-1$ (block $b$ itself still dense while its statistics are collected), then the 128 windows are re-run through the factorised block to feed block $b+1$; one pass over the model, no dense-stream targets (code: harness seq_loop).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "We use 128 calibration samples from the C4 training dataset ... and prune layers sequentially in order."
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One hooked calibration forward pass per decoder block on the pruned stream (128 random 2048-token C4 train windows, seed 0) capturing every nn.Linear's input $\\tilde X_k$; the activations are consumed on the fly into $\\Sigma_k$ and never stored (code: harness seq_loop with needs=('sqnorm', 'gram')).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "We capture relevant statistics for each layer and prune them during one forward pass."
+    }
+  ],
+  "data": {
+    "calibration": "128 calibration samples from the C4 training dataset, same setup as Wanda and ADMM pruning (paper) / our chain: 128 random 2048-token C4 train windows, seed 0, Gram accumulated in fp32 with allow_tf32 off",
+    "beyond_calibration": "null for the method and our port; paper's optional post-hoc LLM fine-tuning only: a 1B sample of the Redpajama dataset with a knowledge-distillation loss (not ported)"
+  },
+  "harness_summary": "To run our port a harness needs, per decoder linear in block order on the pruned stream, the fp32 calibration Gram $\\Sigma_k$ (its diagonal root for the Wanda-type scaling, the full matrix for the finalisation) plus a dense fp32 alternating-ADMM factoriser on the scaled weight (80 $\\ell_0$ least-squares solves with 160 explicit 4096 x 4096 factor-Gram inverses, about 400 large matmuls and 161 full sorts) and one projected-Hessian inverse with a 20-step masked ADMM refit, roughly 2-3x the wall time of SparseGPT or ADMM pruning (30 min vs 10-15 min on one Nvidia 4090 per the paper) and 32 GB of GPU memory, with no gradients, training, search or SVD; the paper's eigendecomposition-based Sylvester refit of the input-side factor is vision-only and not ported.",
+  "review": {
+    "dropped": [
+      "other — the Sylvester solve through eigendecompositions of $X^\\top X$ and $BB^\\top$ factors $H$ in order to solve with it, which is hessian-inverse (C4 ALPS and C16 3BASiL file their eigendecompositions there), so a second tag is a duplicate; the paper uses it only for vision models ('we do not use it when compressing large language models'), so it is folded into hessian-inverse as a flagged, unported clause"
+    ],
+    "added": [],
+    "changed": [
+      "iterative-solver — detail only: the 160 explicit $d_{\\min}\\times d_{\\min}$ inverses are of the fixed weight factor's Gram $\\bar F^\\top\\bar F$ (find_other2), not of $\\Sigma_k$, so they and the factor-column normalisation now sit here; the A-step sorts in find_other2(Bz.T, Wn.T, ...) run over the $d_{\\min}^2$ entries of the square factor, not $d_{\\min}d_{\\max}$ (checked in code.py); matmul count re-derived (10 $d_{\\min}^2d_{\\max}$ per outer iteration = 400, plus 320 $d_{\\min}^3$); added the paper's 30-minute speed sentence to the evidence; tag, cost expensive, scope, where and chain_uses kept",
+      "hessian-inverse — re-centred on the single finalisation inverse $(\\bar B\\Sigma_k\\bar B^\\top+\\rho I)^{-1}$ per layer, reused for 20 masked ADMM steps; cost expensive -> moderate (once per layer, as for C39 ADMM-Grad and C16; the brief reserves expensive for per-column inverse solves). The critique's side remark that SparseGPT C1 is rated moderate is wrong (C1 final rates it expensive for the per-column OBS sweep), but the verdict stands. Evidence replaced: the draft quoted $(A^TA + \\rho I)^{-1}$, which is the factor Gram; the vision-only Sylvester eigendecomposition is folded in as a paper-only clause",
+      "activation-norms — removed the find_other2 norm2 clause (a weight-factor column norm, not an activation statistic; moved to iterative-solver) and stated that $\\sqrt{\\operatorname{diag}(\\Sigma_k)}$ equals $\\sqrt{2/N}\\,\\|X_i\\|_2$",
+      "training — 'what' only: dropped 'factorisation fixed' (the paper never says it) and wrote '1B sample of the Redpajama dataset' as in the paper; CIFAR-10 fine-tuning no longer called SGD (the paper names SGD only for the ImageNet run); level none kept",
+      "data — beyond_calibration: '1B sample of the Redpajama dataset' instead of '1B-token sample of RedPajama'",
+      "harness_summary — counts redistributed (160 factor-Gram inverses in the factoriser + 1 projected-Hessian inverse; 161 full sorts, 80 of them over $d_{\\min}^2$ entries) and '4090' worded as in the paper"
+    ]
+  }
+}

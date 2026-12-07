@@ -1,0 +1,49 @@
+{
+  "id": "C39",
+  "short": "ADMM-Grad",
+  "author": "claude-harness",
+  "source": "papers/ADMM-Grad/arxiv_text.tex, Sec. 2.2 (layer-wise pruning objective, unnumbered), Sec. 3 (fixed-mask problem, ADMM updates Eq. 3-5), Sec. 3.1 (mask selection and preconditioning), Sec. 3.2 (gradual pruning, Alg. 1), Sec. 3.4",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper adopts layer-wise pruning: per linear layer, choose a binary mask and updated weights minimising the squared output error on calibration inputs; for a fixed mask it writes the convex constrained least-squares problem explicitly.",
+    "quote": "In each layer, one aims to select a pruning mask and update weights to minimize reconstruction error.",
+    "problem": "$\\min_{M,\\hat W} \\|XW - X(M \\odot \\hat W)\\|_2^2 \\;\\text{s.t.}\\; \\|M\\|_0 = (1-s)n$; fixed $M$: $\\min_{\\hat W} \\|XW - X\\hat W\\|_2^2$ s.t. $\\hat W \\odot (1-M) = 0$",
+    "variables": "binary mask $M$ and updated weights $\\hat W$ of one linear layer",
+    "objective": "squared error between dense and pruned layer outputs on calibration inputs",
+    "constraints": "target sparsity $s$ per layer (unstructured, or 2:4); pruned entries exactly zero",
+    "scope": "per layer",
+    "problem_class": "layer-wise L0-constrained least squares",
+    "symbols": "$X$: calibration inputs to the layer (rows = tokens); $n$: number of weights in the layer; $Z$: projected (masked) copy; $U$: scaled dual; $\\rho$: ADMM penalty; $s_t$: sparsity at step $t$",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "unnumbered display in Sec. 2.2 (layer-wise reconstruction error) + unnumbered display in Sec. 3 (fixed-mask constrained problem); paper_latex holds both equation bodies in that order, separated by a blank line",
+      "paper_latex": "\\nonumber\n\\begin{aligned}  \n||X_\\ell W_\\ell - X_\\ell (M_\\ell \\odot \\widehat{W}_\\ell)   ||^2_2\n\\end{aligned}\n\n\\nonumber\n\\begin{aligned}   \n\\min_{\\widehat{W}} & \\quad ||X W - X \\widehat{W}   ||^2_2 \\\\\n\\text{subject to} & \\quad \\widehat{W} \\odot (1 - M) = 0\n\\end{aligned}",
+      "renamed": "X_\\ell, W_\\ell, M_\\ell, \\widehat{W}_\\ell -> X, W, M, \\hat W (the paper itself drops the \\ell subscript in Sec. 3); ||...||^2_2 -> \\|...\\|_2^2; 'subject to' -> 's.t.'",
+      "differences": "Our one-liner joins two places of the paper. First half: the Sec. 2.2 display is a bare expression ||X_l W_l - X_l (M_l o W^_l)||^2_2 with no min operator and no constraint; the \\min_{M,\\hat W} comes from the sentence before it ('find a binary weight mask M_l and updated weights W^_l such that the following reconstruction error is minimized'), and the sparsity constraint \\|M\\|_0 = (1-s)n is ours: the paper writes no such equation, it only says in words that the model is pruned 'to a desired sparsity (we assume that the sparsity is the same in each pruned layer)' (Sec. 2.2) and gives the per-step schedule s_t = s_f (t/k_s)^3 in Sec. 3.2; also our n = number of weights in the layer, whereas the paper's n = output neurons and m = inputs. Second half ('fixed M: ...'): the Sec. 3 display copied with notational renaming only (same objective, same constraint W^ o (1-M) = 0).",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "For a fixed mask the paper solves the convex weight update by ADMM with one matrix inversion and proves convergence; it then grows the mask gradually inside the ADMM loop, pruning the smallest preconditioned weights of $\\hat W + U$ at each step.",
+    "quote": "Here, we propose a simple extension to our algorithm, which progressively prunes more and more weights and simultaneously computes the weight update.",
+    "solver_class": "ADMM / operator splitting",
+    "steps": [
+      "Precondition: scale weights by input feature norms and normalise $X^\\top X$ (magnitude on scaled weights = Wanda score).",
+      "$\\hat W^{k+1} = (X^\\top X + \\rho I)^{-1}(X^\\top X W + \\rho(Z^k - U^k))$, one precomputed inverse.",
+      "For $t \\le k_s$: mask the $s_t = s_f (t/k_s)^3$ fraction with smallest $|\\hat W^{k+1} + U^k|$.",
+      "$Z^{k+1} = M \\odot (\\hat W^{k+1} + U^k)$, $U^{k+1} = U^k + \\hat W^{k+1} - Z^{k+1}$; undo scaling at the end."
+    ],
+    "exactness": "approximate",
+    "gap": "ADMM is exact for the weight update under a fixed mask, but the mask comes from gradual magnitude selection; the authors call ADMM with an L0 constraint a heuristic."
+  },
+  "note": "Our chain follows the released unstructured code: the mask target is the final sparsity $s$ at each of the 15 refresh steps, i.e. no cubic schedule $s_t = s_f (t/k_s)^3$.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "note: removed the dampening clause, Alg. 1 itself adds lambda*I to the normalised X^T X so it is not a chain-only difference",
+      "source: added equation numbers (Eq. 3-5) of the ADMM updates"
+    ]
+  }
+}

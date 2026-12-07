@@ -1,0 +1,50 @@
+{
+  "id": "C24",
+  "short": "DuoGPT",
+  "author": "claude-harness",
+  "source": "papers/DuoGPT/arxiv_text.tex, Sec. 4.2 (Eq. lagrangian, eq. duo_l_update) and Sec. 4.3 (efficient algorithm, score S)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Row-wise OBS reconstruction where the pruned layer sees activation-sparsified inputs but must match the dense model's output; each weight removal is a Lagrangian problem giving its error and the optimal update of the rest.",
+    "quote": "we reconstruct a layer-wise objective using the sparse activation from the pruned model and the corresponding dense activation from the original model.",
+    "problem": "$\\min_{\\Delta w}\\|\\Delta w\\,\\hat X - r\\|_F^2 \\;\\text{s.t.}\\; \\Delta w\\,e_p^\\top + w_p = 0$, $r=w(\\tilde X-\\hat X)$, repeated until sparsity $s$",
+    "variables": "pruning mask and remaining weight values of each row (the weight update Delta w)",
+    "objective": "squared error between the pruned row applied to sparse activations and the dense row applied to the dense model's activations",
+    "constraints": "removed weights are zero ($e_p$ constraint per removal); target unstructured weight sparsity per layer; activation sparsity fixed (per-token top-$(1-s_x)$ magnitudes)",
+    "scope": "per layer (rows in parallel)",
+    "problem_class": "layer-wise L0-constrained least squares (asymmetric targets)",
+    "symbols": "$\\hat X$: inputs from the pruned stream after per-token activation sparsification; $\\tilde X$: dense model's inputs; $r$: output residual; $e_p$: unit vector of weight $p$; $H=\\hat X\\hat X^\\top$; $U$: upper Cholesky factor of $H^{-1}$ (paper's $L^\\top$); $a,b,c$: residual energy, cross and correlation terms of Eq. 7; $P$: residual-compensation matrix, the paper's $D$ (chain scales it by $\\alpha$)",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 2 (\\label{eq:lagrangian}, Sec. 4.2)",
+      "paper_latex": "    \\min_{\\lambda, \\Delta\\bn{w}} {\\mathcal{L}_p}=||\\Delta\\bn{ w}\\hat{\\bn{X}} - \\bn{r}||^{2}_F + \\lambda(\\Delta \\bn{w}\\bn{e}_p^\\top + \\bn{w}_p).\n\\label{eq:lagrangian}",
+      "renamed": "\\Delta\\bn{w} -> \\Delta w, \\hat{\\bn{X}} -> \\hat X, \\tilde{\\bn{X}} -> \\tilde X, \\bn{r} -> r, \\bn{e}_p -> e_p, \\bn{w}_p -> w_p, ||.||^{2}_F -> \\|.\\|_F^2, target pruning ratio \\mathtt{p^w} -> sparsity s",
+      "differences": "Paper Eq. 2 is the Lagrangian min_{lambda, Delta w} ||Delta w X_hat - r||_F^2 + lambda(Delta w e_p^T + w_p); our one-liner writes the same objective in constrained form, min over Delta w only with an explicit 's.t. Delta w e_p^T + w_p = 0', dropping lambda and the penalty term (the objective '||\\Delta\\bn{ w}\\hat{\\bn{X}} - \\bn{r}||^{2}_F' and 'With the constraint of $\\Delta\\bn{ w}\\bn{e}^\\top_p + \\bn{w}_p = 0$' are the inline text of the sentence right before Eq. 2). Added from text: the residual definition 'Setting $\\bn{w}(\\tilde{\\bn{X}}-\\hat{\\bn{X}}) = \\bn{r}$' (same paragraph, inline) and 'repeated until sparsity s' from the paragraph after Eq. 3 ('This process repeats until the target pruning ratio $\\mathtt{p^w}$ is achieved'). Not in our one-liner: the per-step choice p = argmin_p L_p (text after Eq. 3) and the closed-form L_p / Delta w of Eq. 3.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Greedy OBS on the sparse-input Hessian: a SparseGPT-style column sweep with one shared Cholesky factor, masks chosen per 128-column block by a vectorised score that approximates the per-weight error, and a residual-compensation term in the update.",
+    "quote": "The key insight is to process all rows in parallel by iterating through columns in a fixed order, rather than strictly following the optimal pruning order.",
+    "solver_class": "greedy OBS with weight update",
+    "steps": [
+      "Accumulate $H=\\hat X\\hat X^\\top$, the cross term $(\\tilde X-\\hat X)\\hat X^\\top$ and residual energy from the sparse and dense streams.",
+      "Sort columns by $H_{jj}$, damp $H$, take the upper Cholesky factor $U$ of $H^{-1}$.",
+      "Per 128-column block, score $w_{ij}^2\\,(1/U_{jj}^2 + a_j - b_j + 2c_j)$ (Eq. 7, residual terms $a,b,c$); prune the lowest $s$ fraction of the block.",
+      "Column by column, OBS update of later columns, $-(w_{ij}-q_{ij})\\,U_{j,j+1:}/U_{jj}$, plus the residual term $+\\,w_{ij}P_{j,j+1:}$ (paper's $D$).",
+      "Advance to the next layer group with updated sparse and dense streams."
+    ],
+    "exactness": "approximate",
+    "gap": "Fixed column order, a shared Hessian and a per-block score replace the per-weight greedy argmin of $\\mathcal L_p$; greedy OBS is itself not optimal for the L0 problem."
+  },
+  "note": "Chain keeps the activation-sparsity hooks (50 % weights + 50 % activations, as the paper); following the code, the residual terms are scaled by alpha = 0.125 and damping is 0.01 (paper: no alpha, 0.1).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "solution.steps[3]: score written as in Eq. 7, w_ij^2 multiplies the residual terms a - b + 2c too (was 'w^2/U_jj^2 plus residual terms')",
+      "solution.steps[4] + symbols: defined U (paper's L^T), a,b,c and P (paper's D) so the update rule is readable; signs checked against Alg. 1"
+    ]
+  }
+}

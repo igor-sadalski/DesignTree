@@ -1,0 +1,85 @@
+{
+ "id": "C4",
+ "short": "ALPS",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: ALPS is one-shot; each layer is solved by closed-form ridge W-steps, whole-matrix top-k projections, a dual update and 10 support-masked conjugate-gradient steps, with the rest of the model frozen and no retraining afterwards.",
+  "evidence": "In this paper, we focus on one-shot unstructured pruning. | one-shot pruning, which directly removes weights from a pre-trained model without further training"
+ },
+ "quantities": [
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "Per linear layer an ADMM loop that, in the paper, runs until the support stops changing ($s_t=0$); our port and the official code cap it at $T_{\\max}=300$ iterations and also stop after iteration 30 once the flip rate $s/k$ drops below $3\\times10^{-4}$. Each iteration: W-step $B\\leftarrow(H+\\rho I)^{-1}(H\\hat W - V + \\rho D)$ (one $N_{in}\\times N_{in}$ by $N_{in}\\times N_{out}$ fp32 matmul; $H\\hat W$ is precomputed once), a top-$k$ projection over the whole $N_{in}N_{out}$ matrix, a dual step, and every 3 iterations a support-flip count that drives the $\\rho$ schedule (1.1-1.3x up, /5 down, cap $10^6$) and may reset the iterates to $(B_{orig}, D_{init}, 0)$; then 10 support-masked PCG iterations on $H W = H\\hat W$ for all output columns at once (two $H$-matmuls per step: $HP_k$ and the residual check $HX_k$). Upper bound at $T_{\\max}$: about $300\\cdot 2N_{in}^2N_{out}$ flops per layer, roughly $2\\times10^{16}$ fp32 flops for LLaMA-7B; early stopping usually fires well before. Wall clock: the paper reports 3043 s vs 214 s for Wanda on LLaMA2-7B (V100); our H100 run on LLaMA-7B at 50 % took 335 s vs 24 s for Wanda (C2) and 238 s for SparseGPT (C1).",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "We minimize the augmented Lagrangian with respect to $\\mathbf{W}$ and $\\mathbf{D}$ alternatively, followed by a dual update. | Thus, each iteration of update \\eqref{eq:admm-update} requires at most two matrix-matrix multiplications, leading to a time complexity of $O(N_{in}^2N_{out})$. | If $s_t=0$, it indicates that $\\rho$ is sufficiently large and the support has stabilized. | apply Algorithm \\ref{alg:pcg} with $10$ iterations to solve problem \\eqref{eq:pcg1} with support $\\mathcal{S}$ | Wanda &99&161&280&502&1027&214&407&1118 | \\modelname&963 & 2360 & 6069 & 14323 & 48366 & 3043 & 7145 & 6735 | code: alps_solve (MAX_ITER=300, SWITCH_ITER=30), _cg_batch"
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Full symmetric eigendecomposition $H = Q M Q^\\top$ of the rescaled $N_{in}\\times N_{in}$ Gram, once per linear layer in fp64 ($O(N_{in}^3)$, $N_{in}$ up to 11008 for down_proj in LLaMA-7B), and the resolvent $(H+\\rho I)^{-1} = Q(M+\\rho I)^{-1}Q^\\top$ re-formed (one $N_{in}^3$ fp64 matmul, cast to fp32) at every $\\rho$ update, i.e. every 3 ADMM iterations, up to about 100 times per layer at the code's $T_{\\max}=300$; the $N_{in}\\times N_{in}$ inverse is held in memory through the loop. Our port, like the official code, runs the eigendecomposition per linear, so 7 per block although only 4 Grams are distinct.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "To avoid re-computing the inverse, we store the eigenvalue decomposition $\\mathbf{H}=\\mathbf{Q}\\mathbf{M}\\mathbf{Q}^\\top$. For varying $\\rho$ values, the inverse can be efficiently calculated as $(\\mathbf{H} +\\rho \\mathbf{I})^{-1}=\\mathbf{Q} (\\mathbf{M}+\\rho \\mathbf{I})^{-1}\\mathbf{Q}^\\top$ | code: alps_solve (fp64 eigh, inverse refresh every 3 iterations)"
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "$H = X^\\top X + \\lambda_2 I$ per linear layer, accumulated in fp32 over all $128\\times2048$ calibration tokens of the block's inputs (the 7 linears of a block share one forward, and only 4 Grams are distinct: q/k/v share one, gate/up share one, o and down have their own); the ridge $\\lambda_2 = 0.01\\operatorname{Tr}(X^\\top X)$ in the paper, $0.01\\cdot\\operatorname{mean}\\operatorname{diag}(X^\\top X)$ in the official code and our port. The formulation needs $X^\\top X$ for the objective, since $\\|XW - X\\hat W\\|_F^2 = \\operatorname{tr}((W-\\hat W)^\\top X^\\top X (W-\\hat W))$, and for $\\lambda_2$; the solution needs it for the rescaling $E$, the precomputed target $H\\hat W$, the eigendecomposition and every CG matmul.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "where $ \\mathbf{H}=\\mathbf{X}^\\top \\mathbf{X} +\\lambda_2 \\mathbf{I}$ | We choose $\\lambda_2=0.01\\operatorname{Tr}(\\mathbf{X}^\\top\\mathbf{X})$."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Decoder blocks are pruned in forward order; the inputs $X$ of block $b$'s layers are the calibration set pushed through the already pruned blocks $1..b-1$, so every block is run twice (once with its own weights still dense to collect $H$ for all 7 linears, once pruned to produce the next block's inputs) and the blocks cannot be processed in parallel; the $128\\times2048\\times d$ hidden states stay resident between blocks.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "we solve the LLM pruning problem sequentially, layer by layer. For layer $\\ell$, the input activation matrix $\\mathbf{X}$ in \\eqref{eq:admm1} is set as the output of the previous $\\ell-1$ pruned layers on $N$ calibration samples."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One calibration forward per block to capture the inputs $X \\in \\mathbb{R}^{NL\\times N_{in}}$ of each of its linear layers ($N=128$ windows, $L=2048$ tokens, C4); $X$ itself is never stored beyond the block, only its Gram.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "Given a set of $N$ calibration samples, the input activations can be represented as $\\mathbf{X} \\in \\mathbb{R}^{NL \\times N_{in}}$, where $L$ is the sequence length. | we use 128 segments of 2048 tokens each, randomly selected from the first shard of the C4 dataset"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Per-input-channel norms $\\sqrt{\\operatorname{diag}(X^\\top X + \\lambda_2 I)}$, read off the Gram diagonal with no extra pass over $X$, define the rescaling $E = \\operatorname{Diag}(X^\\top X+\\lambda_2 I)^{-1/2}$ of App. B.1, a solver pre-processing step on an equivalent problem: it is solved on $W' = E^{-1}W$ with a unit-diagonal Gram, so the top-$k$ projection ranks weights by the Wanda-like score $|W_{ij}|\\,\\|X_{:,j}\\|_2$ and the paper's Jacobi preconditioner $\\operatorname{Diag}(H)$ for PCG becomes the identity.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Let $\\mathbf{E}=\\operatorname{Diag}(\\mathbf{X}^\\top\\mathbf{X}+\\lambda_2\\mathbf{I})^{-1/2}$. To achieve better scaling, we define $\\mathbf{W}'= \\mathbf{E}^{-1}\\mathbf{W}$ | pre-conditioner $\\mathbf{M}=\\operatorname{Diag}(\\mathbf{H})$"
+  }
+ ],
+ "data": {
+  "calibration": "Paper: 128 segments of 2048 tokens randomly selected from the first shard of C4 (the official code draws them from the C4 validation shard); our chain: 128 x 2048-token windows of the C4 train shard 00000, seed 0, as for Wanda/SparseGPT.",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A harness must push the 128 x 2048 calibration windows block by block through the already pruned prefix, accumulate the damped Gram $H = X^\\top X + \\lambda_2 I$ of every linear layer, eigendecompose it in fp64 and re-form $(H+\\rho I)^{-1}$ at every $\\rho$ change, and then afford an ADMM loop of up to 300 iterations (code cap; the paper stops once the support is stable) of $N_{in}^2 N_{out}$ matmuls with whole-matrix top-k projections plus 10 support-masked CG steps per layer; no gradients, no training, no search and no data beyond calibration.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "iterative-solver — evidence: the composed runtime string was not verbatim; replaced by verbatim fragments (tab:time Wanda and ALPS rows, the $O(N_{in}^2N_{out})$ per-iteration sentence of Sec. 3.2, the $s_t=0$ stopping sentence of App. B.1) plus 'code: alps_solve (MAX_ITER=300, SWITCH_ITER=30), _cg_batch'; detail now marks $T_{\\max}=300$ and the iteration-30 flip-rate stop as code-only (the paper stops at $s_t=0$), states the ~$2\\times10^{16}$ flops as an upper bound at $T_{\\max}$, and adds our measured H100 LLaMA-7B 50 % prune_s 335 s vs 24 s Wanda (C2) and 238 s SparseGPT (C1), checked in chains/C*/results. Skeptic correct.",
+   "activation-norms — where 'both' -> 'solution': App. B.1 calls the rescaling a pre-processing step on an 'equivalent form' that 'does not alter the procedure', problem (1) involves no norms, and the formulation record lists $E$ under solution steps. Skeptic correct.",
+   "gram-hessian — detail wording only: the formulation needs $X^\\top X$ for the objective and $\\lambda_2$, the solution needs it for $E$, $H\\hat W$, eigh and CG; added that a block has 4 distinct Grams. Tag, cost, scope, where unchanged.",
+   "hessian-inverse — kept; evidence adds 'code: alps_solve (fp64 eigh, inverse refresh every 3 iterations)' for the fp64 and cadence details the paper does not state; detail notes the ~100 refreshes are at the code cap and that 7 eighs run per block for 4 distinct Grams.",
+   "training — evidence: the abstract sentence describes one-shot pruning in general; replaced by the ALPS-specific verbatim fragments of Sec. 2 (grepped). Level 'none' unchanged.",
+   "harness_summary — 'a 300-iteration ADMM loop' -> 'an ADMM loop of up to 300 iterations (code cap; the paper stops once the support is stable)'.",
+   "sequential-propagation — wording only: the first run of a block uses its still-dense weights on pruned-prefix inputs, so it is not a dense-model target."
+  ]
+ }
+}

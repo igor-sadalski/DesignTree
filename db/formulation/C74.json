@@ -1,0 +1,49 @@
+{
+ "id": "C74",
+ "short": "HyperPrune",
+ "author": "claude-harness",
+ "source": "removed/HyperPrune/paper_text.txt, Sec. 3-4 (Eq. 1-12, Thm. 1, Alg. 1), App. C (sparse priors)",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "Learn n:m (2:4) masks layer by layer by minimising expected layer output reconstruction error, with each group's mask drawn from a categorical over valid patterns whose logits a shared hypernetwork produces, plus outlier and continual-pruning regularisers.",
+  "quote": "For each Transformer layer ℓ ∈ [L] with function f, the objective is:",
+  "problem": "$\\min_{\\theta,e,t}\\mathbb E_x\\mathbb E_{M\\sim h_\\theta}\\|f(W_\\ell,x)-f(W_\\ell\\odot M_\\ell,x)\\|^2-\\lambda_1R_{out}+\\lambda_2R_{cont}$",
+  "variables": "hypernetwork weights $\\theta$ and layer/component embeddings $e,t$, which output per-group logits over the valid n:m patterns; LLM weights frozen",
+  "objective": "expected layer output reconstruction error under sampled n:m masks, minus a feature-outlier reward, plus a continual-pruning consistency penalty",
+  "constraints": "each group of $m$ consecutive weights keeps exactly $n$ (2:4, 4:8); masks only, no weight update",
+  "scope": "per decoder block (sequential), hypernetwork shared across layers",
+  "problem_class": "mask learning (2:4)",
+  "symbols": "$h_\\theta$: shared hypernetwork, weight group to logits over $S^{n:m}$; $e,t$: layer and component embeddings; $R_{out}=\\mathbb E\\|(W\\odot M)\\mathrm{Diag}(x)\\|^2$; $R_{cont}$: drift of $h_\\theta$ on earlier layers; $\\lambda_1,\\lambda_2\\ge0$",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. 12 (Sec. 4.2, paragraph 'Formulation of HyperPrune', paper_text.txt lines 421-431)",
+   "paper_latex": "                                                  \u0014                                    \u0015\n                                                   \r                                \r\n                                                                                     2\n                                                   \r                     c          \r\n                                  minE       E       f(W ,x       ) −f(W ,x        )     −λ R         +λ R\n                                  θ,e,t  x∼D M \r          ℓ   ℓ−1           ℓ  ℓ−1 \r         1  outlier   2  continual\n                                       c\n                                  s.t. W     =W ⊙M ,M ∼Categorical(p ), p =Softmax(h (W ,e ,t)),\n                                          ℓ,i      ℓ,i     ℓ,i    ℓ,i        \u0002    \u0003    ℓ,i    ℓ,i              θ    ℓ,i  ℓ\n                                       P(M =s )=p , s ∈S, i∈ d1d2 , ℓ∈[L],                                                      (12)\n                                            ℓ,i    j      ℓ,ij   j             m",
+   "renamed": "E_{x∼D} -> \\mathbb E_x; E_M (with the s.t. line M_{ℓ,i} ∼ Categorical(p_{ℓ,i}), p_{ℓ,i} = Softmax(h_θ(W_{ℓ,i},e_ℓ,t))) -> \\mathbb E_{M\\sim h_\\theta}; W^c_ℓ -> W_ℓ\\odot M_ℓ (its definition W^c_{ℓ,i} = W_{ℓ,i} ⊙ M_{ℓ,i} from the s.t. line substituted); x_{ℓ−1} -> x; R_outlier -> R_{out}; R_continual -> R_{cont}",
+   "differences": "Single equation (Eq. 12), but not all of it: the objective line is copied term by term (min over θ,e,t; E_x E_M of the squared layer-output error; −λ_1 R_outlier + λ_2 R_continual). The s.t. line of Eq. 12 is compressed into the subscript M∼h_θ and the inlined W_ℓ⊙M_ℓ: the one-liner does not write the Categorical/Softmax parametrisation, the embedding arguments (e_ℓ, t) of h_θ, the n:m feasible set s_j ∈ S (the 2:4 constraint lives in our 'constraints' field), nor the index ranges i ∈ [d1d2/m], ℓ ∈ [L]. The ‖·‖ in our one-liner carries no subscript; the paper's PDF text shows ‖·‖^2 with no readable subscript either. Nothing is taken from another equation.",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Relax the categorical mask choice with Gumbel-Softmax and train the shared hypernetwork by AdamW, layer by layer, starting from a SparseGPT 2:4 prior; at the end our code fixes the argmax pattern of each group.",
+  "quote": "the Gumbel-Softmax trick for end-to-end gradient-based optimization (Algorithm 1)",
+  "solver_class": "gradient descent / Adam (Gumbel-Softmax relaxation)",
+  "steps": [
+   "Prior: SparseGPT 2:4 masks; the hypernetwork is pretrained by cross-entropy to emit them",
+   "Per layer: logits $h_\\theta(W_{\\ell,i}, e_\\ell, t)$ plus prior bias, relaxed mask via Gumbel-Softmax at temperature $\\tau$",
+   "Loss: output reconstruction under $W\\odot\\tilde M$ (plus regularisers in the paper); AdamW step on $\\theta$",
+   "Fix one pattern per group (argmax of the logits: code; Alg. 1 samples via Gumbel-Softmax), $W_\\ell\\leftarrow W_\\ell\\odot M_\\ell$, and propagate pruned outputs"
+  ],
+  "exactness": "approximate",
+  "gap": "A continuous relaxation of a combinatorial mask problem, trained by stochastic gradients and rounded by argmax; the mutual-information link (Thm. 1) assumes small noise, linear layers and Gaussian inputs."
+ },
+ "note": "Our code drops both regularisers and the embeddings, uses fixed $\\tau=0.5$ with a one-hot prior bias $\\alpha=2$, sums linear-layer MSE over the block, and refines only the first 200 rows per layer (rest keep the SparseGPT prior).",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "solution.summary/steps[3]: the final argmax pattern per group marked (code); the paper's Algorithm 1 only samples masks via Gumbel-Softmax and returns the pruned weights",
+   "steps[1]: logits written with the paper's embeddings h_theta(W_{l,i}, e_l, t) (our code drops them, as the note says)"
+  ]
+ }
+}

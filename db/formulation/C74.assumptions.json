@@ -1,0 +1,149 @@
+{
+ "id": "C74",
+ "short": "HyperPrune",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Layer-wise reconstruction stands for model loss",
+   "text": "Eq. 1's whole-model loss is replaced by an output-reconstruction error solved one decoder block at a time (Eq. 5/8; in this design a sum over the block's seven linears), so errors of different blocks, and of different linears inside a block, are taken to add up without interacting.",
+   "kind": "explicit",
+   "evidence": "Unlike one-shot pruning in Eq. 2 that relies on heuristic scores or global methods in Eq. 3 that optimize masks for the entire model, we adopt a layer-wise strategy.",
+   "consequence": "Per-layer errors can compound through 32 blocks and the softmax and SwiGLU nonlinearities, so masks that are each locally best need not minimise end-to-end perplexity.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Mask only; kept weights stay frozen",
+   "text": "The only decision is the binary mask $M_k$: the surviving weights keep their dense values ($\\hat W_k=W_k\\odot M_k$) and no update of the kept weights compensates for the removed ones.",
+   "kind": "explicit",
+   "evidence": "optimize the Gumbel logits for 200 steps while keeping LLM weights frozen.",
+   "consequence": "Error that a least-squares update of the kept weights would absorb (SparseGPT's update, which the paper's optional weight compensation in App. D.16 brings back) stays in every layer, so at 50 % the design must beat SparseGPT's masks without SparseGPT's update."
+  },
+  {
+   "label": "Strict 2:4 in every linear layer",
+   "text": "Every group of four consecutive weights along each row of every decoder linear keeps exactly two, so every layer and component gets the same 50 % sparsity and the same within-group structure.",
+   "kind": "explicit",
+   "evidence": "All remaining linear layers are pruned under the 2:4 semi-structured sparsity pattern.",
+   "consequence": "Layers that tolerate sparsity poorly cannot keep more weights; the paper finds that the earliest transformer layers tend to be the most sensitive to pruning and recommends keeping the first two dense, which strict 2:4 rules out.",
+   "tree_id": "Q545"
+  },
+  {
+   "label": "Shared hypernet on local features corrects prior",
+   "text": "The decision variables are the weights $\\phi$ of one MLP shared by all layers and linears (layer and component embeddings off in this design), and the deployed logits are $h_\\phi(z_g)+\\alpha e_{p_g}$, so the learned correction to the SparseGPT prior is a function of the group's nine local numbers $z_g=(w_g,a_g,\\frac14\\sum_u w_{g,u}^2a_{g,u}^2)$ only. The model thus presumes that where a group should leave its prior pattern is decided by its own weights and channel norms.",
+   "kind": "explicit",
+   "evidence": "shared, group-wise design drastically reduces hypernetwork size while capturing local dependencies within each m-sized block ... the lightweight hypernetwork faces a capacity±generalization trade-off",
+   "consequence": "Corrections that depend on interactions between groups through correlated input channels, or on which layer and linear a group sits in, cannot be expressed, so equal features get the same correction everywhere; the paper reports that removing an embedding alone raises perplexity from 10.11 to 11.36.",
+   "tree_id": "Q1574"
+  },
+  {
+   "label": "Equal-weight output error for every linear",
+   "text": "The block loss adds the mean squared output error of each linear's refined rows with the same weight ($1/|\\mathcal B_b|$ per linear, normalised by rows and tokens), so the loss is taken to be equally and isotropically sensitive to the outputs of q, k, v, o, gate, up and down.",
+   "kind": "implicit",
+   "evidence": "implicit: step 74.3 sums $\\|(W_{k,I_k}\\odot(\\tilde M_{k,I_k}-\\mathbf 1))X_k^{(n)}\\|_F^2/(|\\mathcal B_b|R_kM_n)$ over the block's linears with equal weights (code: F.mse_loss / len(names)), whereas the paper's Eq. 5 measures the error of the whole layer function $f$ and says it gives a stronger 'objective than one-shot pruning by optimizing at the layer rather' than component level; the design falls back to the component-level sum, and nothing justifies weighting the components equally.",
+   "consequence": "Errors in q and k pass through the softmax while errors in o and down enter the residual stream directly, so a mask that lowers the equal-weight sum by moving error between components can raise the error that reaches the next block.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Plain MSE protects outlier features enough",
+   "text": "The design drops Eq. 12's feature-outlier reward $-\\lambda_1R_{outlier}$; the diagonal part of its MSE, $\\sum_{ij}W_{ij}^2(1-M_{ij})\\mathbb E[x_j^2]$, is Eq. 11's quantity on the removed weights, and since kept and removed parts sum to a mask-independent constant, penalising it is the same as rewarding $R_{outlier}$. The design therefore presumes that the extra $\\lambda_1$ emphasis on this diagonal over the cross terms is unnecessary and that the 4 refinement windows contain the outlier tokens.",
+   "kind": "implicit",
+   "evidence": "implicit: the loss of step 74.3 has no $R_{outlier}$ term (none in prune.py or code.py), although the paper's Eq. 12 adds one because 'Naively pruning weights linked to such features can severely degrade performance'.",
+   "consequence": "Weights on rare but large activation channels are protected only in proportion to their share of the squared error on 4 windows, and the cross terms can trade them away; the paper's ablation reports perplexity rising from 10.11 to 11.06 without the outlier term."
+  },
+  {
+   "label": "C4 calibration stands for test text",
+   "text": "The objective averages over C4 training windows (128 for the statistics and the prior, the first 4 for refinement), so this text is taken to represent WikiText-2 and the zero-shot tasks on which the pruned model is judged.",
+   "kind": "explicit",
+   "evidence": "It relies on sufficient calibration data, potentially reducing robustness under domain shift",
+   "consequence": "The $a_g$ RMS features, the SparseGPT prior's Gram matrix and the 4 refinement windows all reflect C4 web text, so channels that matter on WikiText-2 or the zero-shot tasks but are quiet on C4 can be under-weighted and their weights pruned.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "Output MSE tracks information loss",
+   "text": "Theorem 1 reads minimising output MSE as maximising the mutual information between dense and pruned outputs, assuming the pruning noise $\\epsilon$ is small, zero-mean, isotropic and independent of $x$, the input is Gaussian, and $\\Sigma_\\epsilon$ is near-diagonal so that $\\log|\\Sigma_\\epsilon|\\approx\\operatorname{Tr}\\Sigma_\\epsilon$ (Eq. 23). Here $f$ is a single linear, so the theorem's linearity condition holds exactly and only the noise and input conditions are at stake.",
+   "kind": "explicit",
+   "evidence": "is zero-mean, isotropic, and independent of x ... Theorem 1 is derived under a linear-layer and Gaussian input assumption",
+   "consequence": "Since $\\epsilon=(W\\odot(M-\\mathbf 1\\mathbf 1^\\top))x$ depends on $x$ and is anisotropic, half the weights are removed, and LLM inputs carry outliers that the paper says 'are not noise', the lowest-MSE mask need not preserve the most information, so the chosen mask rests on MSE tracking perplexity rather than on Theorem 1."
+  }
+ ],
+ "solution": [
+  {
+   "label": "SparseGPT 2:4 prior is a good anchor",
+   "text": "The hypernet is first trained (Stage A, 12,000 cross-entropy steps) to reproduce the SparseGPT 2:4 pattern $p_g$, and in refinement and the final argmax its logits get a one-hot bonus $\\alpha e_{p_g}$ with $\\alpha=2$. The solver thus searches near that prior and presumes the frozen-weight optimum lies close to it.",
+   "kind": "explicit",
+   "evidence": "The prior is initialized with SparseGPT masks to provide a strong starting point",
+   "consequence": "The SparseGPT pattern was chosen by OBS elimination together with weight updates that this design discards, so it solves a different (compensated) problem; where it is a poor frozen-weight mask, the final mask leaves it only where the learned logit margin exceeds $\\alpha$ and inherits its errors (the paper's Table 10: 10.75 perplexity without a prior vs 10.11 with it).",
+   "tree_id": "Q1573"
+  },
+  {
+   "label": "Gumbel-Softmax relaxation plus argmax is tight",
+   "text": "The categorical pattern choice is relaxed to a soft mask $S^\\top\\operatorname{softmax}((\\ell_g+\\pi_g)/\\tau)$ at a constant $\\tau=0.5$ and rounded at the end by the argmax of the logits, presuming that the relaxed optimum and its rounding coincide with the best discrete pattern.",
+   "kind": "explicit",
+   "evidence": "serves as a smooth surrogate to the original discrete problem",
+   "consequence": "At $\\tau=0.5$ the training loss is that of blended masks keeping fractions of all four weights, and Theorem 1's expected-mask surrogate drops the variance term of $\\mathbb E_M\\|\\cdot\\|^2$, so the argmax pattern can reconstruct worse than the soft masks the hypernet was trained on.",
+   "tree_id": "Q1575"
+  },
+  {
+   "label": "Refining 200 rows captures the gain",
+   "text": "Stage B lets the hypernet change only the first $R_0=200$ output rows of every linear and keeps the SparseGPT prior on all other rows, presuming those rows are enough to realise the improvement over the prior.",
+   "kind": "implicit",
+   "evidence": "implicit: steps 74.3 and D74 optimise and argmax only rows $I_k=\\{1,\\dots,R_k\\}$; the paper presents this fixed-row regime as 'useful for isolating how locally the hypernet contributes mask refinement relative to the underlying prior', not as a solver of Eq. 12 over all rows.",
+   "consequence": "About 95 % of the rows of q/k/v/o/down and 98 % of gate/up in LLaMA-7B keep the SparseGPT mask without its update, so the design can improve only a few percent of the mask and its result stays close to the prior's.",
+   "tree_id": "Q1576"
+  },
+  {
+   "label": "Per-block step budget converges",
+   "text": "The paper asserts convergence for its 2,000-step schedule (Table 3), but this design runs Table 4's 7B default of 300 AdamW steps per block cycling over only the first 4 calibration windows (about 8k tokens), presuming the nonconvex hypernet objective also converges there without overfitting those windows. The paper itself raises the budget to 1,200 steps and 16 samples for 70B.",
+   "kind": "explicit",
+   "evidence": "fix the training schedule to 2,000 steps, which we found sufficient for convergence of mask learning without overfitting to the calibration data",
+   "consequence": "If 300 steps are too few the refined rows stay near the prior, and if 4 windows are too few the patterns fit those windows' activations rather than the language distribution; the paper's Table 6 shows mean zero-shot accuracy falling from 53.76 to 48.03 when calibration shrinks from 128 to 32 samples."
+  },
+  {
+   "label": "Pruned-stream inputs with dense-weight targets",
+   "text": "Blocks are refined in order on inputs from the already pruned blocks, and each linear's target is its own dense weights on those same inputs, presuming a layer should match its dense weights on perturbed inputs rather than the dense model's outputs. Inside the block being refined the stream is dense: every linear's inputs are captured with the block's dense weights, so o_proj and down_proj are fitted on outputs of dense q/k/v and gate/up, although at test time they receive the pruned ones.",
+   "kind": "explicit",
+   "evidence": "12: Forward pass: x = f(W ,x )",
+   "consequence": "Downstream masks never try to undo upstream error, and within a block the errors of q/k/v/gate/up are never seen by o/down, so error accumulates across linears and across the 32 blocks.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "Hypernet carries over between blocks",
+   "text": "One hypernet and one AdamW state are carried from block to block without the paper's continual-pruning penalty, presuming what was learned on earlier blocks is a useful start for later ones; earlier masks are already fixed, so drift cannot change them.",
+   "kind": "explicit",
+   "evidence": "the hypernetwork parameters θ′ after pruning layer ℓ − 1 initialize those for layer ℓ",
+   "consequence": "If what makes a pattern good differs between layers, each block's 300 steps first undo the previous block's adaptation (with stale Adam moments), leaving later blocks less refined; the paper reports higher perplexity when the continual term is disabled."
+  },
+  {
+   "label": "Hyper-parameters transfer across models",
+   "text": "The design applies the released 7B defaults ($\\alpha=2$, $\\tau=0.5$, Stage B lr $3\\times10^{-4}$, weight decay 0.01, 300 inner steps, 4 windows, 200 rows) unchanged to LLaMA-1-7B and to its LLaMA-13B/30B sweep runs, presuming the method is insensitive to them. The paper does not keep everything fixed: Table 4 uses 1,200 inner steps and 16 samples for 70B, and the $\\lambda$ ranges differ by model.",
+   "kind": "explicit",
+   "evidence": "It confirms that our method is not overly sensitive to hyperparameter tuning and scales reliably across model sizes",
+   "consequence": "On another model the prior bonus can be too strong (masks stay at SparseGPT's) or too weak (unstable patterns) and the 300-step, 4-window budget may not converge on larger layers, so results at untuned settings can fall short of the paper's."
+  },
+  {
+   "label": "Damped Gram gives reliable prior patterns",
+   "text": "The prior pass runs SparseGPT's column-ordered 2:4 elimination on $H_k=\\frac2N\\tilde X_k\\tilde X_k^\\top$ from the 128 C4 windows, damped by $0.01$ times its mean diagonal (dead channels set to 1), and each group's $p_g$ keeps the two weights with the largest $w_{ij}^2/U_{jj}^2$ ($H_k^{-1}=U^\\top U$, $w$ already updated by earlier columns). The solver thus presumes the damped inverse ranks weights as the undamped reconstruction objective would.",
+   "kind": "implicit",
+   "evidence": "implicit: step 74.1 and I74 (sparsegpt_24 with PERCDAMP = 0.01 and the dead-channel guard) invert the damped Gram to pick $p_g$, which becomes the final mask on every row outside the 200-row slice and the bias target inside it; the paper never discusses damping or the conditioning of $XX^\\top$.",
+   "consequence": "Where the Gram matrix is ill-conditioned (near-collinear or nearly dead input channels) the damped inverse can misrank weights, and the wrong prior pattern then stays on about 95 % of the rows, which the hypernet never touches.",
+   "tree_id": "R2"
+  }
+ ],
+ "review": {
+  "dropped": [],
+  "added": [
+   "Damped Gram gives reliable prior patterns — accepted (R2, which the chain's I74 node carries). code.py sparsegpt_24 adds PERCDAMP = 0.01 x mean diag(H) and sets dead channels to 1 before the Cholesky inverse; 'damp' does not occur in the paper. The pattern it picks is the final mask on every row outside the 200-row slice (code line 262). The skeptic's score $w_j^2/[H^{-1}]_{jj}^2$ was corrected to $w_{ij}^2/U_{jj}^2$ with $H^{-1}=U^\\top U$ on already updated weights, as code line 139 computes."
+  ],
+  "relabelled": [
+   "Layer-wise reconstruction stands for model loss — text and consequence reworded. The sentence on dense-block input capture describes how stage_b feeds inputs (code line 226), so it moved to the pruned-stream item. The clause calling error compounding 'the risk of pruning layers independently' was dropped: challenge (i) at l.265-266 says pruning layers independently 'may lose cross-layer knowledge' and motivates the shared hypernet, not error accumulation. P4 kept.",
+   "Shared local hypernet can express good masks -> Shared hypernet on local features corrects prior — the deployed logits are $h_\\phi(z_g)+\\alpha e_{p_g}$ (code lines 245, 268), and $p_g$ comes from SparseGPT's OBS with the full Gram and running updates, so only the learned correction is local. The l.600 limitation 'capacity±generalization trade-off' was added to the evidence. Q1574 kept.",
+   "Equal-weight output error for every linear — evidence now cites l.265 ('objective than one-shot pruning by optimizing at the layer rather' than component level): the paper argues for the layer objective that this design's component-level sum gives up. Moved up to fifth. P5 kept.",
+   "Plain MSE protects outlier features enough — text made precise: the MSE diagonal $\\sum W_{ij}^2(1-M_{ij})\\mathbb E[x_j^2]$ is Eq. 11's quantity on the removed weights, so dropping $R_{outlier}$ drops only its extra weight on the diagonal; the assumption is that this emphasis is unnecessary and that 4 windows hold the outlier tokens.",
+   "C4 calibration stands for test text — consequence replaced with a domain-mismatch one. Table 6 (32 vs 128 samples) measures calibration quantity, not domain shift, so its numbers moved to the step-budget item. P1 kept.",
+   "Output MSE tracks information loss — reworded and moved last. $f$ is a single linear here, so linearity holds exactly; what fails is the x-dependent, anisotropic noise, the non-small 50 % removal, Gaussian inputs (Sec. 4.2: 'These feature outliers are not noise') and Eq. 23's near-diagonal condition. Remark 3 added to the evidence.",
+   "300 AdamW steps on 4 windows converge -> Per-block step budget converges — the convergence quote (l.1283) is about Table 3's 2,000-step schedule, while the design runs Table 4's 300 inner steps on 4 samples (the main text says 200 steps). The text now states this gap and the 70B budget (1,200 steps, 16 samples), and the consequence adds Table 6.",
+   "Pruned-stream inputs with dense-weight targets — the intra-block half was added: stage_b (code lines 224-230) captures every linear's inputs with block b dense, so o/down are fitted on dense q/k/v and gate/up outputs. R1 kept.",
+   "Hyper-parameters transfer across models — evidence replaced by the stronger l.1302 sentence. The text no longer claims the paper keeps everything fixed (Table 4: 1,200 steps and 16 samples at 70B; the lambda ranges differ by model) and names the LLaMA-13B/30B sweep runs in sweep_runs/."
+  ]
+ }
+}

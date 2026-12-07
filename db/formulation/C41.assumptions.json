@@ -1,0 +1,146 @@
+{
+  "id": "C41",
+  "short": "D2Prune",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Activation shift is proportional to input",
+      "text": "The shift between the calibration activations and those of the training or downstream data is modelled as $\\delta x=\\lambda x$ with a single $\\lambda$ shared by all layers (fitted 'consistently close to 1' from layer-level activation-norm regressions), which turns the unknown shift into the $\\lambda_1,\\lambda_2$ terms of Eq. 10. Taken literally, $\\lambda\\approx1$ makes $\\delta x=x_c-x_0$ as large as $x$ itself (so $x_0\\approx0$), which stretches the small-perturbation expansion it feeds.",
+      "kind": "explicit",
+      "evidence": "Without loss of generality, assume that $\\boldsymbol{\\delta x}={\\lambda} \\boldsymbol{x}$, $\\lambda$ is close to 1.",
+      "consequence": "The regression is on layer-level norms while the score uses per-channel norms, where the paper concedes the relation 'may appear nonlinear', so a token- or channel-specific shift makes the shift terms rank weights by a shift that does not occur.",
+      "tree_id": "Q875"
+    },
+    {
+      "label": "Weight-activation Hessian cross terms vanish",
+      "text": "The Hessian in $(w,x)$ is taken block-diagonal: the mixed term $\\delta w^\\top H_{12}\\delta x$ with $H_{12}=wx^\\top$ is dropped because Layer Normalization is said to give $\\mathbb{E}_x[x]=0$ and $\\delta w$ is small. Under the paper's own $\\delta x=\\lambda x$ the dropped term equals $\\lambda\\|x\\|_2^2\\,(w^\\top\\delta w)$, whose mean is non-zero whatever $\\mathbb{E}[x]$ is.",
+      "kind": "explicit",
+      "evidence": "it is reasonable to assume that the Hessian is predominantly dominated by its diagonal elements",
+      "consequence": "Because the dropped cross term scales like the kept shift terms under $\\delta x=\\lambda x$, and RMSNorm (LLaMA, Qwen3) or unnormalised inputs (o_proj, down_proj/fc2) do not zero its mean anyway, the error estimate and hence the ranking are biased in every layer, not only in attention."
+    },
+    {
+      "label": "Long-tail attention fidelity matters beyond reconstruction",
+      "text": "Eq. 12 adds $\\rho\\cdot\\mathrm{KL}(\\mathrm{MHA}(\\tilde w)\\|\\mathrm{MHA}(w))$ to the q/k/v reconstruction error because preserving the dense model's long-tail attention distribution is taken to matter for accuracy beyond what $\\mathcal L_{q/k/v}$ already measures.",
+      "kind": "explicit",
+      "evidence": "The long-tail distribution of multi-head attention is critical for semantic understanding in LLMs, where a small fraction of positions carry disproportionately large, critical weights.",
+      "consequence": "If attention distortion is already reflected in the q/k/v output error, or matters less than that error, freezing a projection gives up real error compensation for a fidelity gain that does not lower the loss, and the selective update cannot beat updating all of q/k/v."
+    },
+    {
+      "label": "OBS updates, not masks, distort attention",
+      "text": "Eq. 12 attributes the loss of the long-tail attention pattern to the OBS compensation $\\delta w=-\\alpha w$ applied to the kept q/k/v weights, while the mask itself (chosen by the dual-error score) is assumed not to distort attention; only the update is penalised by the KL term.",
+      "kind": "explicit",
+      "evidence": "Unconstrained linear updates to the remaining q/k/v weights shift these relative magnitudes, distorting the original long-tail pattern and undermining attention fidelity.",
+      "consequence": "If it is the pruned weights rather than the compensation that flatten the attention scores, freezing a projection forgoes error compensation without recovering the long-tail pattern."
+    },
+    {
+      "label": "Update-or-not is the only q/k/v lever",
+      "text": "The restoration of each q/k/v projection is modelled as a binary choice $\\delta w\\in\\{0,-\\alpha w\\}$: either the full OBS update or none, with no scaled, row-selective or KL-regularised update in the feasible set.",
+      "kind": "explicit",
+      "evidence": "The essence of the above optimization problem is to determine whether the q, k, and v weights need to be updated.",
+      "consequence": "If a partial (scaled or row-selective) update would keep most of the error compensation while preserving the attention pattern, the feasible set excludes it, and $\\rho$ can only choose between full OBS compensation and none."
+    },
+    {
+      "label": "Layer-wise reconstruction stands for loss",
+      "text": "The whole-model compression problem is replaced by independent per-layer problems $\\min_{M,\\hat W}\\|WX-(M\\odot\\hat W)X\\|_2^2$ (Eq. 2) whose solutions are stitched together; the $\\|y_i\\|_2$ factor in the score is the only channel through which a layer's error is weighted by its downstream effect.",
+      "kind": "explicit",
+      "evidence": "Post-training pruning is performed by decomposing the full-model compression problem into layer-wise pruning subproblems",
+      "consequence": "If layer errors compound through depth, as the paper itself says they do for un-updated q/k/v, minimising each layer's own output error does not minimise perplexity.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Dense layer at a local minimum",
+      "text": "The error $E=\\|x^\\top w-x_0^\\top w_0\\|_2^2$ is expanded to second order around the dense weights: the first-order weight term is set to zero because the network sits at a local minimum, and all third- and higher-order terms are discarded.",
+      "kind": "explicit",
+      "evidence": "The first-order partial derivative term with respect to the weights is 0 as a network trained to a local minimum in error, and the third and all higher-order terms converge to 0 and can be eliminated.",
+      "consequence": "If the dense layer is not stationary for the calibration inputs (the very mismatch the paper models), the dropped gradient term is of the same order as the activation-shift terms that are kept, biasing $L_q$.",
+      "tree_id": "P3"
+    },
+    {
+      "label": "Same sparsity in every layer",
+      "text": "Every linear layer, the q/k/v projections included, is pruned to the global sparsity $s$; the allocation of sparsity across layers is not a decision variable of Eq. 2 or Eq. 12.",
+      "kind": "explicit",
+      "evidence": "In our work, we still assume uniform sparsity, meaning that the pruning sparsity for each layer is the same and equal to the global sparsity.",
+      "consequence": "Layers of differing redundancy and sensitivity get the same budget, so at high sparsity the fragile ones lose more accuracy than a non-uniform allocation would cost.",
+      "tree_id": "Q1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Score-ranked mask, then OBS update",
+      "text": "The NP-hard joint problem in $(M,\\hat W)$ is solved by ranking weights by their single-weight removal cost $L_q$ (OBD saliency, all other weights free to compensate) and running SparseGPT's greedy column sweep. Per block of 128 columns (code) the mask is fixed by the score, then the OBS update is applied column by column, with later columns compensating.",
+      "kind": "explicit",
+      "evidence": "Finally, we use $L_q$ as the pruning metric $S$ to select the pruning mask and update the weights with $\\delta \\boldsymbol{w}$.",
+      "consequence": "Weights that are individually cheap but jointly expensive (correlated input channels) get removed together, and the sweep reaches only a local optimum of Eq. 2.",
+      "tree_id": "Q2"
+    },
+    {
+      "label": "OBS update ignores the modelled shift",
+      "text": "The compensation $\\delta w=-\\frac{w_q}{(H_{11}^{-1})_{qq}}(H_{11}^{-1})_{:,q}$ of Eq. 10 is the plain OBS update from the calibration Gram matrix $H_{11}=xx^\\top$; the activation-shift terms do not depend on $\\delta w$, so they change only the ranking and never the update.",
+      "kind": "implicit",
+      "evidence": "implicit: in Eq. 10 the $\\lambda_1$ and $\\lambda_2$ terms are independent of $\\delta w$, so the Lagrangian minimiser is the OBS update of Eq. 6 computed on unshifted calibration inputs, although the formulation says those inputs are shifted at test time.",
+      "consequence": "Under a real shift the kept weights are fitted to the calibration activations while the mask was chosen for shifted ones, so the two halves of the solver optimise different inputs and the compensation can overfit the calibration data."
+    },
+    {
+      "label": "Shift terms split into scaled per-weight norms",
+      "text": "Algorithm 1 charges each weight $\\lambda_1\\|y_i\\|_2|w_{ij}|\\|x_j\\|_2+\\lambda_2 w_{ij}^2\\|x_j\\|_2^2$ as its share of the layer-level shift terms of Eq. 10, which as derived carry no index $q$ and are the same for every weight. Both norms are shrunk by $s=1500$ (paper: $(\\|a\\|_2^2/s)^{1/2}$; the code divides by $s$) to be commensurate with the OBS term.",
+      "kind": "explicit",
+      "evidence": "This scaling operation is crucial to appropriately reflect the importance of both components during pruning without compromising pruning accuracy.",
+      "consequence": "If the split misattributes the layer-level shift error, or $s$ is mis-set, the shift terms either swamp the OBS term (a Wanda-like product) or vanish (plain SparseGPT); the paper's own sweep shows perplexity moving with $s$ and recommends 1000-2000 or $s=L$."
+    },
+    {
+      "label": "Default shift coefficients transfer across models",
+      "text": "The perturbation coefficients are fixed at $\\lambda_1=1$, $\\lambda_2=0$ for every model and sparsity (the chain's $r_1=1$, $r_2=0$), although the derivation gives $\\lambda_2=\\tfrac12\\lambda^2-\\lambda=-\\tfrac12$ at $\\lambda=1$, so $\\lambda_1,\\lambda_2$ are free hyperparameters decoupled from $\\lambda$ (and the code flips the sign of $\\lambda_2$). The grid that justifies them was run on WikiText-2 perplexity at 80 % sparsity.",
+      "kind": "explicit",
+      "evidence": "we recommend the default setting of $\\lambda = 1$ (i.e., $\\lambda_1 = 1$, $\\lambda_2 = 0$), where the second-order activation perturbation is small and can be treated as a higher-order infinitesimal",
+      "consequence": "The paper's own $\\lambda$ grid puts the per-model optimum elsewhere (OPT-125M 958.73 at $(0.2,0.5)$ vs 1038.87 at the default, LLaMA-3-8B 135.43 at $(0.5,0)$ vs 151.47) and $(0.5,0.5)$ wins on HellaSwag, so the default leaves accuracy on the table whenever the model or downstream distribution differs."
+    },
+    {
+      "label": "Three uniform q/k/v configurations suffice",
+      "text": "Of the $2^3=8$ per-model (or $3^N$ per-layer) update configurations only three are evaluated: exactly one of q, k, v left un-updated, the same choice in every layer, and the choice is treated as independent of sparsity.",
+      "kind": "explicit",
+      "evidence": "we reduce the original Q/K/V configuration search space from $\\sum_{k=0}^3{C_{3}^{k}}=8$ combinations to 3 representative ones",
+      "consequence": "Configurations outside the three (all updated, none, two frozen, layer-specific choices) are never tried, so if one of them is better the search cannot find it; the paper's outlier-guided per-layer variant differs from uniform by only a 'surprisingly small' margin, which limits but does not remove the risk.",
+      "tree_id": "Q876"
+    },
+    {
+      "label": "Diagonal Gram for the frozen projection",
+      "text": "For the un-updated projection the OBS term $\\frac12 w_q^2/(H_{11}^{-1})_{qq}$ is replaced by Wanda's $w_{ij}^2\\|x_j\\|_2^2$, i.e. the input Gram matrix is treated as diagonal and the mask is picked per output row (code), so no inverse is needed.",
+      "kind": "explicit",
+      "evidence": "To avoid the complex matrix inversion required for computing the Hessian and to accelerate the calculation of $D^2\\text{Prune}$, we simplify $S_W$ in the non-weight-update pruning method by following the idea proposed in Wanda",
+      "consequence": "Correlated input channels of the frozen projection are scored as if independent, so its mask keeps redundant weights and drops ones the full Gram matrix would have flagged as expensive, with no update to repair it."
+    },
+    {
+      "label": "Perplexity stands in for the KL objective",
+      "text": "The objective of Eq. 12 (reconstruction error plus $\\rho\\cdot\\mathrm{KL}$ of attention) is never computed; the configuration with the lowest WikiText-2 perplexity is taken as its minimiser (our chain uses the mean C4 calibration loss instead), on the grounds that perplexity reflects both terms.",
+      "kind": "explicit",
+      "evidence": "we adopt perplexity (ppl) as the objective metric, which comprehensively reflects both the model's language modeling performance (linked to pruning error $L_{q/k/v}$) and the fidelity of attention patterns (linked to KL divergence of distributions)",
+      "consequence": "$\\rho$ is never set, so the attention trade-off is whatever perplexity happens to reward, and selecting on the WikiText-2 test set tunes the method on its own evaluation metric.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "128 C4 windows fix the statistics",
+      "text": "$H_{11}$, the output-row norms $\\|y_i\\|_2$, the input-channel norms $\\|x_j\\|_2$ and the q/k/v configuration are all estimated from 128 C4 windows of maximal sequence length, taken as enough for every layer of models up to 70B parameters.",
+      "kind": "explicit",
+      "evidence": "the calibration data sample size of 128 is a reasonable setting",
+      "consequence": "If 128 windows under-sample a layer's input statistics, $H_{11}$ is noisy or near-singular and the norms in the shift terms reflect sampling noise, so the mask and update overfit those windows."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Importance is one weight's removal cost (formulation) — accepted. It restated the solution item 'Score-ranked mask, then OBS update': both say that ranking by the single-weight removal cost $L_q$ is how Eq. 2 is solved (tree Q2, greedy single-weight elimination), which the brief places on the solution side. Its correlated-channels consequence moved into that item. One correction to the skeptic: the OBD-to hassibi1993optimal attribution in the old evidence is the paper's own citation (Sec. 3.1, 'Following the principle proposed in Optimal Brain Damage~\\cite{hassibi1993optimal}'), not a draft error."
+    ],
+    "added": [
+      "Long-tail attention fidelity matters beyond reconstruction (formulation, explicit) — accepted. The evidence is verbatim (Sec. 3.2), and the sentence is the stated reason for Eq. 12's KL term. It is kept apart from 'OBS updates, not masks, distort attention': that item is about what causes the distortion, this one about whether the distortion matters for accuracy beyond $\\mathcal L_{q/k/v}$. No tree_id: Q876 is about the search and is already used."
+    ],
+    "relabelled": [
+      "Scaled norm products replace shift terms -> Shift terms split into scaled per-weight norms — accepted. As written in Eq. 10, $\\lambda_1 y w^\\top x+\\lambda_2 x^\\top H_{22}x$ has no index $q$ and so cannot change the ranking. Only Alg. 1's per-weight charge $\\lambda_1\\|Y\\|_2|W|\\|X\\|_2+\\lambda_2|W|^2\\|X\\|_2^2$ makes it a score. The scaling half stays: Alg. 1's caption gives $(\\|a\\|_2^2/s)^{1/2}$, and the chain divides by $\\sigma_s=1500$. The evidence is unchanged and still verbatim.",
+      "Activation shift is proportional to input — text and consequence reworded, label, evidence and Q875 kept. The paper fits one $\\lambda$, 'consistently close to 1', per model across layers, and Alg. 1 and the code use one global $\\lambda_1,\\lambda_2$, not one per layer. App. C defines $\\delta x=x_c-x_0$, so $\\lambda\\approx1$ implies $x_0\\approx0$. Sec. 3.1 concedes the relation 'may appear nonlinear at the level of individual weight dimensions', while the score uses per-channel norms.",
+      "Weight-activation Hessian cross terms vanish — text and consequence reworded. Under $\\delta x=\\lambda x$ the dropped $\\delta w^\\top wx^\\top\\lambda x=\\lambda\\|x\\|_2^2(w^\\top\\delta w)$ has a non-zero mean whatever $\\mathbb E[x]$ is. LLaMA and Qwen3 use RMSNorm, which does not centre, and LayerNorm centres within a token, not per feature. The draft's 'the paper itself names the attention projections' as un-normalised was wrong: q/k/v read the normed block input, while o_proj and down_proj/fc2 inputs are un-normalised.",
+      "Update-or-not is the only q/k/v lever — consequence reworded. With two options, $\\rho$ still decides between them, so the draft's '$\\rho$ never trades anything off' was wrong.",
+      "Score-ranked mask, then OBS update — text and consequence reworded, now absorbing the dropped single-weight-cost item. The draft misquoted Limitations, which says 'attention-awareness for pruning mask selection and weight updates remains local suboptimal solutions', so the plain local-optimum claim now stands without that quote. The 128-column block is credited to the code, since the paper never states it (grep).",
+      "Default shift coefficients transfer across models — text extended. $\\lambda=1$ gives $\\lambda_2=\\tfrac12\\lambda^2-\\lambda=-\\tfrac12$, not 0, so $\\lambda_1,\\lambda_2$ are free hyperparameters ('we introduce the hyperparameters $\\lambda_1$ and $\\lambda_2$', App. C), and 'a negative sign is applied to $\\lambda_2$' (App. B.4). I checked the numbers in tab:models-r1-r2: OPT-125M 958.73 at (0.2,0.5) vs 1038.87 at (1,0), and LLaMA-3-8B 135.43 at (0.5,0) vs 151.47. The unverifiable 'Table 11' was replaced by a description.",
+      "Three uniform q/k/v configurations suffice — the skeptic said keep, but the consequence's 'within noise' was softened to the paper's own 'surprisingly small' (App. D), as the skeptic noted."
+    ]
+  }
+}

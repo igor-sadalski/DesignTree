@@ -1,0 +1,67 @@
+{
+  "id": "C34",
+  "short": "ProxSparse",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "global",
+    "what": "End-to-end mask learning: every model parameter (the paper's $W$; in the released code and our port also embeddings, norms and the LM head) is updated by AdamW on the next-token loss of single calibration sequences for one pass of $T_s = 400$ steps (batch 1, lr $10^{-4}$, warmup ratio 0.1, global grad clip 1.0, bf16), with the per-group 2:4 proximal step after every optimiser step; only the final top-2 mask per group is kept and applied to the frozen pretrained weights, so no weights are changed once the mask is determined.",
+    "evidence": "ProxSparse enables mask exploration in a global perspective by leveraging the gradient-based method, taking into account cross-layer connections with end-to-end feedback"
+  },
+  "quantities": [
+    {
+      "tag": "global-training",
+      "where": "solution",
+      "detail": "Proximal AdamW through the whole LLaMA-7B: $T_s = 400$ optimiser steps, each a full forward + backward on one calibration chunk with all parameters trainable, one AdamW update (betas 0.9/0.999, eps $10^{-8}$, weight decay 0, linear warmup-decay schedule, $T_w = 40$) and then $\\operatorname{prox}_{\\lambda_1 R_{2:4}}$ on every q/k/v/o/up/gate/down weight ($\\lambda_1 = 0.25$). Memory is the training footprint: bf16 parameters + gradients + two AdamW moments (about 54 GB) plus checkpointed activations; code.py budgets VRAM 64G and 1-5 h (estimated, not measured; the official script spreads the bf16 model over 8 GPUs with device_map auto and no gradient checkpointing, and the paper names A100s only for its inference-speed measurements). The paper's $\\lambda_2 \\mathrm{Reg}_{W_0}$ term would add one elementwise gradient per step; it is 0 for LLaMA-2-7B and in our port (code: prune_model).",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "We propose a learning-based method with regularized optimization, progressively explores optimal mask through end-to-end gradient feedback."
+    },
+    {
+      "tag": "gradients",
+      "where": "both",
+      "detail": "Formulation: the problem is stated as stochastic optimisation of the expected loss with only stochastic first-order access through the calibration stream. Solution: a full backward pass per step, $g_t = \\nabla_{\\tilde\\theta}\\mathcal L_{c_{t+1}}(\\tilde\\theta)$ w.r.t. every parameter of the 7B model (not only the pruned linears), clipped to global $\\ell_2$ norm 1.0, 400 times over $2.0\\times10^5$ tokens in our port (gradient checkpointing, so each step recomputes the forward inside the backward). No mask or rotation gradients: the mask is never a variable, it is read off $|\\tilde W|$ at the end (code: prune_model, loss.backward / clip_grad_norm_).",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "we have a small calibration dataset that we can stream through that gives us \\emph{stochastic} first-order (gradient) access"
+    },
+    {
+      "tag": "iterative-solver",
+      "where": "solution",
+      "detail": "EnumALM proximal operator after every one of the 400 optimiser steps, on every pruned linear layer (224 in LLaMA-7B), called one linear at a time: per $1\\times4$ group, sign and descending sort of $|y|$, the closed-form 2-sparse candidate $(z_1, z_2, 0, 0)$, and two alternating-minimisation (coordinate soft-thresholding) loops for the 3-sparse and dense candidates, $w_u \\leftarrow \\max(z_u - \\lambda_1 \\sum w_p w_q, 0)$, up to $T_{\\text{prox}} = 100$ sweeps from $w = 0$ in reverse coordinate order until that layer's summed $\\ell_1$ change is below $10^{-8}$ (one host sync per sweep); the lowest-objective candidate is scattered back. Each call is vectorised over one linear's groups only (4.2M groups for a 4096 x 4096 projection, 11.3M for the 4096 x 11008 MLP matrices; 1.6B over the 224 layers), so the loop runs over the weight tensors, not over $H$ or $X$. Sweep counts measured with code.py's loop on CPU in bf16 at $\\lambda_1 = 0.25$: on the pretrained LLaMA-7B weights 4-7 sweeps for the 3-sparse and 6 for the dense candidate (layer 0 q_proj, layer 15 o/up/down_proj), but the cap of 100 for the dense candidate on layer 31 down_proj; on random 4096 x 4096 matrices 4-6 / 6 at std 0.02 and 6-7 / 100 (cap) at std 0.2. The cap is a precision effect: in bf16 about 50 of the 4.2M groups keep flipping in the last bit, so the layer-summed change never drops below $10^{-8}$ (fp64 stops after 15 sweeps). One step therefore costs about 10 to 110 elementwise sweeps over each layer's weights (code: prox_op, alternate, objective). The paper's Algorithm 2 instead initialises $w_{1:S} = z_{1:S}$ and sweeps forward until $\\|w' - w\\| \\le \\epsilon$.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Algorithmically, ALM works by iterating over the coordinates of $w$ and minimizing $g_3$ or $g_4$ over the current coordinate while keeping other coordinates fixed."
+    },
+    {
+      "tag": "other",
+      "where": "both",
+      "detail": "A second, untouched copy of all pretrained parameters $W_0$ (and the non-pruned parameters $\\phi$): the formulation's locality constraint $\\mathrm{Mask}_W \\odot (W - W_0) = 0$ and the output $W_0 \\odot \\mathrm{Mask}_{\\mathrm{Proj}_{2:4}(W_k)}$ both reference it, and when $\\lambda_2 > 0$ (Llama-2-13b only in the paper's table) its elementwise ratio $W / (W_0 + \\epsilon\\,\\mathrm{sign}(W_0))$ enters the gradient at every step. Our port keeps the fp16 originals on the CPU (about 13.5 GB) for the final restore of every parameter and applies the top-2 magnitude mask of the learned $|\\tilde W|$ to those originals; the per-group top-2 projection itself is one topk per group (code: prune_model, orig / masks). Memory only, no extra passes.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "$\\text{Reg}_{W_0}(W)$ penalizes the deviation away from the initial pretrained weight $W_0$"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 400 C4 training documents (ablation 100/200/400), one pass, batch 1; the official script reads each document from its start, truncated at 4096 tokens, which is about $2.0\\times10^5$ tokens in all (measured: 1.8 to $2.2\\times10^5$ LLaMA tokens over 20 random draws of 400 shard-0 documents, below the $2.6\\times10^5$ of 128 x 2048 windows); chain: the harness's 128 random 2048-token C4 train windows (seed 0) cut into 512-token chunks, the first 400 of a seed-42 shuffle ($2.0\\times10^5$ tokens), one pass",
+    "beyond_calibration": "null: the pruning run reads only unlabelled C4 at calibration scale (next-token labels are the inputs). The official Trainer also reads 32 held-out C4 documents for periodic evaluation, but the last checkpoint is used regardless, and our chain skips it (DEVIATIONS 6). The paper's $\\lambda_1$ / $\\lambda_2$ tables are ablations on Mistral-v0.3 and OpenLlama, not a selection step of the method; $\\lambda_1$ for LLaMA-1 is untuned in our port (DEVIATIONS 2)."
+  },
+  "harness_summary": "The harness must run gradient-based training of the whole model: 400 full forward + backward passes with all 7B parameters trainable in bf16, an AdamW state (about 54 GB plus checkpointed activations, VRAM 64G budget, hours not minutes), a per-group proximal operator (sort + up to 2 x 100 coordinate soft-thresholding sweeps) applied to every linear weight, one layer at a time, after every step, and a CPU copy of the pretrained weights to restore at the end; no Hessian, activation statistics, SVD, block-sequential propagation, extra data or perplexity evaluations during pruning.",
+  "review": {
+    "dropped": [
+      "model-evaluation-loop — not part of the method: Alg. 1 and code.py never evaluate during pruning. The $\\lambda_1$ / $\\lambda_2$ tables (tab: reg_1, tab: reg_2) are ablations on Mistral-v0.3 and OpenLlama only ('To isolate the effect of regularization'), the paper states no selection procedure and has no learning-rate grid, and Table config does not follow the sweeps (Mistral-v0.3 $\\lambda_1 = 25$ vs a sweep best of 0.5). The draft's 'selected on the test metric' was unsupported. The official Trainer's periodic C4 eval does not pick the checkpoint (DEVIATIONS 6). Porting risk moved to data.beyond_calibration.",
+      "extra-data — the paper's 400 C4 documents truncated at 4096 tokens come to about $2.0\\times10^5$ tokens (measured 1.8 to $2.2\\times10^5$ over 20 random draws of 400 shard-0 documents with the LLaMA tokenizer), below the $2.6\\times10^5$ of 128 x 2048 windows, unlabelled; our port uses only the harness windows. The document-count difference is now in data.calibration."
+    ],
+    "added": [],
+    "changed": [
+      "iterative-solver — kept tag, cost moderate, scope per layer, chain_uses true; the detail no longer says 'vectorised over all 1.6B groups': prox_op runs one linear at a time (4.2M or 11.3M groups), each with its own layer-summed stopping test. Added sweep counts measured with code.py's loop. These do not match the critique's numbers (11 / 11 at std 0.02, 27 / 100 at std 0.2): I measured 4-6 / 6 at std 0.02 and 6-7 / 100 at std 0.2 on random 4096 x 4096 bf16 matrices over 4 seeds, 4-7 / 6 on 4 of 5 sampled LLaMA-7B layers, and the cap of 100 on layer 31 down_proj. Checked that the cap is a bf16 precision effect: about 50 groups keep flipping, and fp64 stops after 15 sweeps.",
+      "global-training — detail: 'the official run used 8 A100s' changed to 8 GPUs via device_map auto (script/learn_mask_llama2_7b_prox.sh). The paper names A100s only for its inference-speed measurements. Tag, cost and evidence kept.",
+      "data — calibration: removed 'Nvidia A100 GPUs', added the measured token count of 400 truncated documents; beyond_calibration: reworded to match the model-evaluation-loop drop.",
+      "harness_summary — removed 'only the paper's hyperparameter grid needs repeated perplexity evaluations'; the proximal step is described as per layer, not model-wide vectorised."
+    ]
+  }
+}

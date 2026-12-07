@@ -1,0 +1,15 @@
+{
+ "problem": "$\\min_{M,\\hat W} \\|WX - (M\\odot\\hat W)X\\|_F^2$; q/k/v: $\\min_{\\delta\\in\\{0,-\\alpha W\\}} \\mathcal L_{qkv} + \\beta\\,\\mathrm{KL}(\\mathrm{attn}_{\\hat\\theta}\\,\\|\\,\\mathrm{attn}_\\theta)$",
+ "inputs": "$W$; $X$; modelled input shift; dense attention maps; $\\beta$",
+ "output": "$M$; $\\hat W$; q/k/v flags $\\delta$",
+ "assembly": "$\\hat W \\leftarrow M\\odot\\hat W$; q/k/v: $M\\odot(W + \\delta)$",
+ "kind": "mask + updated kept weights",
+ "base_pruner": null,
+ "same_problem_as": null,
+ "score": "$\\sum_\\ell \\|\\Delta W_\\ell X_\\ell\\|_F^2 + \\beta\\sum_{q,k,v}\\mathrm{KL}(\\mathrm{attn}_{\\hat\\theta}\\,\\|\\,\\mathrm{attn}_\\theta)$",
+ "score_variables": "$M_\\ell$, $\\hat W_\\ell$; q/k/v: $\\delta\\in\\{0,-\\alpha W\\}$ per weight",
+ "score_constraints": "$\\|M_\\ell\\|_0 = (1-s)\\,|W_\\ell|$",
+ "removed": null,
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

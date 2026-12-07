@@ -1,0 +1,76 @@
+{
+  "id": "C10",
+  "short": "Z-Pruner",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: closed-form Z-score times channel-norm scores, one threshold per matrix, pruned weights set to zero and kept weights left unchanged (the optional SparseGPT-style reconstruction of Algorithm 2 is off in the paper's runs and in our port).",
+    "evidence": "Our approach does not require any additional retraining or fine-tuning after pruning"
+  },
+  "quantities": [
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are pruned in forward order. Each block runs on the 128 x 2048 calibration windows twice: a hooked pass that collects the channel statistics, then a re-run through the just-pruned block whose outputs become the next block's inputs (the Wanda schedule, about 2 forward passes of the model in total).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "In LLM models, layers are pruned iteratively. Starting with the first, using each layer's output as input for the next"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "solution",
+      "detail": "Input activations $X_k$ of every nn.Linear in the current block, captured by forward hooks during the block-wise calibration pass (128 x 2048 C4 tokens) and reduced on the fly to channel norms; only the block-input buffer (128 x 2048 x d) is kept, as in Wanda.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "the first layer processes calibration inputs to compute activations for its sub-layers"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Per-input-channel squared $\\ell_2$ norm $\\|X_{j,:}\\|_2^2$ (Wanda's scaler_row: mean over windows of the sum over tokens of $x_j^2$, accumulated in fp32), used as $(\\sqrt{\\cdot})^{\\delta}$ with $\\delta = 1.5$ (code: metric). The paper's OPT factor $\\varphi \\tanh(|x|^\\gamma)|x|^\\beta$ is a different function of the same statistic; our port, like the official code, applies the power law to every model.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "$W^{\\text{metric}}_{ij} \\gets I_{ij} \\cdot (\\sqrt{x})^{\\delta}$"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Weight-only statistics per matrix (no data needed): row and column $\\ell_2$ norms, matrix-wide mean and std of each normalised matrix, cubed absolute z-scores $I^{(r)}, I^{(c)}$, the near-zero fraction $\\tilde s_k$ (code: one scalar per matrix; Algorithm 1 writes it per element) and $\\alpha_k = 0.7(1 - 0.3\\tilde s_k)$ (code: importance); then one sort of the $n_k$ flattened scores for the $\\rho$-quantile threshold (per-row sort in per-neuron mode) (code: official_mask).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Z-Pruner begins by performing row-wise and column-wise L2 normalization on each weight matrix to stabilize their scales. Then, it computes a z-score for each weight based on its deviation from the mean, followed by a cubic amplification to highlight statistically significant outliers."
+    },
+    {
+      "tag": "teacher-outputs",
+      "where": "formulation",
+      "detail": "The only stated requirement, $\\mathcal M_{\\text{pruned}}(x_i) = \\hat u_i \\approx \\hat y_i$, compares pruned to dense predictions on the calibration windows, so checking it would need the dense model's logits $\\hat y_i = \\mathcal M(x_i)$ from one dense forward pass over the 128 windows. Nothing in the solution or in our port computes, optimises or evaluates this.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "The dense model $\\mathcal{M}$ without compression produces predictions $\\mathcal{M}(x_i) = \\hat{y}_i$"
+    }
+  ],
+  "data": {
+    "calibration": "paper: $n = 128$ C4 samples of $s = 2048$ tokens (the runtime table used 166 samples); chain: 128 random 2048-token C4 train windows, seed 0, from the harness's allenai/c4 shard",
+    "beyond_calibration": null
+  },
+  "harness_summary": "One block-sequential Wanda-style calibration pass (128 x 2048 C4 windows, each block run twice: hooked statistics pass, then re-run through the pruned block) yielding each linear layer's per-input-channel squared norms, plus weight-only row/column z-score statistics and one sort per matrix; no Hessian, gradients, search or extra data (the optional SparseGPT reconstruction flag is unused, and the constants $\\delta = 1.5$, OPT $\\varphi = 1.0, \\beta = 0.7, \\gamma = 2.5$ were fixed once by hand on WikiText-2 perplexity).",
+  "review": {
+    "dropped": [
+      "hessian-inverse — appears only in Alg. 2's unspecified optional 'Apply reconstruction method with mask $M_{\\text{mask}}$' branch. The paper never names $H$ or OBS, and no reported number uses the branch ('otherwise, the pruned weights are simply set to zero'). code.py has 'No weight update'. The official --reconstruction flag is SparseGPT's fasterprune (lib/prune.py lines 231-232), another design's add-on. It is now mentioned only in training.what and harness_summary.",
+      "gram-hessian — needed only by that optional reconstruction. The official WrappedGPT allocates $H$ only when reconstruct or gptq is set (lib/layerwrapper.py lines 21-22), and both are off. The score needs only scaler_row, which activation-norms covers.",
+      "model-evaluation-loop — this is the paper's one-off Ablation Studies paragraph ($\\delta \\in \\{0.5, 1.5, 2.0\\}$ and a few $(\\varphi, \\beta, \\gamma)$ settings), which chose the constants by hand. It is not a step of Alg. 1/2 or code.py (DELTA = 1.5 fixed). The selection is now noted in harness_summary."
+    ],
+    "added": [],
+    "changed": [
+      "sequential-propagation — detail now says each block sees the calibration windows twice (the hooked statistics pass, then the re-run through the pruned block at lib/prune.py lines 236-241), not once.",
+      "forward-activations — detail: 'nothing is stored' replaced by 'only the block-input buffer (128 x 2048 x d) is kept'; per-linear $X$ is reduced on the fly.",
+      "data.beyond_calibration — set to null. WikiText-2 serves only the hyperparameter ablation that was dropped, never the pruning."
+    ]
+  }
+}

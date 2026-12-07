@@ -1,0 +1,20 @@
+{
+ "id": "C53",
+ "short": "HASSLE-free",
+ "competes": [
+  "per column block"
+ ],
+ "optimiser": [
+  "OBS (SparseGPT-type)",
+  "alternating",
+  "gradient training"
+ ],
+ "output": "extra parameters",
+ "how": "One threshold per block of 128 columns over all rows, block by block (SparseGPT-style), so rows can differ. It adds a dense low-rank term to the sparse weights.",
+ "notes": {
+  "competes": "",
+  "solver_class": "alternating minimisation (greedy OBS with weight update + Adam)"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

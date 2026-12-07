@@ -1,0 +1,48 @@
+{
+ "id": "C25",
+ "short": "ELSA",
+ "author": "claude-harness",
+ "source": "papers/ELSA/arxiv_text.tex, Sec. 2-4 (Eq. 1-10, Cor. 1)",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "ELSA poses pruning as sparsity-constrained minimisation of the true language-modelling loss over all model weights, explicitly rejecting the layer-wise reconstruction surrogate used by most LLM pruning methods.",
+  "quote": "To analyze, let us begin by showing that pruning can be formulated most generally as a constrained optimization problem as follows:",
+  "problem": "$\\min_{x} f(x) \\;\\text{s.t.}\\; \\|x\\|_0 \\le k$",
+  "variables": "all network weights x (in our port every decoder linear layer is constrained; embeddings, norms and LM head are trained without constraint and kept dense)",
+  "objective": "next-token cross-entropy loss f on calibration text (C4 windows)",
+  "constraints": "at most k nonzero weights, unstructured; implemented as a per-matrix projection at uniform sparsity s (N:M also supported)",
+  "scope": "whole model",
+  "problem_class": "global loss with L0 constraint",
+  "symbols": "$x$: model parameters; $f$: language-modelling loss; $k$: number of weights kept; $\\mathcal S=\\{\\|v\\|_0\\le k\\}$; $z$: sparse auxiliary copy; $u$: scaled dual variable; $\\lambda$: penalty strength; $\\hat F$: diagonal empirical Fisher (Adam second moment)",
+  "problem_source": {
+   "status": "copied",
+   "equation": "Eq. 1 (eq:pruning, Sec. 2 Problem statement)",
+   "paper_latex": "    x^\\star = \\argmin \\ f(x) \\quad \\text{subject to} \\quad \\|x\\|_0 \\leq k    ",
+   "renamed": "x^\\star = \\argmin \\ f(x) -> \\min_{x} f(x) (the paper names the solution x* via argmin; our line writes the same problem as min over x with the variable made explicit); \\text{subject to} -> \\text{s.t.}; \\leq -> \\le",
+   "differences": null,
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "ADMM on the split $\\min f(x)+I_{\\mathcal S}(z)$ s.t. $x=z$: Adam steps on the loss plus proximal penalty, periodic Fisher-weighted projection of $x+u$ onto the sparse set, dual ascent, and a final hard projection.",
+  "quote": "ADMM solves this by alternating between minimizing the augmented Lagrangian over the primal variables",
+  "solver_class": "ADMM / operator splitting",
+  "steps": [
+   "Split $\\min_{x,z} f(x)+I_{\\mathcal S}(z)$ s.t. $x=z$; initialise $z=\\Pi_{\\mathcal S}(x)$, $u=0$.",
+   "Inexact x-update: Adam steps on $f(x)+\\frac{\\lambda}{2}\\|x-z+u\\|_2^2$ over streamed calibration mini-batches.",
+   "Every $K$ steps, z-update $z=\\arg\\min_{z\\in\\mathcal S}\\sum_i \\hat F_{ii}(z_i-x_i-u_i)^2$: zero the smallest $\\hat F_{ii}(x_i+u_i)^2$.",
+   "Dual update $u \\leftarrow u + x - z$; after the last step hard-project $x$ onto $\\mathcal S$ (code)."
+  ],
+  "exactness": "approximate",
+  "gap": "Nonconvex ADMM with inexact Adam x-updates; the theory only guarantees $\\lambda$-stationary limit points under smoothness and weak-convexity assumptions, not a global optimum."
+ },
+ "note": "Our port uses the paper's LLaMA-2-7B table hyperparameters with the Fisher-weighted ('momentum') projection, per-matrix projection at uniform sparsity, and full-precision states (the low-precision-state variant is not used).",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "solution.steps[4]: the final hard projection of x onto S is not described in the paper, marked '(code)'"
+  ]
+ }
+}

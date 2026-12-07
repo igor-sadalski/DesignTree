@@ -1,0 +1,48 @@
+{
+  "id": "C10",
+  "short": "Z-Pruner",
+  "author": "claude-harness",
+  "source": "papers/Z-Pruner/arxiv_text.tex, Sec. III-A Problem Formulation (Eq. 1), Sec. III-B, Alg. 1-2",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: the paper's 'problem formulation' only asks for a binary mask at sparsity $\\rho$ whose pruned model's predictions approximate the dense model's; no objective is written, and the mask comes from a z-score importance metric.",
+    "quote": "Given a target sparsity ratio $\\rho$, we aim to construct a binary mask $M_{\\text{mask}} \\in \\{0,1\\}^{m \\times n}$ such that the pruned weight matrix is given by $W' = W \\odot M_{\\text{mask}}$, where $\\odot$ denotes element-wise multiplication.",
+    "problem": "$\\text{find } M \\in \\{0,1\\}^{m\\times n},\\ \\|M\\|_0 = (1-\\rho)mn \\;\\text{s.t.}\\; \\mathcal M_{W\\odot M}(x) \\approx \\mathcal M_W(x)$",
+    "variables": "binary mask $M$ of each linear layer (weights are not updated)",
+    "objective": "none written; the pruned model should give approximately the dense model's predictions ($\\hat u_i \\approx \\hat y_i$)",
+    "constraints": "unstructured sparsity $\\rho$ per layer, per output row (per-neuron mode) or per matrix (global mode)",
+    "scope": "per layer",
+    "problem_class": "importance score (no explicit problem)",
+    "symbols": "$\\rho$: sparsity ratio; $\\mathcal M_W$: model with weights $W$; $x$: calibration input; $m\\times n$: weight shape",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. (1), Sec. 'Problem Formulation' (the paper's only numbered display: one \\begin{align} at arxiv_text.tex lines 83-85, rendered '(1)' in paper_text.txt line 238), plus inline math of the same section (lines 77, 79, 80) and Alg. 2 (lines 126-144)",
+      "paper_latex": "\\mathcal{M}_{\\text{pruned}}(x_i) &= \\hat{u}_i \\quad \\text{where } \\hat{u}_i \\approx \\hat{y}_i",
+      "renamed": "M_{\\text{mask}} -> M; \\mathcal{M}_{\\text{pruned}} -> \\mathcal M_{W\\odot M}; \\mathcal{M} (dense model) -> \\mathcal M_W; x_i -> x; \\hat{u}_i and \\hat{y}_i eliminated by substituting their definitions \\hat{u}_i = \\mathcal{M}_{\\text{pruned}}(x_i) (Eq. 1) and \\hat{y}_i = \\mathcal{M}(x_i) (inline, line 77)",
+      "differences": "Not copied: Eq. (1) is only the 's.t.' part of our one-liner. The paper writes no optimisation problem (no \\min, \\arg\\min, s.t. or \\|.\\|_0 anywhere; the only displays are the one align at lines 83-85 and two unnumbered \\[...\\] metric definitions, perplexity and zero-shot accuracy, at lines 184-193 of the Setup section). Assembled from: (i) the condition \\mathcal M_{W\\odot M}(x) \\approx \\mathcal M_W(x) = Eq. (1) with \\hat{u}_i and \\hat{y}_i substituted; (ii) the mask domain and the product from the inline sentence 'we aim to construct a binary mask $M_{\\text{mask}} \\in \\{0,1\\}^{m \\times n}$ such that the pruned weight matrix is given by $W' = W \\odot M_{\\text{mask}}$' (line 79); (iii) the constraint \\|M\\|_0 = (1-\\rho)mn is our rewriting of the global mode, 'the matrix $M$ is flattened and sorted to identify the top $(1-\\rho)\\cdot mn$' (line 80; in Alg. 2 the global mode is a \\rho-quantile threshold, so the equality holds up to ties). The per-output-neuron mode is dropped: the text says top $(1-\\rho)\\cdot m$ per row (line 80), which is inconsistent with $W \\in \\mathbb{R}^{m \\times n}$; Alg. 2 line 'Select smallest $\\rho \\cdot n$ indices per row' gives $(1-\\rho)n$ kept per row and the same total $(1-\\rho)mn$, but its per-row structure is not in our one-liner. The 'find ... s.t.' form and the \\|.\\|_0 notation are ours; Eq. (1) is a stated property of the output, not an objective. Judgement call: stated = implicit, yet every term has a written source in the paper, so 'assembled' rather than 'ours'.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "A hand-designed score: cubed z-scores of row- and column-normalised weights, mixed by a sparsity-aware coefficient and scaled by an input-activation factor; the lowest-scoring weights per row (or per matrix) are zeroed, layer by layer.",
+    "quote": "Z-Pruner combines a statistically principled weight-importance criterion with lightweight activation scaling to achieve sparsity while preserving performance.",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Normalise $W$ by row and by column $\\ell_2$ norms; z-score each normalised matrix and cube: $I^{(r)} = |D^{(r)}|^3$, $I^{(c)} = |D^{(c)}|^3$.",
+      "Mix $I = \\alpha I^{(r)} + (1-\\alpha) I^{(c)}$ with $\\alpha = 0.7(1 - 0.3 s)$, $s$ marking near-zero weights.",
+      "Scale by an activation factor: $(\\sqrt{x})^{\\delta}$ for LLaMA, $\\varphi \\tanh(|x|^\\gamma)|x|^\\beta$ for OPT.",
+      "Zero the $\\rho n$ lowest scores per row (or below the global $\\rho$-quantile); prune layers sequentially on pruned-model activations."
+    ],
+    "exactness": "heuristic",
+    "gap": "No objective is optimised; the score is a hand-tuned statistic with fixed constants, so nothing guarantees the pruned outputs match the dense ones."
+  },
+  "note": "Our chain (as the official code) uses the power-law factor $a_j^{\\delta}$, $\\delta = 1.5$, for every model, takes $s$ as the layer's fraction of near-zero weights (not an element-wise flag), and zeroes the lowest scores per matrix (global mode).",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: added the paper's Eq. 1 (its only displayed relation, hat u_i approx hat y_i); formula, quotes, steps and note were right"
+    ]
+  }
+}

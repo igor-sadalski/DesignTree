@@ -1,0 +1,19 @@
+{
+ "id": "C79",
+ "short": "Free-Lunch",
+ "competes": [
+  "per row"
+ ],
+ "optimiser": [
+  "score + top-k",
+  "gradient training"
+ ],
+ "output": "mask + updated weights",
+ "how": "Every output row loses the same fraction: in each row its lowest-ranked weights are zeroed. The kept weights are then trained.",
+ "notes": {
+  "competes": "",
+  "solver_class": "closed-form score + top-k + gradient descent / Adam"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

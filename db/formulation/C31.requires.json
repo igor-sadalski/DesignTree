@@ -1,0 +1,84 @@
+{
+  "id": "C31",
+  "short": "OATS",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "no gradient-based training: every linear layer is replaced by the closed-form alternating projections (rank-$r$ truncated SVD, then row-wise hard threshold) of its input-scaled weight $WD$, run for a fixed 80 iterations and written back; no fine-tuning, no trained low-rank adapter, no end-to-end or per-block gradient step, no Adam anywhere",
+    "evidence": "OATS does not require any training or fine-tuning, but instead approximates pre-trained weight matrices by solving the Robust PCA problem."
+  },
+  "quantities": [
+    {
+      "tag": "svd-lowrank",
+      "where": "solution",
+      "detail": "A rank-$r$ truncated SVD of the residual $WD - S$ at every alternating iteration of every linear layer: $N = 80$ iterations x 224 linears on LLaMA-7B = 17,920 truncated SVDs of $4096\\times4096$ (q/k/v/o), $11008\\times4096$ (gate/up) and $4096\\times11008$ (down) fp32 matrices, with $r = \\lfloor\\kappa(1-\\rho)\\,d_{out}d_{in}/(d_{out}+d_{in})\\rfloor$ = 307 for the square layers and 447 for the MLP layers at $\\kappa = 0.3$, $\\rho = 0.5$. The official code calls torch.linalg.svd and keeps the top $r$ triples; our port (code: svt) instead forms the smaller-side weight Gram $MM^\\top$ ($4096\\times4096$) in fp64, takes its top-$r$ eigenvectors $U_r$ with torch.linalg.eigh and projects $U_rU_r^\\top M$ (a weight-space Gram, not an activation Hessian). This step dominates the whole run: the paper reports 17.10 s per iteration per transformer block for Llama-3 8B on one A40, i.e. about 12 h for 80 iterations x 32 blocks (152.80 s per iteration per block for 70B); our port measures 3,245 s prune time and 16.0 GB peak GPU on LLaMA-7B, at most about 0.18 s per truncated SVD (an upper bound: the 3,245 s also cover the block forwards and the row sorts) and about 38 Wanda runs (Wanda, C2: 85 s in the same harness).",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "singular-value thresholding, also known as truncated SVD ... The value $\\alpha$ represents the time complexity needed to perform the singular value thresholding in OATS. ... Wall-clock time (in seconds) needed to perform a single iteration of the alternating projection algorithm in OATS. ... 8.85 & 26.02 & 17.10 & 152.80"
+    },
+    {
+      "tag": "iterative-solver",
+      "where": "solution",
+      "detail": "The alternating thresholding loop (Alg. 1) per linear layer, from $S = 0$ for a fixed $N = 80$ iterations (Table oats_hyper, NUM_ITERS): $L \\leftarrow \\mathrm{TruncatedSVD}(WD - S, r)$ then $S \\leftarrow \\mathrm{HardThreshold}(WD - L, k)$, row-wise in the paper's LLM experiments and in our port (code: altern_ls, row_mask): per iteration one residual update and one stable sort of $|S|$ along every row of the $d_{out}\\times d_{in}$ fp32 matrix, zeroing the $\\lfloor s_S d_{in}\\rfloor$ smallest entries with row sparsity $s_S = 1-(1-\\kappa)(1-\\rho) = 0.65$ (2,662 of 4,096 or 7,155 of 11,008 per row). No warm start, no convergence test and no step size; in the paper's ablation performance improves sharply in the first 20 iterations and saturates at about 80, and an appendix experiment (Llama-3 70B, 50 %, rank ratio 0.3, Table app_20) with only 20 iterations still outperforms all prior pruning algorithms, so a harness can trade iterations for SVD time. The loop passes only over weight-sized matrices, never over $X$ or a Hessian; its 80 SVD calls are counted under svd-lowrank, the sorts and residual updates alone (80 sorts of up to 45M elements per layer) are moderate.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "iteratively alternates between solving for the low-rank term $L$, through singular-value thresholding, and for the sparse term $S$, through hard-thresholding ... For the number of iterations, performance improves sharply in the first $20$ iterations, before leveling off and saturating at around $80$ iterations. ... Even with only a quarter of the iterations, OATS is still able to outperform all prior pruning algorithms across all performance metrics."
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "both",
+      "detail": "Decoder blocks are compressed in order and the calibration stream is pushed through the already compressed blocks, so each layer's inputs $X^\\ell$ (hence its scaling $D$) reflect the compressed predecessors; the formulation itself takes $X^\\ell$ as 'Layer Inputs Propagated Through Prior Compressed Layers' (Alg. 2). Our port (code: prune_model via T['seq_loop']) runs every block twice on the 128 x 2048 windows: once with dense weights on the pruned-stream inputs to accumulate sqnorm, then again after the write-back to produce the next block's inputs; all seven linears of a block see the same dense-block inputs (the paper's Alg. 2 is written per layer, the repository works per block). Two block forwards per block over 262K tokens, cheap next to the SVD loop, but it forbids compressing blocks in parallel (the paper parallelises only the layers inside one block).",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "the activations are calculated through a calibration set that is propagated through the compressed layers. ... Layer Inputs Propagated Through Prior Compressed Layers: $X^{\\ell} \\in \\mathbb{R}^{B \\times d_{in}}$"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "The diagonal scaling $D = \\sqrt{\\mathrm{diag}(X^\\top X)}$ per linear layer: one $d_{in}$ vector of input-channel second moments over all calibration tokens, Wanda's scaler_row (code: L['stats'][name]['sqnorm'] = mean over windows of the sum over tokens of $x_j^2$, accumulated in fp32; our port sets $d_j = 1$ on zero-norm channels instead of dividing by 0). Formed once per layer: $WD$ before the loop and $D^{-1}$ on the write-back $\\hat W = (S + L)D^{-1}$; the formulation's objective $\\|WD - S - L\\|_F^2$ is itself defined through $D$. Only the diagonal of the input Gram is ever needed (the chain's added assumption Q6), never the full $X^\\top X$, its inverse, or any gradient. The paper's robust variant $D_{robust} = \\mathrm{median}(|X|)$ is an ablation, not the method.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "OATS takes inspiration from Wanda ... and computes a diagonal scaling matrix ... that captures the second moment of the input activations ... This diagonal matrix, containing large magnitudes for the outlier features, is used to amplify their significance in the reconstruction error"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward pass of 128 x 2048-token C4 windows (paper: sampled from the first shard of the C4 training set, repository seed 42 in batches of 32; our port: random windows, seed 0) through the embedding and the decoder blocks with a forward hook on every nn.Linear (q/k/v/o/gate/up/down) that accumulates $\\sum_t x_{j,t}^2$ on the fly, so the per-layer $X$ is never stored beyond the block's input tensor (128 x 2048 x 4096 fp16, 2.1 GB; in our run, --act_device cpu, it and the equally sized output buffer stay in pinned host memory and core.run_layer streams one window at a time to the GPU). It is the pruned-stream pass of sequential-propagation; no second pass over the data, no labels, no model-level loss, no dense outputs kept as targets.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "our calibration data consists of 128 sequences of length 2048 sampled from the first shard of the C4 training set"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Paper-only, at compression rate 0.6: non-uniform per-block compression rates taken from OWL (Outlier Weighed Layerwise sparsity); the OATS text only names OWL and links its repository, and the mechanics that follow are from the OWL paper: it derives them from each block's share of outlier weights under the Wanda score $|W_{ij}|\\,\\|X_j\\|_2$ on the same calibration activations, then a linear map from that per-block outlier ratio to per-block sparsities; the sparse term's $k$ and rank $r$ then differ per block. At the 0.5 rate of our chain all blocks and all linears within a block are compressed uniformly, so nothing beyond the single $\\rho$ is computed (code: alloc = 1 - T['sparsity'] for every layer). The paper's 2:8 N:M variant and the separate storage of $U_r$, $\\Sigma_r V_r^\\top$ and $SD^{-1}$ (repository compress=True) change the hard-threshold pattern and the write-back format, not the quantities a harness must compute.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "For compression rates at or below $0.5$, we compress all transformer blocks uniformly. At the higher compression rate of $0.6$, we utilize Outlier Weighed Layerwise Sparsity Ratios (OWL) ... which were shown to lead to significant performance improvements at higher compression rates."
+    }
+  ],
+  "data": {
+    "calibration": "paper: 128 sequences of length 2048 sampled from the first shard of the C4 training set (repository seed 42, batches of 32), propagated through the compressed layers / our chain: 128 random 2048-token C4 train windows, seed 0, pushed through the already compressed blocks by the harness seq_loop",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness must run one sequential calibration pass (128 x 2048 C4 windows) through the decoder blocks in order on the compressed stream, accumulating for every linear layer only the input-channel second moments $\\mathrm{diag}(X^\\top X)$ (the Wanda statistic: no full Gram, no inverse, no gradients, no dense targets), and then, for each of the 224 linear layers independently, drive an 80-iteration alternating loop whose cost is one rank-$r$ truncated SVD (torch.linalg.svd, or our fp64 weight-Gram + eigh) of a $4096\\times4096$ to $4096\\times11008$ fp32 matrix plus one row-wise sort per iteration: about 18,000 truncated SVDs, 3,245 s (about 38 Wanda runs) and 16 GB peak on LLaMA-7B in our port (paper: about 12 h on one A40 for Llama-3 8B), with no training of any kind; at compression above 0.5 the paper additionally needs OWL per-block rates.",
+  "note": "The expensive quantity is the repeated truncated SVD, not any activation curvature: the chain's added assumption Q6 reduces the input Gram to its diagonal, the objective lives in weight space so no dense layer outputs are stored, and both projection steps are closed-form, so gram-hessian, hessian-inverse, gradients, dense-targets and all training tags are explicitly absent. The Gram that our svt forms is $MM^\\top$ of the weight residual (a cheaper route to the same top-$r$ subspace as the SVD), which is why it is filed under svd-lowrank.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "svd-lowrank — detail said 3,245 s was 'roughly ten Wanda runs'; Wanda (C2) logs prune_s = 85.3 s in the same harness, so it is about 38; 0.18 s per SVD is now called an upper bound (the time also covers forwards and sorts); evidence gains the verbatim definition 'singular-value thresholding, also known as truncated SVD'",
+      "iterative-solver — evidence used the paper macros backslash-mL / backslash-mS (forbidden), now $L$ / $S$; the skeptic was wrong that 'still beats prior methods with 20' is not in the paper: line 853 says 'Even with only a quarter of the iterations, OATS is still able to outperform all prior pruning algorithms across all performance metrics' (Llama-3 70B, 50 %, rank ratio 0.3), so the claim is kept, scoped to that experiment, and the fragment added to evidence",
+      "sequential-propagation — evidence paper macro backslash-mX replaced by $X^{\\ell}$; content unchanged",
+      "forward-activations — the benchmarked run (runs/OATS__.../job.json) used --act_device cpu, so the 2.1 GB block-input tensor and its output buffer live in pinned host memory and prune_core.run_layer moves one window at a time to the GPU, not '2 GB on the GPU'",
+      "other — kept as is (OWL ratios used only at compression 0.6, chain_uses false); the detail now says that the OWL mechanics come from the OWL paper, because the OATS text only names OWL and links its repository"
+    ]
+  }
+}

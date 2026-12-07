@@ -1,0 +1,76 @@
+{
+  "id": "C49",
+  "short": "OPTIMA",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: the Wanda mask is a closed-form score and the fixed-mask weight update is a convex quadratic program solved by a first-order primal-dual method in the paper (rAPDHG) or by conjugate gradients in our port, with no fine-tuning before or after; the paper's ADAM recovery fine-tuning on the 128 calibration samples is a baseline it argues against, not part of the method.",
+    "evidence": "enabling one-shot post-training pruning at scale on a single accelerator without fine-tuning | The gains are largest at 60\\% sparsity and require no post-pruning fine-tuning. | additional optimization on the same calibration data is not a competitive recovery mechanism"
+  },
+  "quantities": [
+    {
+      "tag": "iterative-solver",
+      "where": "solution",
+      "detail": "A batched linear solve on the shared undamped token-mean Gram $Q_k$ for every output row of every linear layer, restricted to the row's kept support. Our port (solve_qp): Jacobi-preconditioned conjugate gradients on all $d_{out}$ rows at once in fp32 (allow_tf32 off), each iteration one $(d_{out} \\times d_{in}) Q_k$ matmul `P @ Q` masked to the free coordinates plus a true-residual refresh `D @ Q` every 50 steps, stop per row at relative residual $10^{-3}$ or $T = 1000$ steps; about $2 d_{out} d_{in}^2$ flops per iteration ($9.9 \\times 10^{11}$ for the 4096 x 11008 down projection, $2.3 \\times 10^{12}$ per block), working set six $d_{out} \\times d_{in}$ fp32 buffers (about 1 GB for the down projection); measured 607 s pruning time and 17.1 GB peak on LLaMA-7B at 50 %. The QP objective decreases monotonically under CG (the residual norm need not), so rows stopped early are still valid updates. No inverse or Cholesky factor of $Q_k$ is ever formed. The paper's full method solves the same QPs as bound-constrained column problems with rAPDHG in MPAX (JAX), eps_abs = eps_rel = $10^{-2}$, up to 100,000 iterations, columns batched by $B = \\min(\\text{columns}, \\lfloor 1.5 \\cdot 2^{30}/d^2 \\rfloor)$ (96 at $d = 4096$), 40 H100-hours and 60 GB for an 8B model and about 350 hours for 70B, with the solver dominating the runtime (mask selection below 1 %). Paper only (chain_uses false for these parts): a per-column rAPDHG optimality certificate from the solver's own primal and dual residuals, a fallback to the masked weights when fewer than 95 % of a batch's columns certify (triggers for 0 % of matrices with Wanda masks, 28 % with SparseGPT and 29 % with Thanos, only on the attention output and MLP down projections) and a $10^{-4}$ box slack on the pruned coordinates; the port substitutes the pruned coordinates out (the paper's unconstrained form) and keeps only the reconstruction-error acceptance gate.",
+      "cost": "expensive",
+      "scope": "per row",
+      "chain_uses": true,
+      "evidence": "We adopt a first-order primal-dual QP solver (restarted accelerated primal-dual hybrid gradient, rAPDHG~\\citep{pdqp}) that is well-suited to our constrained problems and whose critical operations reduce to matrix-vector products with the shared Hessian. | We set the relative and absolute tolerance of the rAPDHG QP solver in MPAX to 0.01 and the maximum number of iterations to 100,000 | LLaMA 3.1 8B in \\SI{40.0}{\\hour} with 60 GB of peak GPU memory | Mask selection is below 1\\% of the total, so \\ours's runtime is dominated by the QP solves. | If fewer than 95\\% of the QPs in any batch terminate with an optimality certificate within the iteration budget | code: solve_qp"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "One undamped $d_{in} \\times d_{in}$ Gram per weight matrix, $H = X^\\top X$ in the formulation and the token-mean covariance $H_W = \\frac{1}{bs}\\sum_i x_i^\\top x_i$ in the algorithm, accumulated incrementally over the 128 sequences by a forward hook so the activations are never stored whole; 7 Grams per decoder block (q, k, v, o, gate, up, down), 224 for LLaMA-7B, 485 MB fp32 for the 11008-wide down projection. Our port takes the harness statistic `gram` (fp32 `x.t() @ x` summed over all tokens, divided by windows; prune_core.Stats.finish) and rescales it by windows / tokens to the paper's token mean, on the partially pruned stream's inputs; no damping (the $10^{-12}$ clamp only guards the Jacobi preconditioner $1/\\mathrm{diag}(Q_k)$). Besides driving every solver iteration, $Q_k$ evaluates the acceptance gate $\\mathcal E(D) = \\frac{1}{d_{out}}\\sum_i D_i Q_k D_i^\\top$ (an fp32 matmul `d @ Q` with an fp64 reduction) twice per layer, for the masked-only update and for the PCG candidate, so no dense layer outputs need to be stored for the gate.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "every column of the same weight matrix shares the same Hessian matrix $\\mathbf{H} = \\mathbf{X}^T \\mathbf{X}$ | $\\mathbf{H}_{\\mathbf{W}} = \\frac{1}{bs}\\sum_{i=1}^b{\\mathbf{x}_i^T \\mathbf{x}_i}$, the token-mean covariance, yields the same minimizer without materializing $\\hat{\\mathbf{X}}_{\\mathbf{W}}$ | the minimizer is unique when $\\mathbf{H}$ restricted to the free coordinates is positive definite, and $\\mathbf{H}$ is not damped"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are pruned in forward order and the calibration activations are recomputed with the pruned and updated block before the next block's Grams and masks are built (line 20 of Algorithm 1, the SparseGPT / Thanos protocol). Our port uses the harness per-linear loop prune_core.prune_calibrated (the prune(lin, stats, ctx) API; ext_bench.seq_loop is the prune_model path, which C49 does not use): per block one forward of the still-dense block on the pruned-stream inputs with hooks on all seven linears collecting `gram` and `sqnorm`, then the per-layer prune, then one more forward with the pruned weights to produce the next block's inputs, i.e. two block forwards per block over the 128 windows; the loop holds two $128 \\times 2048 \\times 4096$ fp16 buffers (inps and outs, about 2 GB each, in pinned host memory in our H100 run with --act_device cpu) that swap roles after each block; blocks cannot be processed in parallel.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "Layers are processed sequentially: once the weight matrices of layer $L$ have been pruned and updated, the activations are recomputed with the updated weights (line 20 of \\autoref{alg:layerwise_pruning}), so the masks and Hessians of layer $L+1$ reflect all earlier pruning decisions, the same protocol as SparseGPT and Thanos."
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward of the current block per block, with a forward hook on every weight matrix delivering its (tokens x $d_{in}$) input one sequence at a time, cast to fp32 and consumed by the Gram and squared-norm accumulators, never materialised as the full $bs \\times d$ matrix; 128 windows of 2048 C4 tokens in both the paper and our chain (C4 train, seed 0, harness windows captured at decoder block 0). The formulation's objective $\\|XW - X(M \\odot \\hat W)\\|_F^2$ and its Hessian are defined on the same inputs.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "estimated as the covariance of the \\emph{input} activations to that matrix, i.e., the tensor entering the matrix multiplication with $\\mathbf{W}$, captured by a hook on every weight matrix during a single calibration pass | we use 128 samples, each with 2048 tokens from the C4 dataset \\citep{c4} for calibration"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Wanda's per-input-channel squared norms $s_j = \\frac{1}{N}\\|X_{j,:}\\|_2^2$ (harness `sqnorm`, WrappedGPT scaler_row: mean over windows of the token-summed squares, fp32, read in the same hook as the Gram at no extra forward cost), shifted by the smallest positive channel value before the square root as in the official run script (--shift_zero_metrics), then the score $|w_{ij}|\\sqrt{\\tilde s_j}$ stable-sorted per row to prune the $\\lfloor s\\, d_{in} \\rfloor$ lowest entries of every row. Only the mask uses it; the reconstruction uses the full Gram. The harness always collects `sqnorm` (Stats adds it to NEEDS = ('gram',)), and diag(gram) == sqnorm, so it comes free once the Gram exists. The paper treats the mask as an input from any selector (Wanda, SparseGPT, Thanos, ProxSparse, ADMM); our port follows its run script and uses Wanda.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "\\ours is modular and plugs into existing mask selectors (e.g., Wanda, SparseGPT, Thanos), improving zero-shot performance in most settings. | Mask selection alone takes 15 to 50 seconds with Wanda and 65 to 308 seconds with SparseGPT on these models | code: prune (metric = W0.abs() * torch.sqrt(s.reshape((1, -1))))"
+    }
+  ],
+  "data": {
+    "calibration": "Paper: 128 samples of 2048 tokens from C4 (tab:hyperparameters; 32 to 256 samples in an ablation); our chain: the harness's 128 random 2048-token C4-train windows, seed 0 (M = 262,144 tokens), captured at decoder block 0 and pushed through the pruned prefix.",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness must run the standard block-sequential calibration pass (128 x 2048-token C4 windows, each block rerun with its pruned weights before the next), accumulate per linear layer an undamped fp32 token-mean Gram $H = X^\\top X$ ($d_{in} \\times d_{in}$) plus Wanda's per-channel squared norms from one forward hook, build a per-row Wanda mask of equal sparsity, and then run a batched support-masked linear solver on $H$ for all $d_{out}$ rows of every layer with a quadratic-error acceptance gate $D H D^\\top$ (our port: Jacobi-PCG, up to 1000 $(d_{out} \\times d_{in}) H$ matmuls per layer, 607 s and 17.1 GB on LLaMA-7B at 50 %; the paper: rAPDHG column QPs with a per-column convergence certificate and a 95 % fallback, 40 H100-hours and 60 GB for 8B); no gradients, no training, no search, no inverse Hessian and no data beyond calibration.",
+  "review": {
+    "dropped": [
+      "other — the rAPDHG certificate is the solver's own primal/dual residual, the 95 % fallback is a count over it and the 1e-4 slack is a constant, so none is a separate quantity to compute (paper Alg. 1 line 'If fewer than 95%...' and App. implementation confirm they are solver bookkeeping); folded as a paper-only clause into iterative-solver. The alternative selectors (SparseGPT, Thanos, ProxSparse, ADMM) are not part of OPTIMA, and the draft's 'CG's monotone residual' was wrong (the CG residual norm is not monotone; the QP objective is)."
+    ],
+    "added": [],
+    "changed": [
+      "sequential-propagation — skeptic right: code.py defines prune() and no prune_model, so prune_bench.prune_with / ext_bench.prune_with route it to prune_core.prune_calibrated, not ext_bench.seq_loop; detail now names that loop and its two fp16 buffers (inps, outs; pinned host memory with --act_device cpu in our run). Tag, cost, scope, where, chain_uses and evidence unchanged.",
+      "gram-hessian — skeptic right: err() is an fp32 matmul d @ Q with an fp64 reduction, not a fully fp64 gate; detail corrected, plus the undamped / 1e-12-clamp note and that the gate needs no stored dense outputs (so no dense-targets, though the official repo's optimize_weights stores layer inputs and outputs for its MSE).",
+      "iterative-solver — kept as the dominant cost; folded in the paper-only certificate, 95 % fallback (0 % / 28 % / 29 % for Wanda / SparseGPT / Thanos masks, attention output and MLP down projections only) and 1e-4 slack, added the verbatim fallback fragment, corrected the down-projection flops to 9.9e11 and stated that CG decreases the QP objective, not the residual norm, monotonically.",
+      "activation-norms — kept; detail notes the harness always collects sqnorm and diag(gram) == sqnorm.",
+      "harness_summary — dropped 'fp64' from the acceptance gate and named the gate D H D^T and the paper's 95 % fallback."
+    ]
+  }
+}

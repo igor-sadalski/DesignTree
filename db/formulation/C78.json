@@ -1,0 +1,52 @@
+{
+  "id": "C78",
+  "short": "RobOP",
+  "author": "claude-harness",
+  "source": "removed/RobOP/paper_text.txt (ICML 2026 PDF, no arXiv), Sec. 1 (Eq. 2-4), Sec. 3.1 (Thm. 3.1), Sec. 3.2 (Eq. 11, Cor. 3.5), Sec. 4.2 (tuning of uncertainty size)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper replaces the nominal sparsity-constrained quadratic (layer-wise reconstruction with Gram $XX^\\top$) by a robust min-max problem in which the Gram matrix may err within a Frobenius ball whose radius scales as $\\mathrm{Tr}(XX^\\top)/\\sqrt N$.",
+    "quote": "RobOP replaces the standard (or, nominal)",
+    "problem": "$\\min_d \\max_{\\|\\Delta\\|_F \\le \\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N} \\tfrac12 d^\\top (H + \\mathrm{Diag}(\\Delta,\\dots,\\Delta)) d \\;\\text{s.t.}\\; \\bar w + d \\in S$",
+    "variables": "weight change $d$ of one layer (so the pruned weights $\\bar w + d$ and their support)",
+    "objective": "worst-case layer-wise reconstruction error over Gram matrices within the uncertainty set",
+    "constraints": "$S$: target number of nonzeros per layer (unstructured); the same perturbation $\\Delta$ of $XX^\\top$ repeated for every output row; radius $\\gamma$ chosen on validation data",
+    "scope": "per layer",
+    "problem_class": "robust (Hessian-uncertain) L0-constrained least squares",
+    "symbols": "$\\bar w$: dense weights (vectorised); $d$: weight update; $H = \\mathrm{Diag}(XX^\\top,\\dots)$: layer-wise Hessian; $X$: layer calibration inputs; $N$: number of calibration samples $X_i$ (columns of $X$); $\\Delta$: perturbation of $XX^\\top$; $\\gamma$: uncertainty scale; $S$: sparsity set",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. (11), Sec. 3.2",
+      "paper_latex": "                                    1        K                                                                 1\n               are estimated using the Fisher approximation. Rather than            min          max             d\u22a4(H+Diag(\u2206,...,\u2206))d\n                                                                                      d             Tr(XX\u22a4)    2\n               modeling uncertainty in the full matrix, we model un-                       \u2225\u2206\u2225 \u2264\u03b3 \u221a\n                                                                                               F        N\n               certainty at the block level by restricting \u2206 to be block-                                                                   (11)\n               diagonal: \u2206 = Diag(\u2206 ,...,\u2206 ). The weight updates\n                                          1        K                                 s.t.   w\u00af + d \u2208 S",
+      "renamed": "none: same symbols (d, H, Delta, gamma, X, N, S, w-bar); our line only typesets the PDF text as LaTeX (Tr -> \\mathrm{Tr}, w\u00af -> \\bar w, Diag -> \\mathrm{Diag})",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "The robust problem is shown equivalent to the nominal one with the ridge $\\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N \\cdot I$ added to $H$, which is then solved by unchanged ALPS (ADMM support search, then PCG refit); $\\gamma$ is picked by validation perplexity.",
+    "quote": "Corollary 3.5. Problem (11) is equivalent to solving",
+    "solver_class": "robust reformulation + ADMM / operator splitting + conjugate gradient",
+    "steps": [
+      "Reformulate (Cor. 3.5): solve $\\min_d \\tfrac12 d^\\top (H + \\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N\\, I) d$ s.t. $\\bar w + d \\in S$.",
+      "Run ALPS on the regularised Gram: ADMM with L0 projection to find the support ($\\rho$ schedule as in the ALPS code).",
+      "Fix the support and refine the kept weights by preconditioned conjugate gradient.",
+      "Repeat block by block over the model for each $\\gamma$ in a grid; keep the $\\gamma$ with the lowest validation loss."
+    ],
+    "exactness": "approximate",
+    "gap": "The robust-to-ridge reformulation is exact, but ALPS handles the non-convex L0 constraint by ADMM without a global guarantee, and $\\gamma$ is a grid search."
+  },
+  "note": "Only the Frobenius-ball uncertainty set with trace-scaled radius (Eq. 11/12) on ALPS is ported; the eigenvalue-wise set (Eq. 15-16) and the Fisher/CAP variant for vision models are not. Validation windows are C4-train samples, as in the released code.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "formulation.quote: replaced by a verbatim single-line fragment (two-column PDF text)",
+      "solution.quote: replaced by a verbatim single-line fragment (Cor. 3.5)",
+      "problem/constraints: Eq. 11 perturbs H by Diag(Delta,...,Delta), the same Delta of XX^T for every output row, not independent blocks",
+      "symbols: N is the number of calibration samples X_i in Thm. 3.4",
+      "solution.steps[2]: the rho schedule comes from the ALPS code, not the RobOP paper"
+    ]
+  }
+}

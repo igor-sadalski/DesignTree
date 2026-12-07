@@ -1,0 +1,50 @@
+{
+ "id": "C43",
+ "short": "EPTS",
+ "author": "claude-harness",
+ "source": "papers/EPTS/arxiv_text.tex, Sec. 3.1-3.4 (Eq. 1-9), App. A (Alg. 1)",
+ "formulation": {
+  "stated": "explicit",
+  "summary": "One block-wise reconstruction for many sparsities: learn hierarchical low-rank (LoRA) compensations for fixed Wanda masks that minimise block output error summed over all target sparsity levels.",
+  "quote": "Therefore, the optimization objective of EPTS can be formalized as minimizing the expected reconstruction error across all target sparsities:",
+  "problem": "$\\min_{\\{\\Phi\\}} \\sum_{s\\in\\mathcal S}\\mathbb E_X\\|f^\\ell(W;X)-f^\\ell((W+\\Phi_s)\\odot M_s;X)\\|^2$",
+  "variables": "low-rank factors $\\{B_k,A_k\\}$ per sparsity group, giving cumulative $\\Phi_k=\\sum_{i\\le k}B_iA_i$; masks $M_s$ fixed beforehand",
+  "objective": "block output reconstruction error, summed (in expectation) over sparsities sampled from every group",
+  "constraints": "$M_s$ = Wanda mask at sparsity $s$, uniform across layers (per output row as in Wanda, code); dense weights frozen; $\\Phi_k$ is a hierarchical sum of rank-$r$ terms",
+  "scope": "per decoder block",
+  "problem_class": "block-wise reconstruction",
+  "symbols": "$f^\\ell$: block $\\ell$; $\\mathcal S$: target sparsities in $K$ groups; $M_s$: Wanda mask at sparsity $s$; $\\Phi_s$: cumulative LoRA compensation of the group of $s$; $B_k,A_k$: rank-$r$ factors",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. 3 (\\label{eq:loss}, Sec. 3.1 Elastic Post-Training Sparsity Modeling; third \\begin{equation} of the source, no align/starred displays before it)",
+   "paper_latex": "\\min_{\\{\\Phi\\}} \\sum_{s \\in \\mathcal{S}} \\mathbb{E}_{X \\sim \\mathcal{D}} \\left[ \\left( f^l(W; X) - f^l_s(\\hat{W}_s | \\Phi_s; X) \\right)^2 \\right],\\label{eq:loss}",
+   "renamed": "block index l -> \\ell; \\mathcal{S} -> \\mathcal S; \\mathbb{E}_{X \\sim \\mathcal{D}} -> \\mathbb E_X (calibration set \\mathcal{D} left implicit); the sparse-output map f^l_s(\\cdot | \\Phi_s; X) written as the same block map f^\\ell(\\cdot; X) applied to the sparse weights, so the subscript s and the conditioning bar on f are dropped",
+   "differences": "Objective, minimiser \\{\\Phi\\}, sum over s \\in \\mathcal S and expectation over X are Eq. 3. Our one-liner substitutes into Eq. 3 the definition given in the sentence right after it (\\hat{W}_s = (W + \\Phi_s) \\odot M_s, line 144; the same as Eq. 5 with \\Phi_k), so the fixed Wanda mask M_s and the cumulative compensation \\Phi_s appear explicitly inside f^\\ell, and it writes the paper's squared difference ( f^l - f^l_s )^2 of block outputs as the squared norm \\| \\cdot \\|^2 (the norm form the paper uses for the per-sample loss in Eq. 7, \\mathcal{L}_{rec}=\\|WX-\\hat{W}_sX\\|_2^2). Not taken over: the group-wise sampling s \\sim P_k(s) of Eq. 6 and the mask construction of Eqs. 1-2, which stay in 'constraints'.",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Fix Wanda masks, attach hierarchical LoRA factors per sparsity group, train them by gradient steps on sampled-sparsity block reconstruction losses, and pass a weighted mix of multi-sparsity block outputs to the next block.",
+  "quote": "During reconstruction, we employ a progressive optimization strategy to minimize the reconstruction loss across all sparsity groups simultaneously.",
+  "solver_class": "closed-form score + top-k + gradient descent / Adam",
+  "steps": [
+   "Mask $M_s$: threshold Wanda score $|W_{ij}|\\,\\|X_j\\|_2$ at sparsity $s$",
+   "Each batch: draw $s\\sim P_k$ per group $k$; loss $\\sum_k\\|f(W;X)-f((W+\\Phi_k)\\odot M_s;X)\\|^2$",
+   "Update $\\{B_k,A_k\\}$ by optimiser steps (Adam, cosine schedule in code); dense weights frozen",
+   "Next-block input $X^{\\ell+1}=\\sum_k\\lambda_k((W+\\Phi_k)\\odot M_s^k)X^\\ell$ (feature mixer)",
+   "Deploy at sparsity $s$: $\\hat W=(W+\\Phi_{k(s)})\\odot M_s$"
+  ],
+  "exactness": "approximate",
+  "gap": "Masks are fixed by a heuristic score, not optimised; stochastic first-order training of a nonconvex low-rank objective, block by block, finds a local solution only."
+ },
+ "note": "Paper: $K=3$ groups with ranks (24, 16, 16) and a plain dense-target loss; our code uses 7 groups of rank 8, averages the group $g\\ge1$ loss with the detached group-0 output, scores on the dense stream and gates group 0.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "source: the paper has nine numbered equations in Sec. 3 (Eq. 1-9), not 1-8",
+   "constraints: per-output-row mask groups marked as code (the paper only states a percentile threshold)"
+  ]
+ }
+}

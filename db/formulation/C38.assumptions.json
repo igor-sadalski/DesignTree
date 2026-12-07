@@ -1,0 +1,149 @@
+{
+  "id": "C38",
+  "short": "Sparsity-Whisperer",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Output separations carry the loss signal",
+      "text": "For the MLP up and gate projections, what the rest of the network needs from a layer is how it separates paired inputs, so the per-row error $\\mathbf e_i\\mathbf H_\\Delta\\mathbf e_i^\\top$ on $\\Delta X=X-X_\\pi$ (in expectation $2\\,\\mathbf e_iX_cX_c^\\top\\mathbf e_i^\\top$, the centered outputs) stands in for the model loss better than the plain output error $\\mathbf e_i\\mathbf H\\mathbf e_i^\\top$.",
+      "kind": "explicit",
+      "evidence": "our goal is to preserve the layer's pairwise output separations",
+      "consequence": "If downstream layers need the absolute output values rather than their spread, the pruned layer protects separations that do not matter and perplexity is worse than SparseGPT's, as the paper itself finds for the down and attention projections."
+    },
+    {
+      "label": "Small gamma blend keeps means aligned",
+      "text": "A trace-matched convex mix $\\widetilde{\\mathbf H}=\\gamma\\mathbf H+(1-\\gamma)\\frac{\\mu}{\\mu_\\Delta}\\mathbf H_\\Delta$ with small $\\gamma$ is taken to restore the absolute output values (the per-sequence mean directions) that $\\mathbf H_\\Delta$, in expectation $2\\sum_nX_c^{(n)}X_c^{(n)\\top}$, discards, and matching the mean diagonals $\\mu,\\mu_\\Delta$ is taken to make $\\gamma$ a meaningful relative weight of the two objectives.",
+      "kind": "explicit",
+      "evidence": "In practice, using only $\\mathbf{H}_{\\Delta}$ can be unstable, as reconstruction overemphasizes preserving relative pairwise differences while discarding information about the absolute calibration output values ... We first rescale $\\mathbf{H}_{\\Delta}$ to match the average diagonal scale of $\\mathbf{H}$",
+      "consequence": "If a small weight on $\\mathbf H$ does not pin the absolute outputs, or the two spectra are not commensurable at equal mean diagonal, the pruned layer's neuronwise output means drift and end-to-end perplexity rises, as the paper observes for $\\gamma$ below about $0.001$.",
+      "tree_id": "Q785"
+    },
+    {
+      "label": "Difference geometry only in up/gate",
+      "text": "Difference preservation replaces the standard objective only in the MLP up and gate projections; attention and down projections keep SparseGPT's $\\mathbf H=XX^\\top$, on the grounds that Wasserstein neurons concentrate in up/gate and a Llama 2 7B 2:4 component ablation shows gains for gate and gate+up (up alone is flat, 5.4686 vs 5.4696), while down and attention worsen.",
+      "kind": "explicit",
+      "evidence": "We therefore use the difference-informed criteria only for the MLP gate and up projections throughout the paper, and retain the corresponding baseline method for attention and down projections.",
+      "consequence": "If a model family puts separation-sensitive computation elsewhere, or the single-model ablation does not transfer, the fixed layer split either leaves gains on the table or degrades the layers that get the wrong objective (the ablation shows the down projection worsening under the difference geometry)."
+    },
+    {
+      "label": "Random within-sequence pairs define separations",
+      "text": "The separations to preserve are those between uniformly random token pairs inside each calibration sequence, all weighted equally; in expectation this is $2\\sum_nX_c^{(n)}X_c^{(n)\\top}$, so cross-sequence pairs get zero weight, each sequence's mean is discarded, and pairs of similar inputs get no extra weight.",
+      "kind": "explicit",
+      "evidence": "form pairs within each calibration sequence rather than across the full set for memory efficiency, and per-sequence saliency is aggregated",
+      "consequence": "If the separations that matter are those between similar inputs (nearest-neighbour pairing improves Wisp at 2:4 and 65 %) or between documents (left only to the small $\\gamma\\mathbf H$ term), the random within-sequence objective under-weights them and the mask protects the wrong directions."
+    },
+    {
+      "label": "Every output neuron counts equally",
+      "text": "Whisper sums the per-row errors $\\mathbf e_i\\widetilde{\\mathbf H}\\mathbf e_i^\\top$ over all output neurons of the gate and up projections with equal weight and one shared $\\widetilde{\\mathbf H}$, so the loss is taken to be equally sensitive to every neuron's pre-activation output, despite the SiLU gate and gate-times-up product that follow and the few Wasserstein neurons that motivate the method.",
+      "kind": "implicit",
+      "evidence": "implicit: App. 'Difference preservation objective' writes $\\|\\mathbf E\\Delta\\mathbf X\\|_F^2=\\sum_{i=1}^{n}\\mathbf e_i\\Delta\\mathbf X\\Delta\\mathbf X^{T}\\mathbf e_i^{T}$, an unweighted sum over output rows with a single curvature matrix shared by all rows; nothing weights rows by their downstream sensitivity (tree P5, inherited from C1/S1).",
+      "consequence": "If a few neurons (the top-1 % mapping-difficulty Wasserstein neurons) or the non-saturated region of SiLU carry most of the loss sensitivity, the shared quadratic spreads the error budget evenly and still damages the separations that matter, a limit the paper itself notes for its shared layerwise Wisp statistic, which does 'not explicitly target the separations performed by individual neurons'.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Per-layer errors add up",
+      "text": "The problem is posed one linear layer at a time and the sum of per-layer reconstruction errors is the proxy for the model loss, with no interaction between layers; in particular gate and up are pruned with separate objectives although their outputs are multiplied in $\\mathrm{SiLU}(W_gx)\\odot W_ux$.",
+      "kind": "implicit",
+      "evidence": "implicit: App. A.1 writes the objective for a single linear layer, $\\min_{\\hat W}\\|\\mathbf E\\Delta\\mathbf X\\|_F^2$, and Alg. 3 runs per layer; nothing relates the per-layer errors to the model loss or accounts for interactions between layers.",
+      "consequence": "If errors of different layers interact or compound, minimising each layer's error separately gives a model whose loss is much larger than the per-layer errors predict, as the paper's own component table suggests (Llama 2 7B dense 5.12: gate alone +0.30, up alone +0.35, gate+up together +0.78).",
+      "tree_id": "P4"
+    },
+    {
+      "label": "Calibration windows represent test text",
+      "text": "The 128 calibration sequences (paper: WikiText-2 train, 4096 tokens; chain: C4 train windows, 2048 tokens) stand in for the inputs the layer sees at test time, including their within-window spread, which $\\mathbf H_\\Delta$ measures after centring each window.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.4 fixes $\\mathbf X$ as 128 sequences of 4096 tokens from the WikiText-2 training set and evaluates on WikiText-2 test and downstream tasks, and chain I38 uses 128 random 2048-token C4 train windows; the paper never argues that these sequences represent the evaluation distribution.",
+      "consequence": "If the test distribution differs, $\\mathbf H$ and $\\mathbf H_\\Delta$ describe the wrong input geometry and the preserved separations are the wrong ones, and the chain's shorter C4 windows also change the per-window centred spread that defines those separations.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Same sparsity in every linear layer",
+      "text": "Every linear layer except the embedding and the LM head is pruned to the same sparsity $s$ (unstructured or 2:4), so the allocation of sparsity across layers is fixed rather than a decision variable.",
+      "kind": "explicit",
+      "evidence": "We prune each linear layer to the same sparsity, skipping pruning the embedding layer and final language modeling head as is standard practice.",
+      "consequence": "If layers differ in sensitivity, the uniform allocation wastes budget on robust layers and over-prunes sensitive ones at the same overall sparsity.",
+      "tree_id": "Q1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Greedy OBS sweep works with new Hessian",
+      "text": "SparseGPT's greedy rule, mask by $|W_{ij}|^2/[(\\widetilde{\\mathbf H}+\\lambda I)^{-1}]_{jj}$ per column block and compensate with OBS updates, is assumed to reach a near-optimal sparse solution of the blended quadratic just as it does for $\\mathbf H$; no property of $\\widetilde{\\mathbf H}$ is checked.",
+      "kind": "explicit",
+      "evidence": "\\mymethodSO{} uses $\\widetilde{\\mathbf{H}}$ as a drop-in replacement for the SparseGPT Hessian.",
+      "consequence": "If the greedy sweep is far from the optimum of the blended quadratic, the mask and updates leave much perplexity on the table: on Llama 2 7B, ALPS-Whisper (same $\\widetilde{\\mathbf H}$ in gate/up, ADMM+PCG solver, ALPS on the other layers) reaches 7.04 vs Whisper's 7.56 at 2:4 and 7.94 vs 9.46 at 65 %, a gap that also includes the other layers.",
+      "tree_id": "Q2"
+    },
+    {
+      "label": "Blocked suffix updates lose little",
+      "text": "The column-ordered sweep with 128-column blocks, suffix-only compensation and a mask frozen per block is inherited unchanged; the compensation lost by excluding already-processed columns is assumed small under $\\widetilde{\\mathbf H}$ as well.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 3's last step, 'Reconstruct remaining weights using the SparseGPT iterative mask and weight update rule with Hessian $\\widetilde{\\mathbf{H}}$', keeps SparseGPT's column order, block size and frozen per-block mask without re-examining them for the new geometry.",
+      "consequence": "If the centered geometry concentrates error-absorbing capacity in early columns, the suffix-only update compensates less than it would for $\\mathbf H$ and the achieved error sits well above the per-row optimum for the same mask.",
+      "tree_id": "Q3"
+    },
+    {
+      "label": "Same damping suits the blended Hessian",
+      "text": "The paper damps $\\widetilde{\\mathbf H}+\\lambda\\mathbf I$ with the same $\\lambda=0.01$ as SparseGPT, and the chain's code adds 1 % of the mean diagonal (percdamp), which equals SparseGPT's damping because $\\widetilde{\\mathbf H}$ is trace-matched to $\\mathbf H$; this is assumed to make $\\widetilde{\\mathbf H}$ invertible without biasing the updates, although along the per-sequence mean directions, where $\\mathbf H$ is largest, $\\widetilde{\\mathbf H}$ keeps only the $\\gamma\\mathbf H$ term plus whatever centred spread lies there.",
+      "kind": "explicit",
+      "evidence": "$\\lambda=0.01$ across all experiments for SparseGPT and \\mymethodSO{}. ... In practice, using only $\\mathbf{H}_{\\Delta}$ may be ill-conditioned",
+      "consequence": "If $\\widetilde{\\mathbf H}$ needs more damping, the Cholesky factor is unstable or, with the code's doubling retries, the heavily damped inverse pushes the score toward magnitude pruning and the difference geometry is lost.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "gamma 0.01 transfers across models",
+      "text": "One global $\\gamma=0.01$, chosen from end-to-end sweeps on Llama 2 7B/13B and Llama 3.1 8B at 2:4 sparsity, is assumed to be near the best mix for every layer, model (7B to 405B, Mistral, Qwen, Granite) and sparsity (50-75 %, 2:4).",
+      "kind": "explicit",
+      "evidence": "We thus use $\\gamma = 0.01$ for all \\mymethodSO{} experiments in the main paper. Optimizing $\\gamma$ per model or per layer remains interesting future work.",
+      "consequence": "If the best $\\gamma$ moves with model or sparsity, the fixed value is either too small (output means drift, perplexity rises as seen below $\\gamma\\approx0.001$) or too large (the gain over SparseGPT shrinks toward zero)."
+    },
+    {
+      "label": "Choices tuned on reported test perplexity",
+      "text": "Both $\\gamma=0.01$ and the up/gate-only layer split are selected mainly from end-to-end perplexity at 2:4 on Llama 2 7B (plus Llama 2 13B and Llama 3.1 8B for $\\gamma$), which is the same WikiText-2 test perplexity the paper reports; these choices are assumed to generalise rather than fit the evaluation split.",
+      "kind": "implicit",
+      "evidence": "implicit: the component ablation that fixes the up/gate split is scored on the test split ('Values report WikiText-2 test perplexity.', Table 'Component-wise comparison'), and the end-to-end $\\gamma$ sweeps in App. 'Regularizing $\\mathbf{H}_\\Delta$ with $\\gamma$' (Fig. gamma_ablation a-f) report perplexity, which the evaluation protocol defines on the WikiText-2 test set; no separate validation split is named.",
+      "consequence": "If these choices partly fit WikiText-2 test, the reported Whisper-over-SparseGPT gains are optimistic, and on other calibration or evaluation text (the chain calibrates on C4) the chosen $\\gamma$ and layer split need not be the best ones."
+    },
+    {
+      "label": "Centered covariance matches sampled pairs",
+      "text": "Replacing the sampled $\\Delta X\\Delta X^\\top$ by its expectation $2X_cX_c^\\top$ (the deterministic form the chain runs), or in the sampled form using a single permutation per sequence, is assumed to give the same pruning decisions as the pairwise objective.",
+      "kind": "explicit",
+      "evidence": "yielding a deterministic implementation of \\mymethodSO{} that closely matches the performance of our sampled formulation",
+      "consequence": "If the identity (which holds only in expectation and only at the Gram level) hides something the sampled pairs carry, the centered solver optimises a slightly different objective and the paper's perplexities do not transfer to the chain's implementation."
+    },
+    {
+      "label": "128 sequences suffice for both Grams",
+      "text": "A single calibration set of 128 sequences is assumed to estimate both $\\mathbf H$ and $\\mathbf H_\\Delta$ well enough for the inverse-Hessian updates of layers with input width up to 16,384; the paper checks the number of permutations per sequence but not the number of sequences.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 3 forms $\\mathbf{H}\\gets \\mathbf{X}\\mathbf{X}^{T}$ and $\\mathbf{H}_{\\Delta}\\gets \\Delta\\mathbf{X}\\Delta\\mathbf{X}^{T}$ from the calibration set of Sec. 3.4; App. A.3 only varies pairs per sequence, never the number of sequences.",
+      "consequence": "If the Gram estimates are noisy, $(\\widetilde{\\mathbf H}+\\lambda I)^{-1}$ overfits the calibration activations and the OBS updates compensate errors that do not occur on test inputs."
+    },
+    {
+      "label": "Pruned-stream inputs for later blocks",
+      "text": "Decoder blocks are pruned in order and the calibration inputs of block $b$ are computed through the already pruned blocks $1,\\dots,b-1$; these drifted activations are assumed to be a better target than the dense ones.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper never says whether $\\mathbf X$ for block $b$ comes from the dense model or from the already pruned prefix; the released code (chain node I38) follows SparseGPT's sequential pruned-stream scheme.",
+      "consequence": "If upstream pruning error shifts the activations, each layer's $\\mathbf H$ and $\\mathbf H_\\Delta$ describe a drifting input distribution and the reconstruction error accumulates through depth.",
+      "tree_id": "R1"
+    }
+  ],
+  "review": {
+    "dropped": [
+      "One-shot: calibration set, no finetuning — skeptic right: the verbatim line-24 sentence states the pruning problem itself (what may be used), not an assumption the difference-informed layer objective needs to stand in for that problem, and its consequence described a different setting (finetuning available) rather than a failure of this pruning result; dropping it keeps the formulation side at 8 after adding 'Every output neuron counts equally'."
+    ],
+    "added": [
+      "Every output neuron counts equally (formulation, implicit, P5) — skeptic right: App. 'Difference preservation objective' sums $\\mathbf e_i\\Delta\\mathbf X\\Delta\\mathbf X^T\\mathbf e_i^T$ over all rows with one shared curvature and no row weighting, the C1/S1 assumption P5 that the chain inherits (pseudocode cites C1/S1), despite the SiLU gate, the gate-times-up product and the top-1 % Wasserstein neurons; the quoted 'do not explicitly target the separations performed by individual neurons' (Sec. 4) is about Wisp's shared statistic, and the consequence now says so.",
+      "Choices tuned on reported test perplexity (solution, implicit) — skeptic right: the component table that fixes the up/gate split says 'Values report WikiText-2 test perplexity.', the evaluation protocol defines perplexity on the WikiText-2 test set, and the end-to-end $\\gamma$ sweeps (Fig. gamma_ablation) name no validation split; distinct from 'gamma 0.01 transfers across models', which is about transfer across models and sparsities rather than the selection split."
+    ],
+    "relabelled": [
+      "WikiText-2 train windows represent test -> Calibration windows represent test text — skeptic right: chain I38 calibrates on 128 random 2048-token C4 train windows, not the paper's WikiText-2 train sequences of 4096 tokens, and $\\mathbf H_\\Delta$ is centred per window, so window source and length shape the preserved separations; implicit and P1 kept.",
+      "Difference geometry only in up/gate — reworded: the component table (Llama 2 7B, 2:4) shows Whisper gains for gate (5.4557 -> 5.4203) and gate+up (6.0176 -> 5.9018) but up alone is flat (5.4686 -> 5.4696), while down (5.5273 -> 5.5414) and attention (5.7504 -> 5.7743) worsen; consequence kept.",
+      "Small gamma blend keeps means aligned — reworded to the blend's structure (trace-matched convex mix, small $\\gamma$), leaving the value 0.01 and its transfer to the solution item. Skeptic wrong on one point: the draft evidence was already verbatim (the JSON-escaped $\\\\mathbf{H}_{\\\\Delta}$ decodes to the paper's $\\mathbf{H}_{\\Delta}$); the full sentence with 'In practice,' and the verbatim 'We first rescale ...' fragment are now quoted anyway. Q785 kept.",
+      "Random within-sequence pairs define separations — reworded: in expectation the objective is $2\\sum_nX_c^{(n)}X_c^{(n)\\top}$ (chain 38.1), so cross-sequence pairs get zero (not 'no extra') weight and each window's mean is discarded, leaving between-document differences to the $\\gamma\\mathbf H$ term; the paper gives within-sequence pairing as a memory choice ('for memory efficiency').",
+      "Per-layer errors add up — text now names the gate/up split (separate objectives although $\\mathrm{SiLU}(W_gx)\\odot W_ux$ multiplies them) and the consequence cites the super-additive component table (dense 5.12; Whisper gate 5.42, up 5.47, gate+up 5.90); P4 kept.",
+      "Greedy OBS sweep works with new Hessian — consequence replaced by the paper's own measured gap: ALPS-Whisper 7.04 vs Whisper 7.56 at 2:4 and 7.94 vs 9.46 at 65 % on Llama 2 7B (composability and centering tables), noting that the gap also includes ALPS on the other layers; explicit and Q2 kept.",
+      "Same damping suits the blended Hessian — corrected: the paper writes an absolute $\\lambda\\mathbf I$ with $\\lambda=0.01$, the 1 % of mean diagonal is the chain's percdamp, which equals SparseGPT's damping since $\\operatorname{tr}\\widetilde{\\mathbf H}=\\operatorname{tr}\\mathbf H$; added the verbatim 'may be ill-conditioned' fragment (App. Regularizing $\\mathbf H_\\Delta$); R2 kept."
+    ]
+  }
+}

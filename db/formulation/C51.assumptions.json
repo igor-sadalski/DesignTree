@@ -1,0 +1,124 @@
+{
+  "id": "C51",
+  "short": "EBFT",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Block output error tracks model loss",
+      "text": "The $\\ell_2$ distance between the dense and sparse outputs of one decoder block ($z^{\\ell}_{ffn}$ vs $\\bar z^{\\ell}_{ffn}$, Eq. 4; the code uses the mean squared error, same minimiser) on calibration inputs stands in for the rise in next-token loss, so reproducing the block's input-output map is taken to recover perplexity and zero-shot accuracy.",
+      "kind": "explicit",
+      "evidence": "The principle of EBFT is based on minimizing the block-wise reconstruction error.",
+      "consequence": "A block whose output error is small in $\\ell_2$ can still shift the directions the next-token logits depend on, so WikiText2 perplexity falls less than the block loss suggests."
+    },
+    {
+      "label": "Mask fixed, kept weights are variables",
+      "text": "The sparsity pattern delivered by the initial pruner (Wanda in this chain) is frozen and only the surviving weights $\\bar W^{\\ell}=M^{\\ell}\\odot W^{\\ell}$ (in the chain also the block's two RMSNorm gains $\\hat g_b$) are decision variables; whatever error the mask causes is presumed recoverable by re-fitting the kept weights.",
+      "kind": "explicit",
+      "evidence": "we preserve the masks obtained from other pruning methods unchanged and focus on optimizing the remaining weights within the current block",
+      "consequence": "Any weight the mask removed stays removed, so the block can only re-fit around the hole; at 80 % and 90 % sparsity the tuned Wanda-masked LlamaV1-7B still has WikiText2 perplexity 118 and 2993.",
+      "tree_id": "Q1146"
+    },
+    {
+      "label": "Block, not layer, is the unit",
+      "text": "Only the block output $z^{\\ell}_{ffn}$ is matched, so the seven linear layers (and in the chain the two RMSNorm gains) may move their intermediate outputs, such as attention scores and MLP gate activations, away from dense as long as they jointly reproduce the block output. This joint unit is presumed better than matching each layer as in Eq. 2.",
+      "kind": "explicit",
+      "evidence": "the block-wise optimization process in Eq.\\ref{ourOO} allows for interaction and information exchange among different layers within the block",
+      "consequence": "Cross-layer compensation fitted on the 262,144 C4 tokens can rest on cancellations specific to those inputs, so the block error rises on WikiText2 or zero-shot inputs where the compensating layers no longer cancel each other."
+    },
+    {
+      "label": "Target is dense block on sparse stream",
+      "text": "In the chain the target $Y_b$ is the dense block applied to the inputs that have already passed the pruned and tuned blocks $<b$, so each block is asked to undo only its own pruning error, not the error it inherits from upstream.",
+      "kind": "implicit",
+      "evidence": "implicit: read literally, Eq. 4 compares $z^{l}_{ffn}$ of the dense stream (Eq. 1 feeds the dense $z^{l-1}_{ffn}$) with $\\bar z^{l}_{ffn}$ of the pruned stream (Eq. 3 feeds $\\bar z^{l-1}_{ffn}$), which would ask each block to absorb upstream error as well; node I51 and the official code (prune_ft.py 197-198: outs = layer(inps) with the dense weights) instead run the dense block on the sparse-stream inputs, so the chain departs from the literal Eq. 1/3/4, and the paper never discusses the choice.",
+      "consequence": "If upstream drift matters, the error inherited from blocks $<\\ell$ is passed on uncorrected and accumulates over the 32 blocks, whereas the literal Eq. 4 target would have asked each block to absorb it."
+    },
+    {
+      "label": "Per-block problems are independent",
+      "text": "Eq. 4 is written for one block $\\ell$ and the model is the collection of $L$ such problems: a block minimises its own output error given its input, and no term describes how blocks $>\\ell$ react to its residual error.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 4 is posed for one block $l$ with no term for how blocks $>l$ respond to its residual error, and Alg. 1 minimises it block by block.",
+      "consequence": "If later blocks amplify particular residual directions of an earlier block, the per-block optima do not add up to a model optimum and the errors compound along the 32 blocks."
+    },
+    {
+      "label": "Same sparsity in every row and layer",
+      "text": "Every output row of every linear layer in every block is pruned to the same target $s$; Eq. 4 only re-fits weights inside a block and never moves sparsity between rows, layers or blocks.",
+      "kind": "implicit",
+      "evidence": "implicit: node 51.1 keeps the $\\lfloor(1-s)d_{in}\\rfloor$ largest scores in every row of every linear layer at one target $s$, and Eq. 4 has no sparsity variable, so nothing moves the budget between rows, layers or blocks (Eq. 2's per-layer constraint is the prior methods' objective, not EBFT's).",
+      "consequence": "Rows and blocks that are more sensitive cannot be given a lower sparsity, so at 70 % and beyond the most fragile rows are cut as hard as the tolerant ones and weight tuning has to compensate what reallocation would have avoided.",
+      "tree_id": "Q7"
+    },
+    {
+      "label": "C4 windows represent test text",
+      "text": "The calibration inputs are 256 random 1024-token C4 training segments (128 windows of 2048 tokens in the chain, the same 262,144 tokens); matching dense block outputs on them is taken to preserve the loss on WikiText2 and the seven zero-shot tasks.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.2 only names the data ('we extract 256 1024-token samples from C4 and use them as the calibration dataset'), the experiments evaluate on WikiText2 and 7 zero-shot tasks, and the paper never argues that C4 matches them.",
+      "consequence": "Features that WikiText2 or the zero-shot tasks need but the C4 windows lack are not constrained by the fit, so the tuned blocks can reproduce dense outputs on C4 and still drift on the test text."
+    }
+  ],
+  "solution": [
+    {
+      "label": "AdamW reaches a good block optimum",
+      "text": "Starting from the dense values of the kept weights, 10 epochs (320 mini-batch steps) of AdamW at learning rate $2\\times10^{-4}$ with linear decay, in place of Alg. 1's plain gradient step with early stop, are presumed to converge to a low-error point of the nonconvex block objective (attention softmax, SiLU gate and two RMSNorms); the paper calls the result optimal.",
+      "kind": "explicit",
+      "evidence": "ensuring the attainment of an optimal and convergent solution",
+      "consequence": "If AdamW stalls in a poor stationary point or has not converged after 320 steps, the block keeps a high reconstruction error and the claimed optimality does not hold for that block.",
+      "tree_id": "Q1147"
+    },
+    {
+      "label": "Wanda row prefix is the right mask",
+      "text": "The solver's first step fixes $M$ by Wanda's per-row top-$k$: each output row keeps the $\\lfloor(1-s)d_{in}\\rfloor$ weights with the largest $|w_{ij}|\\,\\|X_{j,:}\\|_2$, chosen without regard to the weight update that follows. The solver presumes this prefix of the Wanda order is the mask worth re-fitting.",
+      "kind": "implicit",
+      "evidence": "implicit: node 51.1 fixes $M_k$ from Wanda's per-row scores; the paper only says $m_{0}$ \\\"can be obtained from any pruning methods\\\" and does not argue that the Wanda prefix is the right mask to keep.",
+      "consequence": "If a weight with a small score is one the block output needs, it is gone before tuning starts; Table 1 shows the starting mask still decides the result after EBFT (magnitude 7.11 vs Wanda 6.81 at 50 %, 659 vs 118 at 80 %).",
+      "tree_id": "Q247"
+    },
+    {
+      "label": "Damped clipped steps still reduce error",
+      "text": "The chain (as the official code) clips the loss-scaled gradient to norm 1 before unscaling, so AdamW sees gradients of norm at most $1/S_{amp}$, about $1.5\\times10^{-9}$ per coordinate over the $\\approx10^{8}$ kept weights at $S_{amp}=2^{16}$, below its $\\epsilon=10^{-8}$. One scaler is shared by all 32 blocks and doubles every 2,000 finite steps (about every 6 blocks of 320 steps), so without overflows the bound falls to about $2^{-21}$ for the last blocks, and the solver presumes these damped steps still lower each block's error.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 steps $\\bar W_{t+1}^{l}=\\bar W_{t}^{l}-\\alpha\\nabla\\bar W_{t}^{l}$ with no scaling or clipping; node I51 clips $\\|S_{amp}G_t\\|_2$ to $c_{max}=1$ before dividing by $S_{amp}$ and keeps one GradScaler for the whole run (init 65536, growth 2 every 2000 finite steps; chains/C51/code.py lines 25-31, 148-161, 185).",
+      "consequence": "The damping grows with depth, so deeper blocks move less and less from their Wanda-pruned initialisation and keep more of their pruning error, which shrinks EBFT's gain over plain Wanda in the later blocks.",
+      "tree_id": "R965"
+    },
+    {
+      "label": "Blocks tuned once, in forward order",
+      "text": "Block $\\ell$ is tuned on inputs that have passed through the already pruned and tuned blocks $<\\ell$ (Eq. 3 feeds $\\bar z^{\\ell-1}_{ffn}$), in a single forward sweep that never returns to an earlier block.",
+      "kind": "explicit",
+      "evidence": "allowing us to proceed to the subsequent block for a new round of fine-tuning",
+      "consequence": "A tuned early block whose outputs turn out to hurt later blocks is never revisited, so the error accumulates with depth and the sequence of block optima misses the model optimum.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Few recycled windows constrain the block",
+      "text": "The 262,144 calibration tokens are cycled ten times (T = 10 epochs) in shuffled mini-batches of 8,192 tokens, and the solver presumes these few samples pin down the block's map: about $10^{8}$ unmasked weights (masked ones get no gradient) are fitted to about $1.1\\times10^{9}$ target scalars (262,144 tokens $\\times$ 4,096), with weight decay 0.1 as the only regulariser.",
+      "kind": "explicit",
+      "evidence": "EBFT only requires a small calibration dataset consisting of a few samples",
+      "consequence": "Fig. 2 shows perplexity still falling up to 512 samples, so at the paper's 256 samples (the chain's 128 windows of 2048 tokens) the fit is still sample-limited and WikiText2 perplexity stays above what more windows would reach.",
+      "tree_id": "R364"
+    },
+    {
+      "label": "One learning rate and budget for all",
+      "text": "Learning rate $2\\times10^{-4}$ and 10 epochs (plus, from the official code's options.py, batches of 8,192 tokens and weight decay 0.1) are used for every block and for every sparsity and model size the chain runs with its Wanda masks; no per-block or per-sparsity tuning is done.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.2 gives one $\\alpha$ = 2e-4 and T = 10 epochs, no per-sparsity or per-model setting appears in any experiment, and the paper reports no sweep and never claims the values transfer.",
+      "consequence": "A learning rate suited to 50 % may be too small at 70-90 %, where the kept weights must move further from their dense values, so the high-sparsity blocks stay under-corrected."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Block, not layer, is the unit (formulation, explicit) — skeptic right: 'the block-wise optimization process in Eq.\\ref{ourOO} allows for interaction and information exchange among different layers within the block' (Sec. 3.2, grep-verified) asserts the joint block unit against Eq. 2's per-layer matching; relabelling the independence item frees the sentence as its evidence. No tree_id, because Q1146 already labels the mask-fixed item."
+    ],
+    "relabelled": [
+      "Per-block problems are independent — explicit -> implicit: grep confirms the quoted fragment is about layers inside one block, and the paper never says blocks are independent of each other; the downstream-amplification consequence is kept and the 'layers tuned jointly' clause moved to the new block-unit item.",
+      "C4 windows represent test text — explicit -> implicit: the sentence only names the data; the consequence now says what C4 leaves unconstrained, and the Fig. 2 sample-count plateau went to the calibration-size item, where it belongs.",
+      "One learning rate and budget for all — explicit -> implicit: 'Specifically, we set the learning rate to 2e-4.' gives one value with no sweep and no transfer claim. The scope is now the chain's Wanda masks (2:4/4:8 and 'whatever the initial pruner' dropped), the 8,192-token batch and wd 0.1 are credited to options.py, and the unsupported 'under-fits at 90 % (2993)' consequence is replaced.",
+      "Wanda row prefix is the right mask — moved formulation -> solution: Eq. 4 takes M as given, while choosing M is the record's solution step 1 ('Obtain the masks from an existing pruner') and part of its solver_class; the implicit label, the verbatim '$m_{0}$ can be obtained from any pruning methods', the Table 1 numbers (checked) and Q247 are kept.",
+      "Target is dense block on sparse stream — reworded: grep confirms Eq. 1 feeds the dense $z^{l-1}_{ffn}$ and Eq. 3 the sparse $\\bar z^{l-1}_{ffn}$, so the literal Eq. 4 target is dense-stream. The evidence now says the chain and the official code (dense block on sparse-stream inputs) depart from it, instead of 'the paper never says which'. The draft's wrong side remark that a dense-stream target fits inputs the block never sees is removed.",
+      "Damped clipped steps still reduce error — reworded: code.py line 185 keeps one scaler for all blocks, doubling every 2,000 finite steps, so in 10,240 steps the bound falls from 2^-16 to about 2^-21 for the last block (5 doublings). The consequence is now this systematic depth effect rather than an occasional backoff jump.",
+      "Recycled calibration windows act as fresh data -> Few recycled windows constrain the block — reworded: the quote asserts that a few samples suffice, not that cycling equals fresh data (R364 kept for the cycling). Free weights are corrected to about 1e8 (masked weights get no gradient), against about 1.1e9 target scalars. The consequence now uses Fig. 2 ('as the number of samples increases, the performance of the sparse model improves', up to 512).",
+      "Kept with small fixes: 'Block output error tracks model loss' (dropped the clause that repeated the C4 item); 'Same sparsity in every row and layer' (evidence is now node 51.1's per-row rule, since Eq. 2 is the prior methods' objective); 'AdamW reaches a good block optimum' (evidence switched to the Intro's backprop sentence 'ensuring the attainment of an optimal and convergent solution', and the text notes Alg. 1's plain step with early stop). 'Mask fixed, kept weights are variables' and 'Blocks tuned once, in forward order' are unchanged."
+    ]
+  }
+}

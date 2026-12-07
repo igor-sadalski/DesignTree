@@ -1,0 +1,121 @@
+{
+  "id": "C25",
+  "short": "ELSA",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Calibration NTP loss proxies test loss",
+      "text": "The objective $f$ of Eq. 1 is the next-token cross-entropy on 32,768 random 2048-token C4 training windows; minimising it under the sparsity constraint is taken to keep held-out WikiText-2/C4 perplexity and zero-shot accuracy, so no gap between the calibration loss and the deployment loss is modelled.",
+      "kind": "explicit",
+      "evidence": "the successful processing of (\\ref{eq:pruning}) will yield a solution $x^\\star$ that is sparse and keeps prediction performance",
+      "consequence": "If the C4 windows do not represent the test text, the solver lowers the calibration loss while held-out perplexity and the zero-shot tasks that C4 does not exercise degrade.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Kept weights are freely retrained",
+      "text": "The decision variable is the full parameter vector $x \\in \\mathbb{R}^d$ with $\\|x\\|_0 \\le k$ as the only constraint: every kept weight (and, in the port, every embedding, norm and head parameter) moves freely under the calibration loss, so pruning is posed as constrained retraining on 32,768 windows rather than as choosing a mask over the dense weights.",
+      "kind": "explicit",
+      "evidence": "$x \\in \\R^d$ refers to the optimization variable (\\ie, parameters of a neural network)",
+      "consequence": "With about $7 \\times 10^9$ free parameters and one pass over 67M calibration tokens, the retrained weights can fit the calibration text and lose dense-model knowledge that the calibration loss never probes, the overfitting the paper itself warns of for reconstruction objectives.",
+      "tree_id": "P370"
+    },
+    {
+      "label": "Sparse model need not match dense features",
+      "text": "The formulation drops the dense model as a teacher: no intermediate activation or output of the dense network is a target, only the raw next-token loss on calibration text. It assumes a sparse network with low calibration loss preserves the dense model's capabilities better than one that reproduces the dense model's layer outputs.",
+      "kind": "explicit",
+      "evidence": "By enforcing the layer-wise features to match those of a pre-trained network, it effectively restricts the search space of the potential solutions, even though no guarantee exists that the optimal sparse model would necessarily respect this requirement.",
+      "consequence": "With a small or narrow calibration set the teacher-free objective gives a worse sparse model than a reconstruction or distillation target would, as the paper's own ablation finds REM ahead of NTP at low data (OPT-125M, 90 %), since nothing ties the sparse network to the dense outputs it is meant to preserve."
+    },
+    {
+      "label": "Same sparsity in every linear layer",
+      "text": "Eq. 1 writes one global budget $\\|x\\|_0 \\le k$, but the method prunes every decoder linear layer to the same fraction $s$ (a per-matrix projection) and leaves embeddings, norms and the LM head dense. The paper's support for this uniform allocation is one comparison against EvoPress's non-uniform masks on LLaMA-3-8B at 70 %, while the port runs at 50 %.",
+      "kind": "explicit",
+      "evidence": "it still falls short of the uniform allocation in \\ours",
+      "consequence": "If some matrices (the attention projections or the last blocks, say) tolerate sparsity much less than others, the uniform rule prunes them to the same $s$ and they set the loss, where a global or allocated budget could have spared them.",
+      "tree_id": "Q1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Loss is smooth and weakly convex",
+      "text": "The convergence guarantee (Cor. 1) requires the calibration loss $f$ to be lower bounded on $\\mathcal{S}$, differentiable with a globally $\\beta$-Lipschitz gradient and $\\mu$-weakly convex, and then only certifies that an ADMM limit point is $\\lambda$-stationary (a fixed point of projected gradient descent with step $\\lambda^{-1}$), which the paper reads as converging to the solution of Eq. 1. Lower boundedness holds trivially for cross-entropy, but a global $\\beta$ and $\\mu$ do not exist for a deep transformer loss, at best only locally with very large constants.",
+      "kind": "explicit",
+      "evidence": "The function $ f $ is differentiable, and its gradient is $\\beta$-smooth",
+      "consequence": "Without these properties the guarantee does not apply, and even where it does a $\\lambda$-stationary point can sit on many supports, the magnitude one included, so the theory does not certify that the mask ELSA finds is a good one."
+    },
+    {
+      "label": "Inexact Adam steps replace x-argmin",
+      "text": "Eq. 6 defines the $x$-update as the exact minimiser of $f(x) + \\frac{\\lambda}{2}\\|x - z + u\\|_2^2$ and Cor. 1 analyses that exact update, but ELSA takes only $K = 32$ mini-batch Adam steps between projections with a rate decaying linearly to 0; the solver assumes these inexact, noisy steps track the proximal argmin closely enough for the ADMM iteration to behave as analysed.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 6 ($x^{t+1} = \\arg\\min_x f(x) + \\frac{\\lambda}{2}\\|x - z^t + u^t\\|_2^2$) is an exact argmin and Cor. 1 assumes it; the practical loop runs 32 Adam mini-batch steps between $z$/$u$-updates (Table of global hyperparameters, Interval $k = 32$), and the only inexactness the paper analyses, the $\\gamma$-condition of Alg. 1 for ELSA-Q, is never checked for Adam.",
+      "consequence": "If 32 steps leave $x$ far from the proximal minimiser, the dual $u$ accumulates stale residuals and the masks flip between projections, while the last inter-projection windows, at a near-zero learning rate, barely move $x$, so the final weights are neither close to $z$ nor well trained.",
+      "tree_id": "Q396"
+    },
+    {
+      "label": "Diagonal curvature keeps the OBS benefit",
+      "text": "The objective-aware projection replaces the Hessian $\\mathbf{H}$ of Eq. 8 by its diagonal so that the $z$-update stays separable and reduces to zeroing the entries with the smallest $\\hat{\\mathbf{F}}_{ii}(x_i + u_i)^2$; it assumes the off-diagonal interactions between weights, which OBS-style pruners exploit, matter little for choosing the support. The paper measures this projection's benefit only at 70–90 % on LLaMA-3.2-3B (a gap of 1.20 perplexity at 70 %), not at the port's 50 %.",
+      "kind": "explicit",
+      "evidence": "We found that using $\\text{Diag}(\\mathbf{H})$ allows us to retain this simplicity while still keeping the benefits",
+      "consequence": "When correlated weights (those of one input channel, say) can compensate for each other, the diagonal rule removes or keeps them independently and the projection picks a worse support than a correlation-aware one.",
+      "tree_id": "Q395"
+    },
+    {
+      "label": "Adam second moment stands in for curvature",
+      "text": "The projection weights entry $i$ by $\\hat{\\mathbf{F}}_{ii}$ read off Adam's $v$, relying on two links the paper states: $v$ is the diagonal of the empirical Fisher, and the empirical Fisher (Gauss-Newton) approximates the Hessian of $f$. With $\\beta_2 = 0.999$, $v$ averages squared mini-batch gradients of the penalised loss (in the port, clipped loss gradients plus the unclipped penalty) over about 1,000 steps, roughly the whole 1,024-step run, so it is a time-averaged Fisher over earlier iterates, and the first projection, right after step 1, uses a single mini-batch.",
+      "kind": "explicit",
+      "evidence": "the standard Adam optimizer has already made $\\hat{\\mathbf{F}}$ available for free via its second-moment estimates",
+      "consequence": "Weights whose squared gradients were large only early in the run, through the penalty term or through mini-batch noise, score high and are kept, while weights with small but consistent curvature are pruned, so the objective-aware projection drifts from the loss geometry it is meant to follow.",
+      "tree_id": "Q400"
+    },
+    {
+      "label": "Penalty strength fits the model",
+      "text": "The solver assumes a tuned penalty pulls $x$ toward $z$ within $T_s$ steps without freezing the initial mask and that tuned $(\\eta, \\lambda)$ transfer: $\\lambda$ is set per model and sparsity between $10^{-4}$ and $2 \\times 10^{-1}$ (constant at 50–60 %, cosine-ramped from 0 above), and the port applies the LLaMA-2-7B 50 % row ($\\eta = 5 \\times 10^{-5}$, constant $\\lambda = 10^{-3}$ divided by 4 processes to $2.5 \\times 10^{-4}$) to LLaMA-1-7B, as the paper reuses its LLaMA-2-7B 70 % setting for LLaMA-3-8B. Cor. 1 instead needs $\\lambda^{-1}\\beta^2 - (\\lambda-\\mu)/2 < 0$, i.e. $\\lambda > \\sqrt{2}\\beta$ when $\\mu = 0$ (in the port $\\beta < 1.8 \\times 10^{-4}$), which the paper never checks, so the practical $\\lambda$ is a tuned heuristic rather than the theorem's.",
+      "kind": "explicit",
+      "evidence": "Assume further that $\\lambda$ is chosen large enough so that $\\lambda^{-1}\\beta^2-(\\lambda-\\mu)/2<0$.",
+      "consequence": "Too small a $\\lambda$ leaves $x$ dense-like at the end, so the final projection discards large weights and the loss jumps; too large a $\\lambda$ locks the support at the initial mask and the method degenerates to one-shot pruning with fine-tuning."
+    },
+    {
+      "label": "Dense start, magnitude-mask warm start",
+      "text": "ADMM starts with $x$ at the dense pretrained weights, $z = P_{\\mathbf 1}(x)$ (the per-matrix magnitude projection) and $u = 0$, and the first curvature-weighted projection follows right after step 1. With $\\eta = 5 \\times 10^{-5}$ over 1,024 steps the nonconvex solver can only reach sparse points near the dense weights, so it assumes a good sparse solution and its support lie close to the dense point.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper never states the initialisation; the solver starts $x$ at the dense weights and sets $z = P(w)$ by $|w|$ (chain 25.3, official code), so nonconvex ADMM can only reach sparse points near the dense weights and the supports that score well there.",
+      "consequence": "If the best sparse model at this sparsity is far from the dense weights or keeps a support unlike the magnitude/curvature ranking at the dense point, the run stays near that ranking and ends in a poor basin.",
+      "tree_id": "Q398"
+    },
+    {
+      "label": "One pass over 32,768 windows suffices",
+      "text": "The primal problem is optimised with a single epoch of 1,024 steps on 32,768 random 2048-token C4 windows (batch 32), 256 times the usual 128-window calibration set; the solver assumes this budget is enough for Adam to lower the loss and for the Fisher statistics to settle, although the paper reports no convergence check and its data ablation shows NTP still improving with more data.",
+      "kind": "implicit",
+      "evidence": "implicit: Tables global-hyperparams and bs_steps_rules fix 32,768 windows and 1,024 steps x 32 for 7B models at 50–60 %, one pass; the paper only says it uses larger calibration sets 'to account for the iterative nature of our optimization', reports no convergence check, and its data ablation (OPT-125M, 90 %) finds NTP pruning performance 'keeps on improving quite drastically with more data'.",
+      "consequence": "If the budget stops short of convergence the pruned model is under-trained at the higher sparsities, and a larger budget would have changed both the support and the kept weights."
+    },
+    {
+      "label": "Final hard projection costs little",
+      "text": "ADMM's sparse iterate is $z$, but the method returns $P_V(x)$ after the last step, hard-projecting the primal weights onto the sparsity set under the curvature metric; it assumes the penalty has driven $x - z$ small enough that zeroing the lowest-scored $\\lfloor s n_k \\rfloor$ entries of $x$ changes the loss little, with no fine-tuning after the projection, although at 50 % the port's $\\lambda$ is a constant $2.5 \\times 10^{-4}$.",
+      "kind": "implicit",
+      "evidence": "implicit: Eqs. 6-8 iterate $x, z, u$ 'until convergence' and the paper never says which iterate is returned; the official code ends with $w = P(w)$ under the same metric, so the residual $x - z$ at step $T_s$ is presumed negligible.",
+      "consequence": "With a residual still present at the end, the hard projection removes weights the loss relies on and perplexity jumps relative to the last ADMM iterate, with no step left to repair it.",
+      "tree_id": "Q401"
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Unstructured nonzero count is the budget (formulation) — accepted. Its evidence (line 426, 'Sparsity is practically meaningful only if it yields real deployment gains') motivates the MACKO speed benchmark, not Eq. 1; the brief's real problem is low loss after removing a fraction of the weights, which unstructured removal is by definition, and the chain and port have no kernel stage.",
+      "Training-scale memory is available (solution) — accepted. Line 500 is verbatim, but it is a resource premise of the 'GPUs are available' kind the brief excludes: it decides whether the solver runs, not whether it solves Eq. 1 well, and the port's host offload of m, v, u, z changes where states live, not the iterates. ELSA-Q is not in this chain.",
+      "Dense weights are the starting point (formulation) — moved to the solution side as 'Dense start, magnitude-mask warm start'. Eq. 1 stands in for pruning whatever the start; only the nonconvex solver needs the dense initialisation (grep finds no initialisation statement in the paper beyond the EvoPress budgets at line 896)."
+    ],
+    "added": [
+      "Dense start, magnitude-mask warm start (solution, implicit, Q398) — moved from the formulation as the skeptic proposed. One correction to the skeptic: the magnitude z0 only shapes the first step, since code.py projects with v * x^2 at step_index 0 (right after step 1, Q399); so the text and consequence point at staying near the dense point and the rankings that score well there, not at the magnitude support alone, and drop the one-pass budget already covered by its own item."
+    ],
+    "relabelled": [
+      "Adam second moment approximates the Fisher -> Adam second moment stands in for curvature — accepted. Line 185 ('a good approximation of the Hessian only by the outer products of the gradients') is the second explicit link (empirical Fisher ≈ Hessian) and is now in the text; 'at the current point' was wrong: with β2 = 0.999 (Table global-hyperparams) v averages about 1,000 of the 1,024 steps, and the first projection after step 1 uses one mini-batch. Evidence (line 193) and Q400 kept.",
+      "One pass over 32,768 windows suffices: explicit -> implicit — accepted. Lines 866-867 only say the set is enlarged 'to account for the iterative nature of our optimization', never that it suffices, and line 1020 says NTP 'keeps on improving quite drastically with more data'.",
+      "Loss is smooth and weakly convex — reworded, accepted. The λ condition and its wrong range [1e-4, 5e-2] moved out; the item now covers f's regularity (lower bound trivial, global β/μ absent for a transformer) and the weakness of λ-stationarity, which line 224 equates with converging 'to the solution of' Eq. 1.",
+      "Penalty strength fits the model — reworded, accepted. Table hyperparams spans λ from 1e-4 to 2e-1 (Gemma-2-2B at 50 %), not up to 5e-2; added that Cor. 1 needs λ > √2β for μ = 0 (β < 1.8e-4 at the port's 2.5e-4), and the transfer of tuned (η, λ) from LLaMA-2-7B 50 % to the port's LLaMA-1-7B, as the paper reuses its LLaMA-2-7B 70 % setting for LLaMA-3-8B (line 893).",
+      "Sparse model need not match dense features — consequence reworded, accepted. It repeated the drift of C4-unexercised capabilities already in the first two items; it now uses the paper's REM-vs-NTP ablation (line 1019, 'REM tend to perform better than NTP at low data regime', OPT-125M at 90 %, line 900). Text and evidence unchanged.",
+      "Same sparsity in every linear layer — minor fixes, accepted: the consequence says 'the same s' instead of '90 %', and the text notes that the only support is one EvoPress comparison on LLaMA-3-8B at 70 % while the port runs at 50 %.",
+      "Inexact Adam steps replace x-argmin, Diagonal curvature keeps the OBS benefit, Final hard projection costs little — kept as the skeptic advised, with its optional notes folded in (linear decay to 0; projection benefit measured only at 70-90 % on LLaMA-3.2-3B, Table ablation_momentum; constant λ = 2.5e-4 at 50 %)."
+    ]
+  }
+}

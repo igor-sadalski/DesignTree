@@ -1,0 +1,83 @@
+{
+  "id": "C32",
+  "short": "OBR",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: a Wanda mask per row, then one closed-form least-squares solve per row on the calibration Gram, with no fine-tuning before or after (the paper's optional SpinQuant / FlatQuant rotation matrices are learned upstream by their authors and taken as fixed inputs; our pruning-only port uses no rotation).",
+    "evidence": "To the best of our knowledge, OBR is among the first to enable W4A4KV4+50\\% sparsity LLMs, without requiring any additional retraining. | OBR can potentially serve as a generic post-processing enhancement for existing pruning algorithms to improve performance without retraining | we treat the rotation matrix as given and do not learn a dedicated rotation matrix for the joint quantization-sparsification setting"
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "A separate linear solve for every output row $i$ of every linear layer: gather the kept-support submatrix $H_{R_iR_i}$ ($k \\times k$, $k = d_{in} - \\lfloor s\\, d_{in} \\rfloor$ = 2048 for the 4096-wide and 5504 for the 11008-wide inputs of LLaMA-7B at $s = 0.5$), Cholesky-factor it in fp32 (cholesky_ex, fp64 torch.linalg.solve fallback for rows whose factorisation fails) and solve $H_{R_iR_i}\\,\\Delta w_{R_i} = H_{R_iE_i} w_{E_i}$; the right-hand sides of all rows come from one $(W \\odot \\bar M) H$ matmul per layer. Rows are batched by memory (1.5 GB of gathered $H_{R_iR_i}$ copies per batch: about 89 rows at $k = 2048$, 12 at $k = 5504$). Because each row has its own support there is no shared factor: $d_{out} k^3/3$ flops per layer, about $3.4 \\times 10^{14}$ per block and $1.1 \\times 10^{16}$ fp32 flops for LLaMA-7B (the 4096-row down projection with $k = 5504$ alone is two thirds of it), plus roughly $d_{out} k^2$ floats of gather traffic per layer, versus one $d_{in}^3/3$ factorisation per layer in SparseGPT. Full method only (chain_uses refers to the first round): (i) a second per-row Cholesky solve $\\Delta w_{R_2} = -H_{R_2R_2}^{-1} H_{R_2E_2}(\\bar w_{E_2} - \\mathrm{quant}(\\bar w_{E_2}))$ on the quantisation error of the compensated row, refactorised for every row; the paper takes the first $\\alpha = 50\\%$ of $R_1$ as $E_2$, the official code (QuaRot/obr_utils.py, torch.searchsorted) takes the kept indices whose column index is below $\\alpha d_{in}$, so $|R_2| \\approx k/2$ and each system costs about one eighth of the pruning solve; (ii) in the OBR_GPTQ branch, one Cholesky of $H$, its inverse and the upper Cholesky of $H^{-1}$ per layer, followed by a GPTQ column sweep with $H^{-1}$ over the last $(1-\\alpha) d_{in}$ columns (obr_gptq_quantization). The paper's 2h10min (OBR_RTN) and 2h18min (OBR_GPTQ) versus 45min for SparseGPT+GPTQ on Llama2-7B, one A100, time the whole W4A4KV4 + 50 % pipeline with QuaRot rotation, not the pruning restoration alone.",
+      "cost": "expensive",
+      "scope": "per row",
+      "chain_uses": true,
+      "evidence": "$\\Delta \\mathbf{w}_{R_1}^{prune}=-\\mathbf{H}_{R_1R_1}^{-1}\\mathbf{H}_{R_1E_1}\\mathbf{w}_{E_1}$ | $\\Delta \\mathbf{w}^{quant}_{R_2} \\gets -\\mathbf{H}_{R_2R_2}^{-1}\\mathbf{b}_2$ | we propose to take the first $\\alpha$ proportion of elements in set $R_1$ as the set $E_2$, and the remaining $1-\\alpha$ proportion of elements as the set $R_2$ | Since our OBR adopts a row-wise decoupling strategy, it requires solving a linear equation for each row, making it slower than SparseGPT+GPTQ | OBR can produce a W4A4KV4 + 50\\% LLMs in about 2 hours | The reported times correspond to QuaRot~\\citep{ashkboos2024quarot} rotation on a single A100 GPU | SparseGPT+GPTQ & 45min | OBR\\_RTN       & 2h10min | the more advanced GPTQ~\\citep{achiam2023gpt4} quantizer for OBR\\_GPTQ as an extension"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "$H = \\frac{2}{N} \\sum_{n=1}^{N} X^{(n)\\top} X^{(n)}$ ($d_{in} \\times d_{in}$, fp32, running average over the $N = 128$ windows) accumulated once per layer group $(k,v,q)$, $(o)$, $(\\text{up},\\text{gate})$, $(\\text{down})$ of every block through a forward hook on the group's first linear, i.e. 4 accumulations per block and 128 per model, each on the partially pruned block's inputs; dead input channels get $H_{jj} = 1$ and $W_{:,j} = 0$, then $0.01\\,\\mathrm{mean}(\\mathrm{diag}\\,H)\\,I$ is added (code only: the paper states no damping and takes $H$ as a given input). The paper names it the empirical Fisher and the input factor of the Kronecker Hessian $G \\otimes H$ with $G = I$; the gradient term of the Taylor expansion is assumed zero and never computed. The formulation's row objective $\\frac12 \\Delta w_i H \\Delta w_i^\\top$ is a quadratic in the same $H$. Memory $d_{in}^2$ fp32, 485 MB for the 11008-wide down projection.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "$\\mathbf{H}\\triangleq 2\\mathbf{X}\\mathbf{X}^\\top \\in \\mathbb{R}^{C_{in}\\times C_{in}}$ is the empirical Fisher matrix | Hessian approximation $\\mathbf{H} \\in \\mathbb{R}^{C_{in} \\times C_{in}}$"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks $b = 1..L$ are pruned in forward order and, inside a block, the four layer groups $(k,v,q) \\to (o) \\to (\\text{up},\\text{gate}) \\to (\\text{down})$ true-sequentially: before each group the partially pruned block is rerun on the 128 windows with a hook collecting that group's inputs, and after the last group once more to produce the next block's inputs, so every block runs 5 times over the calibration set (about 5 forward passes of the model in total). Blocks cannot be pruned in parallel and the $128 \\times 2048 \\times 4096$ hidden states stay resident between blocks. The paper treats a single matrix with $H$ as a given input; the block and group order is the official driver's, reproduced in code.py.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "code: prune_model (loop over GROUPS with core.run_layer under a forward hook before each group and once more after the block; inps, outs = outs, inps)"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Per input channel $j$ of each layer group, the squared-norm accumulator $\\tilde s_j = \\sum_{n=1}^{N} \\|X^{(n)}_{j,:}\\|_2^2 / n$ (harmonic weights: the official QuaRot copy never decays the running sum, so this is not Wanda's mean over windows; the SpinQuant copy does decay it, and the choice can change the mask), read in the same hook as $H$ at no extra forward cost. The Wanda score $|w_{ij}| \\sqrt{\\tilde s_j}$ is stable-sorted per row to fix the $\\lfloor s\\, d_{in} \\rfloor$ evicted columns $E_i$, i.e. equal sparsity in every row (the per-output comparison group that makes the row problems independent). Only the mask uses it; the restoration uses the full $H$.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "for pruning, we adopt the 0-1 mask generated by WANDA | due to its strong performance and training-free nature | code: Acc.add (self.s += (x ** 2).sum(0) / self.n)"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward of the current (partially pruned) block per layer group, with a forward hook on the group's lead linear delivering its (tokens $\\times d_{in}$) input one window at a time, cast to fp32 and consumed by the $H$ and $\\tilde s_j$ accumulators, never stored whole; 128 windows of 2048 tokens (C4 train, seed 0, in our chain; WikiText2 in the paper, with a C4 ablation). The formulation's Hessian $2XX^\\top$ and its expected loss are defined on the same inputs.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "Since our OBR framework, as well as most other pruning and quantization methods~\\citep{frantar2022gptq,frantar2023sparsegpt,sun2023wanda}, requires calibration data to estimate input statistics, we follow standard practice and use 128 samples from WikiText2 with a sequence length of 2048 as the calibration set"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "The paper's W4A4KV4 setting beyond our pruning-only port: apply the given rotation to $W$ and $X$ (QuaRot's random Hadamard fused into the weights plus online Hadamards on the down- and out-projection inputs, or the released SpinQuant / FlatQuant matrices, which their authors learned upstream), then fake-quantise weights (RTN, or GPTQ, whose $H$ factorisation and column sweep are counted under hessian-inverse), activations and KV cache to 4 bits. OBR optimises neither the rotation nor the quantiser: both are fixed inputs, and the rotation cancels in $WX$. code.py has no rotation and uses the 16-bit identity quantiser, under which the second OBR round vanishes and the official code reduces to our port.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "For the Hadamard transformation, we test our OBR on rotation matrices from various existing works | Hadamard rotated weight matrix $\\mathbf{W} \\in \\mathbb{R}^{C_{out} \\times C_{in}}$ | we treat the rotation matrix as given and do not learn a dedicated rotation matrix for the joint quantization-sparsification setting | as our OBR treats pruning mask and quantizer as givens | Since the rotation matrix acts on both $\\mathbf{W}$ and $\\mathbf{X}$, and thus cancels out during multiplication"
+    }
+  ],
+  "data": {
+    "calibration": "Paper: 128 samples from WikiText2 with a sequence length of 2048 (C4 in an ablation); our chain: 128 random 2048-token C4 train windows, seed 0, captured at decoder block 0 and pushed through the pruned prefix.",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness must run a block-by-block, group-by-group sequential calibration pass (128 x 2048-token windows, the partially pruned block rerun before each of the 4 layer groups), accumulate a damped fp32 Gram $H = \\frac{2}{N}\\sum XX^\\top$ plus per-channel squared norms per layer group, build a per-row Wanda mask of equal sparsity, and then Cholesky-solve a different $k \\times k$ kept-support system $H_{R_iR_i}\\Delta w = H_{R_iE_i} w_{E_i}$ for every one of the $d_{out}$ rows of every layer (about $10^{16}$ fp32 flops on LLaMA-7B, batched by 1.5 GB of gathered submatrices; code budget 30 GB VRAM, 10 h); the paper's full W4A4KV4 method adds a second, half-size per-row solve, a given rotation and a 4-bit RTN/GPTQ quantiser; no gradients, no training, no search and no data beyond calibration.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "hessian-inverse — critique accepted after re-checking: the fragment 'OBR\\_RTN & 2h10min (vs SparseGPT+GPTQ & 45min, Llama2-7B, single A100)' was an annotated table cell, not verbatim; replaced by separate verbatim fragments (table lines 734/735, caption line 727, line 723 'about 2 hours'), and the detail now says these times cover the whole W4A4KV4 pipeline with QuaRot rotation. k is now written $d_{in} - \\lfloor s\\,d_{in} \\rfloor$ as in code.py (k = cols - int(cols*sp)). The full-method-only second-round per-row Cholesky on $H_{R_2R_2}$ (paper eq:quant-solution line 187 / Alg. 1 line 556; official obr_utils.py optimal_brain_restoration) and the OBR_GPTQ branch's Cholesky / inverse / Cholesky of $H$ plus its column sweep (obr_gptq_quantization) moved here from 'other', so every Hessian solve sits under one tag; $E_2$ described both as the paper's 'first $\\alpha$ proportion of $R_1$' and as the official code's searchsorted split at $\\alpha d_{in}$. Flop and batch figures re-derived and kept (2.86e9 / 5.56e10 per row, 3.38e14 per block, 1.08e16 total, down projection 67 %; 89 / 12 rows per batch). Tag, cost expensive, scope per row, where solution and chain_uses true unchanged.",
+      "other — critique accepted: the entry double-counted the second-round $H_{R_2R_2}$ solve (now only under hessian-inverse). Narrowed to the given rotation (QuaRot Hadamard fused into W plus online Hadamards, or released SpinQuant / FlatQuant matrices) and the 4-bit weight / activation / KV quantiser, which OBR takes as fixed inputs and code.py omits; cost moderate -> cheap, scope per row -> whole model, where solution and chain_uses false kept. Evidence: Hadamard fragment kept; added the Alg. 1 input 'Hadamard rotated weight matrix ...' (line 533), the line 339 'we treat the rotation matrix as given ...', 'as our OBR treats pruning mask and quantizer as givens' (line 283) and the line 120 rotation-cancels fragment; the alpha / E_2 and 'another round of OBR' fragments moved to or replaced in hessian-inverse.",
+      "training — level none kept; evidence extended with the verbatim line 339 fragment 'we treat the rotation matrix as given and do not learn a dedicated rotation matrix ...', which backs that OBR does not learn the SpinQuant / FlatQuant rotations.",
+      "harness_summary — now mentions the full method's half-size second solve, given rotation and 4-bit quantiser.",
+      "gram-hessian, sequential-propagation, activation-norms, forward-activations — re-checked against code.py (Acc.add, restore, prune_model), official QuaRot/obr_utils.py and the paper (lines 107, 283, 533; all fragments grep verbatim); kept unchanged. Nothing missing: the paper sets $G = I$ and computes no gradient or Fisher beyond $2XX^\\top$; no dense targets, teacher, search or data beyond calibration."
+    ]
+  }
+}

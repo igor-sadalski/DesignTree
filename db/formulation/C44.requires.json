@@ -1,0 +1,92 @@
+{
+ "id": "C44",
+ "short": "ISC",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: one Hutchinson trace estimate of the loss Hessian on the dense model fixes a sparsity per weight matrix, then a closed-form SparseGPT-style OBS sweep (ISC scores, Cholesky factor of $H^{-1}$, column updates) prunes each linear layer; nothing is fine-tuned before or after.",
+  "evidence": "All pruning experiments are one-shot and do not require any fine-tuning or retraining."
+ },
+ "quantities": [
+  {
+   "tag": "fisher-kfac",
+   "where": "both",
+   "detail": "Hutchinson estimate of the trace of the loss Hessian, $\\mathrm{Tr}(H) \\approx \\frac{1}{N} \\sum_{i=1}^{N} z_i^\\top H z_i$, where $H$ is the Hessian of the next-token cross-entropy of the DENSE model with respect to ALL parameters (embedding, every decoder block, final norm, lm_head); the trace of each decoder-block weight tensor is read off as $v_p^\\top (Hv)_p$ from one Hessian-vector product per probe and window. Computed once, before any pruning, and reduced to one sensitivity scalar per matrix. Each HVP is a second-order autograd pass (a backward with create_graph=True, then a second backward of $g^\\top v$) in fp32 with a twice-differentiable attention kernel (SDPA math, TF32 off). Paper: standard Gaussian $z$, $N$ probes, sensitivity $sen_{i,j} = \\frac{1}{n} Tr(H)_{i,j}$ normalised by the matrix size over the linear matrices (or their per-layer sums); official code and our port: one Rademacher probe on the first calibration window (maxIter=1), unnormalised $|\\mathrm{tr}|$, the two RMSNorm vectors of every block included (288 entries on LLaMA-7B). The port replaces the official whole-model double graph by a block-by-block forward tangent (double-vjp trick) plus a reverse sweep, so only one block's fp32 graph is live: on LLaMA-7B peak 27.9 GB and about 70 s on top of the SparseGPT sweep (307 s total vs 238 s for our plain SparseGPT port, separate runs); cost scales linearly in probes x windows, and the paper's full-model version needed 8 A100s at 13B. The formulation's constraint (sparsity affine in the sensitivity rank) is defined through the same traces.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "The most computation-heavy step in our experiment was around calculating the trace of the Hessian matrix, which required 8 NVIDIA A100 GPUs for 13B-parameter models."
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Once per linear layer, as in SparseGPT: Cholesky of the damped $H$, cholesky_inverse, then the upper Cholesky factor $U$ of $H^{-1}$ ($O(d_{in}^3)$, fp32). The ISC score reads that factor's diagonal, $1/U_{jj}$ (code; the paper's ISC definition writes $1/[H^{-1}]_{mm}$), per 128-column block, and the OBS compensation $W_{:,j+1:} \\leftarrow W_{:,j+1:} - \\frac{w_{ij}}{U_{jj}} U_{j,j+1:}$ runs for every column of every linear with lazy batched updates across blocks ($O(d_{out} d_{in}^2)$ per layer; 4096-11008 columns, 224 linears on LLaMA-7B). No per-row or per-column re-inversion; the only change from SparseGPT is that the threshold index uses the matrix's own $s_k$ instead of a constant.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$H^{-1}$ denotes the inverse matrix of $H = XX^T$ (the Hessian matrix of the objective function)"
+  },
+  {
+   "tag": "gradients",
+   "where": "solution",
+   "detail": "The first-order backward pass inside each Hessian-vector product: $g = \\nabla_\\theta \\mathcal{L}_c(\\theta)$ of the next-token cross-entropy on one 2048-token window with respect to every parameter of the dense model (embedding, 32 decoder blocks, final norm, lm_head), taken with create_graph=True so that $\\nabla_\\theta (g^\\top v)$ can be formed afterwards. In the port it is the reverse sweep of _hvp_traces: the loss cotangent and its tangent are propagated block by block in fp32, each block's graph rebuilt by functional_call, on the dense model, once per probe x window (1 x 1 in the port; the official code calls backward(create_graph=True) once over the whole model). No gradient is used on its own: no first-order score, no training step, no gradient on the pruned model.",
+   "cost": "moderate",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: _hvp_traces (torch.autograd.grad(..., create_graph=True) in the reverse sweep); official Myhessian.py: loss.backward(create_graph=True). The paper never mentions a gradient; it is implicit in the Hutchinson term $z_i^\\top H z_i$, which needs a Hessian-vector product"
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "$H = \\frac{2}{N} \\sum_{\\text{windows}} X X^\\top$ per linear layer in fp32 (TF32 off), accumulated window by window over the 128 calibration windows from the pruned-prefix model's inputs, once per layer (all 7 linears of a block from one pass); dead input channels get $H_{dd} = 1$, $W_{:,d} = 0$, then $0.01 \\cdot \\mathrm{mean}(\\mathrm{diag}\\, H)$ is added to the diagonal. Unlike SparseGPT, the damped diagonal $H_{jj}$ is itself an input of the score, $s_{ij} = w_{ij}^2 (H_{jj} + 1/U_{jj})$ (OBD term plus OBS term), so it is kept next to $U$ during the sweep (code: Hdiag in isc_prune). Memory $d_{in}^2$ fp32 per layer (485 MB for the 11008-wide down projection). The formulation's objective $\\|WX - \\hat{W} X\\|_2^2$ is a quadratic in the same $H$.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "computing the second-order derivative of the loss with respect to the weights $W$, which is the Hessian matrix $H=XX^T$"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Decoder blocks are pruned in order $b = 1..L$ with SparseGPT's schedule: the 128 calibration windows are captured at block 0 and pushed through the already-pruned blocks $1..b-1$, so block $b$'s linears accumulate $H$ on pruned-model inputs (each block runs twice: hooks to accumulate $H$, then a pass after pruning to feed the next block). The Hessian-trace sensitivities are NOT inside this loop: they are computed once on the dense model before it, so the allocation does not depend on the pruning order. Cost about two forward passes of the model over the calibration set.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: prune_model (T[\"seq_loop\"]); implicit in the paper, which only says it builds on SparseGPT's OBS pass: 'we review the OBS algorithm'"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Two uses. (i) One calibration forward pass per decoder block over 128 x 2048-token C4 windows; forward hooks on every nn.Linear deliver the (tokens x $d_{in}$) input $X$ of that layer, consumed one window at a time by the Hessian accumulator and never stored whole. (ii) One full-model fp32 forward of the dense model on the trace window(s) inside the Hessian-vector product (port: the hidden states of all 32 blocks and their tangents are kept for the reverse sweep, the embedding output plus 32 block outputs and as many tangents, about 2 x 33 x 2048 x 4096 fp32 values). The formulation states its objective $\\|WX - \\hat{W} X\\|_2^2$ on the same calibration inputs $X$.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "where $X$ is the input data used for calibration purpose"
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Sparsity allocation from the sensitivities (Algorithm 1): one sort of the sensitivity scalars, the 0-based rank of each matrix (code: bisect_left, strict-less rank), and the affine map $spa = L + \\mathrm{id} \\cdot (R - L) / (\\mathrm{len} - 1)$ with $L = 1 - p - \\alpha$, $R = 2(1 - p) - L$, $\\alpha = 0.1$. The paper labels $spa$ a sparsity, but $spa \\in [1 - p - \\alpha, 1 - p + \\alpha]$ is a density: the code (official and port) prunes $1 - spa$, so the most sensitive matrix gets $p - \\alpha$ and the least sensitive $p + \\alpha$. The code fixes the lower density bound at 0.4 (llama.py lower_bound = 0.4, port LOWER), which equals $1 - p - \\alpha$ only at $p = 0.5$; in our sweep runs the map gives every matrix the same sparsity at $p = 0.6$ and reverses the order at $p = 0.7$. The port then adds one constant $(s - \\text{overall})$ to all 224 linears so that the parameter-weighted mean is $s$, so the final sparsities lie in $[p - \\alpha, p + \\alpha] + (s - \\text{overall})$. Without that shift the map prunes about 47.8 % of the LLaMA-7B decoder weights (released sensitivity/llama7B.py table; 47.9 % with our recomputed traces), because Algorithm 1 fixes the unweighted mean over all 288 ranked tensors (RMSNorm vectors included) rather than the parameter-weighted mean over the linears: from the released table, ranking only the 224 linears gives 49.2 % parameter-weighted, and keeping the norms but averaging the linears unweighted gives 48.6 %, so both effects contribute. The paper's layer-level variant first sums the sensitivities of a layer's matrices. Scalar work on at most 288 numbers, no data, no gradients. The per-matrix $s_k$ then sets the threshold of each 128-column block: one sort of the $d_{out} \\times 128$ flattened ISC scores per block.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "We rank the sensitivity of the weight matrices, then assign a corresponding sparsity to each one, ensuring that the overall sparsity of this mixed sparsity approach equals a pre-defined overall sparsity level $p$."
+  }
+ ],
+ "data": {
+  "calibration": "paper: 128 2048-token segments randomly selected from the first partition of C4 for the layer Hessians, and $N$ sampled points for the Hessian trace (one calibration window, one probe in the official code); our chain: 128 random 2048-token C4 train windows (seed 0) for $H$, and window 0 with one Rademacher probe (per-tensor seeds) for the traces",
+  "beyond_calibration": null
+ },
+ "harness_summary": "Beyond a SparseGPT run (block-sequential calibration pass, damped fp32 Gram Hessian and its Cholesky-inverse factor per linear, 128-column OBS sweep that also reads $H_{jj}$), a harness must be able to take second-order autograd through the whole dense model: one Hessian-vector product of the cross-entropy with respect to all parameters per probe x window (fp32, twice-differentiable attention, block by block to fit memory) to get a Hutchinson trace per weight tensor, then a rank-to-sparsity map; no training, no search, no extra data.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "gradients — evidence replaced: the draft's paper fragment says explicit Hessians are costly, not that a gradient is computed (the paper never mentions a gradient); now cites code: _hvp_traces and the official Myhessian.py backward(create_graph=True). Tag, cost, scope and chain_uses unchanged (whole-model first-order backward is the prerequisite of the HVP).",
+   "sequential-propagation — evidence fixed: the quoted fragment was not verbatim (the tex has \\cite commands between 'OBS algorithm' and 'adopted in SparseGPT'); now code: prune_model (T[\"seq_loop\"]) plus the verbatim 'we review the OBS algorithm', marked implicit.",
+   "other — detail corrected: Algorithm 1's spa is a density in [1-p-alpha, 1-p+alpha], not a sparsity in [p-alpha, p+alpha]; the code prunes 1 - spa and then shifts. The 47.8 % shortfall is not RMSNorm inclusion alone: recomputed from the released llama7B.py table, linears-only ranking still gives 49.2 % (parameter weighting) and norms with unweighted mean give 48.6 %, so the cause is that Algorithm 1 fixes an unweighted mean over all 288 ranked tensors. Also added (checked in code and sweep result.json): the code's fixed lower density bound 0.4 makes all sparsities equal at p = 0.6 and inverts the order at p = 0.7.",
+   "hessian-inverse — trimmed the speculative sentence about the unported 'Ours 50% + 4bit GPTQ' experiment reusing the factor (the paper only says 'pruning is applied prior to quantization'); rest kept.",
+   "forward-activations — minor: the trace pass keeps L+1 = 33 hidden states and tangents (embedding output plus 32 blocks), not 32."
+  ]
+ }
+}

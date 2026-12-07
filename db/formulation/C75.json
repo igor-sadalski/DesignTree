@@ -1,0 +1,48 @@
+{
+  "id": "C75",
+  "short": "HWSP",
+  "author": "claude-harness",
+  "source": "removed/HWSP/paper_text.txt, Sec. 2.1-2.4 (Eq. 1-3, Theorem 2, Proposition 3)",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: calibration-free pruning in the Haar wavelet domain; because the transform is orthonormal, the paper ties top-k magnitude truncation to the weight-space Frobenius error and imposes an equal retention ratio on each of the four subbands.",
+    "quote": "retention ratio κ independently to each of the four",
+    "problem": "$\\min_{\\tilde C} \\|W - \\mathrm{iHWT}(\\tilde C)\\|_F \\;\\text{s.t.}\\; \\|\\tilde C_u\\|_0 \\le \\lfloor \\kappa L_u \\rfloor,\\; u \\in \\{LL, LH, HL, HH\\}$",
+    "variables": "the retained Haar coefficients of each weight matrix (sparsity lives in the wavelet domain, not in $W$)",
+    "objective": "Frobenius distance between original and reconstructed weight matrix (equal to the coefficient truncation error); no data",
+    "constraints": "retention ratio $\\kappa = 1 - s$ in each subband separately; no calibration data, no weight update",
+    "scope": "per layer (per subband)",
+    "problem_class": "transform-domain magnitude truncation",
+    "symbols": "HWT, iHWT: orthonormal 2D Haar transform over $2 \\times 2$ patches and its inverse; $\\tilde C_u$: kept coefficients of subband $u$; $L_u = mn/4$: subband size; $\\kappa$: retention ratio",
+    "problem_source": {
+      "status": "ours",
+      "equation": null,
+      "paper_latex": null,
+      "renamed": null,
+      "differences": "The paper writes no optimisation problem (no min / argmin / s.t. anywhere; the only 'objective' in the text is in the SparseLLM baseline description, and the k* of Proposition 3 is a target quota, not an argmin). HWSP is stated as a procedure: Eq. (1) [LL,(LH,HL,HH)] = HWT(W); Sec. 2.1 'retain the top-k_s coefficients ranked by absolute magnitude, setting all others to zero' with k_s = ⌊κ·L_s⌋ (Eq. 2, restated as Eq. 7 in Proposition 3); Eq. (3) W~ = iHWT([LL~,(LH~,HL~,HH~)]). Our objective ‖W - iHWT(C~)‖_F is our reading of Theorem 2 Eq. (6) ‖X~-X‖_F = ‖w~-w‖_2 and of Sec. 2.2 'Since HWT(·) is an orthogonal transform, the Frobenius norm of the reconstruction error between W and W~ equals the corresponding coefficient error in the wavelet domain'; note Theorem 2 is stated for top-k on the full coefficient vector w, so the per-subband form (one min over all four subbands) is ours, obtained by combining that identity with the per-subband counts of Eq. (2)/(7). Our constraint ‖C~_u‖_0 <= ⌊κ L_u⌋ is our l0 rewriting of the paper's exact retained count k_s = ⌊κ L_s⌋ (equality in the paper, inequality in ours). Symbols: our C~_u = the paper's pruned subbands, L_u = L_s, u = s, κ unchanged.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Apply the 2D Haar transform to each weight matrix, keep the largest-magnitude coefficients in each subband at the common retention ratio, and rebuild the dense weight with the inverse transform.",
+    "quote": "pruning retains the k coefficients with the largest",
+    "solver_class": "orthonormal transform + per-subband top-k",
+    "steps": [
+      "$[LL, (LH, HL, HH)] = \\mathrm{HWT}(W)$ by $2 \\times 2$ averaging and differencing (reflect-pad odd sizes: code)",
+      "In each subband keep the $k_u = \\lfloor \\kappa L_u \\rfloor$ largest $|C_u|$, zero the rest",
+      "$\\hat W = \\mathrm{iHWT}(\\hat C)$ (cropped back to the original shape after padding: code)"
+    ],
+    "exactness": "exact",
+    "gap": null
+  },
+  "note": "Our chain follows the released code rather than the paper's exact $k_u = \\lfloor \\kappa L_u \\rfloor$: it keeps every coefficient tied with the $k_u$-th largest magnitude (so slightly more can survive), keeps at least one coefficient per subband, and reflect-pads odd dimensions then crops the reconstruction (the official code does not crop). The paper mentions none of these.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "steps[0]/steps[2]: reflect padding and cropping marked (code); the paper does not mention them",
+      "note: replaced method commentary (optimality, ignores activations, dense rebuilt weight: not chain-vs-paper differences) with the true code differences: ties kept at the threshold, at least one coefficient per subband, reflect-pad + crop"
+    ]
+  }
+}

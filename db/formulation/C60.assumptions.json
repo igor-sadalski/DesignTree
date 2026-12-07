@@ -1,0 +1,150 @@
+{
+  "id": "C60",
+  "short": "UniPruning",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Composite energy replaces the budgeted problem",
+      "text": "Eq. 1 asks for the mask $M$ that minimises the calibration discrepancy of $f(x;W_0\\odot M)$ under one model-wide budget; UniPruning instead takes a critical point of $\\mathcal L_{\\mathrm{task}}(W)+\\tfrac{\\rho}{2}\\|\\Gamma-S(W)\\|_F^2+\\Omega(\\Gamma)$, where the loss is that of the dense trainable copy and sparsity enters only through $\\Omega$ on the saliency $\\Gamma$. It presumes that $|\\Gamma|$ at that point ranks weights as the budgeted problem would.",
+      "kind": "explicit",
+      "evidence": "the third term imposes a global sparsity objective via $\\Omega$, guiding the gradual gradient updates to $\\Gamma$ and $W$ with global feedback",
+      "consequence": "If the dense-copy loss and a regulariser on $\\Gamma$ say little about how the masked $W_0\\odot M$ behaves, the ranking optimises a quantity unrelated to the pruned model's loss and the mask is no better than its local anchor.",
+      "tree_id": "P1091"
+    },
+    {
+      "label": "Trained-copy saliency transfers to pretrained weights",
+      "text": "$S(W^n,X)$ is evaluated at Adam-updated linear weights and at activations collected under them, so $\\Gamma$ ranks the connections of a drifted model; the mask is then applied to the restored pretrained $W_0$ and unchanged non-linear parameters, presuming the ranking learned along the trajectory is also right for $W_0$.",
+      "kind": "explicit",
+      "evidence": "Because mask extraction is decoupled from training, the pretrained weights remain intact, which helps preserve performance without weight update.",
+      "consequence": "If the weights the loss made important on the trained copy matter only together with their drifted values, masking the frozen $W_0$ with that ranking keeps the wrong connections and the pruned model is worse than the trained copy suggested.",
+      "tree_id": "P1092"
+    },
+    {
+      "label": "Mask-only problem, kept weights frozen",
+      "text": "The decision variable is the binary mask alone, $\\tilde W=M\\odot W_0$, with no reconstruction, bias correction or fine-tuning of the surviving weights; a mask must therefore exist at 50 to 70 % unstructured sparsity whose survivors, at their pretrained values, keep the loss low.",
+      "kind": "explicit",
+      "evidence": "Pruning seeks a sparse variable $\\tilde W = M \\odot W_0$ that preserves accuracy while reducing compute and memory",
+      "consequence": "If high sparsity needs the kept weights to compensate, as SparseGPT's update does, the best mask of this problem is worse than a joint mask-and-weight solution at the same sparsity, as on two of six models in the paper's own 2:4 comparison with SparseGPT.",
+      "tree_id": "P490"
+    },
+    {
+      "label": "Stochastic RIA anchors the saliency",
+      "text": "$\\Gamma$ is pulled toward the local map $S_{ij}=\\big(|w_{ij}|/\\sum_{p\\in\\mathcal C_j}|w_{pj}|+|w_{ij}|/\\sum_{q\\in\\mathcal R_i}|w_{iq}|\\big)(\\bar x_j^2)^{0.35}$ over random column and row subsets, divided by its layer mean; the formulation takes this weight-and-activation score as the right prior for importance, which $\\Gamma$ only corrects.",
+      "kind": "explicit",
+      "evidence": "This map encodes the local significance of each weight based on its interaction with the input activations, assigning higher scores to connections associated with stronger or more frequently activated inputs.",
+      "consequence": "If the relative-importance score misranks weights (with magnitude as the anchor the paper's ablation reaches perplexity 428 at 60 % on Qwen2.5-7B), $\\Gamma$ inherits the misranking because nothing else in the energy says which individual weights matter.",
+      "tree_id": "Q1418"
+    },
+    {
+      "label": "Dense activations stand in for pruned ones",
+      "text": "Every local score $S_k$ weights its entries by $\\bar x_j^2$ collected from forward passes of the unpruned trained copy, and no mask is applied anywhere during the search. Each layer's ranking therefore presumes that its inputs after pruning resemble the dense inputs, although at the target sparsity every earlier layer is pruned too.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 computes $S(W^n,X)$ from inputs of the dense network (\"run $\\mathcal{C}$ once to collect inputs $X$\"), and the design collects $\\bar x_j^2$ in an eval pass of the unmasked trained copy; the mask $\\widehat M$ first appears at export, so no layer ever sees the activations of the pruned model.",
+      "consequence": "At the target sparsity the errors of pruned earlier layers shift the inputs of later layers, so channels whose activations change most are mis-weighted and the mask keeps weights that matter only in the dense network, the cross-layer dependency the paper says local metrics ignore and global feedback captures."
+    },
+    {
+      "label": "One ranking serves every sparsity",
+      "text": "The target sparsity $s$ never enters the search ($\\Omega=\\lambda L_1$ with a fixed $\\lambda=0.001$), and one sort of the final $|\\Gamma|$ gives the masks for all budgets; the masks at different sparsities are thereby presumed nested and each near-optimal for its own budget.",
+      "kind": "explicit",
+      "evidence": "Thus, a single training run suffices to generate pruning masks for any sparsity level",
+      "consequence": "If the weights to keep at 70 % are not a subset of those to keep at 50 %, the budget-agnostic ranking is a compromise and loses to a search run for the specific target sparsity."
+    },
+    {
+      "label": "Same sparsity in every linear layer",
+      "text": "This design (the official unstructured code) keeps the $\\mathrm{round}((1-s)n_k)$ largest $|\\Gamma_{k,ij}|$ in each linear layer separately, so every layer is pruned to the same $s$; the paper's global sort of $|\\Gamma^\\star|$ and its global controller that redistributes the budget across layers do not act here.",
+      "kind": "implicit",
+      "evidence": "implicit: the design keeps $\\mathrm{round}((1-s)n_k)$ of $|\\Gamma_k|$ per matrix instead of the paper's global sort (\"we sort $|\\Gamma^\\star|$ globally\"), which presumes that equal per-layer sparsity is adequate.",
+      "consequence": "If attention and MLP projections, or early and late blocks, tolerate very different sparsities, the uniform allocation removes critical weights in sensitive layers and any gain must come from the within-layer ranking alone.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Calibration loss stands for test loss",
+      "text": "The task loss $\\mathcal L_{\\mathrm{task}}(W)=\\frac{1}{|\\mathcal C|}\\sum_{x\\in\\mathcal C}\\ell(f(x;W))$ and the activation statistics in $S$ come from 128 random 2048-token C4 windows; lowering this loss and matching these statistics is presumed to preserve WikiText perplexity and zero-shot accuracy.",
+      "kind": "explicit",
+      "evidence": "A calibration set $\\mathcal{C}$ is typically used to guide the choice of $M$, ensuring that the pruned model behaves similarly to the dense model at the desired sparsity and structure.",
+      "consequence": "If the C4 windows miss what the evaluation texts need, both the loss-driven drift and the activation weighting favour weights for the calibration text and the pruned model degrades on the real benchmarks.",
+      "tree_id": "P1"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Weight drift carries loss feedback into saliency",
+      "text": "In this design $\\Gamma$ receives no loss gradient: the task loss reaches it only through $S(W^n)$ evaluated at the Adam-updated weights. The solver presumes that about 125 effective Adam updates at a peak rate of $10^{-4}$ (the last score is taken after 126 updates, the first of which has rate 0 in warm-up) move the weights enough to reorder the stochastic RIA scores toward loss-relevant connections.",
+      "kind": "explicit",
+      "evidence": "As optimization proceeds, entries that matter for the task loss grow in magnitude in $\\Gamma_t$, and unimportant ones are pushed toward zero.",
+      "consequence": "If the weights barely move, $\\Gamma$ is a time-average of stochastic RIA near $W_0$ (with $\\kappa=0.01$ the scores of the first half of the pass, when the weights have moved least, still carry about a third of $\\Gamma$'s weight) and UniPruning reduces to an averaged local metric without the claimed global feedback.",
+      "tree_id": "Q1421"
+    },
+    {
+      "label": "Dropping the alignment gradient is harmless",
+      "text": "Eq. 5 and Alg. 1 step $W$ along $g_{\\text{task}}+g_{\\text{align}}$ with $g_{\\text{align}}=\\rho\\nabla_W\\tfrac12\\|\\Gamma-S(W)\\|_F^2$, but the design computes $S$ without gradients, so $W$ follows the task loss alone and $Z_k\\leftarrow Z_k+\\kappa(S_k-\\Gamma_k)$ is the only coupling, from $W$ to $\\Gamma$. This one-way splitting is presumed to produce the same kind of saliency as the coupled dynamics.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 5 and Alg. 1 ($g_{\\text{align}}$) include $\\rho\\nabla_W\\tfrac12\\|\\Gamma-S(W)\\|_F^2$, but the design's $S$ is computed under no_grad and carries no gradient; the paper never says this term can be dropped.",
+      "consequence": "Without $g_{\\text{align}}$ neither $\\Omega$ nor $\\Gamma$ ever acts on $W$, so the trained copy never moves toward the sparse pattern and the 'global feedback' in $\\Gamma$ is the fine-tuning drift of an unpruned model rather than an adaptation to the mask.",
+      "tree_id": "Q1416"
+    },
+    {
+      "label": "Saliency settles within one 127-step pass",
+      "text": "With $\\kappa=0.01$ the dual update makes $\\Gamma$ roughly an exponential average of $S$ with a horizon of about 100 steps, and the run stops after $N-1=127$ updates over one epoch of 128 windows (13 warm-up steps, then linear decay to 0); the solver treats this last iterate as the stabilised $\\Gamma^\\star$.",
+      "kind": "explicit",
+      "evidence": "After the dynamics stabilizes, we treat the final map $\\Gamma^\\star$ as a data-driven ranking of connections.",
+      "consequence": "If $\\Gamma$ is still moving at step 127 (as an exponential average with $\\kappa=0.01$ started from 0, its weights sum to only about 0.72), the ranking depends on the number of steps $N$ and on $\\kappa$ rather than on a converged saliency, and a longer or shorter pass gives a different mask.",
+      "tree_id": "Q1421"
+    },
+    {
+      "label": "Convergence conditions of Theorem 1 hold",
+      "text": "Theorem 1 yields a critical point of Eq. 4 only if $\\mathcal L_{\\mathrm{task}}$ is Lipschitz-smooth and bounded below, $S$ is smooth with a Lipschitz Jacobian, $\\Omega$ is a fixed proper convex lower semicontinuous function and $\\alpha<2/(\\kappa(L_W+\\rho L_S^2))$. The design uses a non-smooth $S$ with fresh random subsets each step, a threshold that changes every step, Adam with a warm-up and decay schedule and no $g_{\\text{align}}$ step, and the appendix proof analyses $\\mathcal L(W_0\\odot M)$ rather than the trained copy.",
+      "kind": "explicit",
+      "evidence": "(i) $\\mathcal{L}_{\\text{task}}$ has Lipschitz continuous gradients and is bounded below, (ii) $S(W)$ is smooth with Lipschitz Jacobian, and (iii) $\\Omega$ is proper, convex, and lower semi-continuous.",
+      "consequence": "With a non-smooth random $S$, a moving threshold and an Adam schedule, the iterates need not approach any stationary point of Eq. 4, so the exported ranking has no optimality property beyond being a weighted average of local scores along the trajectory."
+    },
+    {
+      "label": "Single-window stochastic scores average out",
+      "text": "Each step recomputes $\\bar x_j^2$ from one 2048-token window under the current weights and redraws the random row and column subsets ($\\beta_s=0.2$), whereas Alg. 1 collects the inputs over all of $\\mathcal C$. The dual averaging over 127 steps is presumed to wash out this per-step noise, so that the final ranking reflects the calibration set rather than the draws.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 collects statistics once over the whole calibration set (\"For each layer, run $\\mathcal{C}$ once to collect inputs $X$.\"), but the design recomputes $\\bar x_j^2$ from one window and redraws the subsets every step; the exported ranking presumes that the $\\kappa$-average over 127 steps removes this noise, which the paper never discusses.",
+      "consequence": "If subset and window noise is large next to the true score differences at the pruning threshold, which weights survive near the cut is decided by random draws and window order, and runs with other seeds give different masks."
+    },
+    {
+      "label": "Hyper-parameters transfer across models and sparsities",
+      "text": "$\\kappa=0.01$, $\\lambda=0.001$, learning rate $10^{-4}$, $\\beta_s=0.2$, activation exponent $0.35$ and one pass of 128 windows are applied unchanged to LLaMA-7B at 50 % on 2048-token windows, a model and context length the paper never ran (its models are LLaMA2-13B, Qwen2.5, Llama-3.2 and DeepSeek-distill at 4096 tokens). The paper varies only $\\lambda$ (and switches $\\lambda$ and $\\rho$ off in one ablation), while $\\kappa$, $\\beta_s$ and the exponent appear only in the code.",
+      "kind": "explicit",
+      "evidence": "demonstrate the robustness of our framework under different configurations",
+      "consequence": "If the balance between weight drift, dual step and threshold is model-specific, LLaMA-7B gets a ranking that is either close to pure stochastic RIA or dominated by noisy drift, and the paper's gains need not carry over to it."
+    },
+    {
+      "label": "Accumulated clipped gradients act as momentum",
+      "text": "The weight trajectory that feeds $S$ is driven by $\\tilde G\\leftarrow\\min(1,c_{\\max}/\\|G\\|_2)\\,G$ with $G=\\tilde G+\\nabla\\mathcal L_{c_{n+1}}$, a running sum of all past window gradients clipped to norm 1 and then passed through Adam; this is presumed to act like a smoothed descent direction on the calibration loss.",
+      "kind": "implicit",
+      "evidence": "implicit: Algorithm 1 computes $g_{\\text{task}}\\gets\\nabla_W\\mathcal L_{\\text{task}}(W^n)$ afresh at every step, but the design (official code) never zeroes gradients, so each Adam step uses the clipped sum of all earlier window gradients, which presumes this stale sum still points downhill at the current weights.",
+      "consequence": "If the accumulated sum is dominated by early windows, the drift of $W$, and with it the loss feedback in $\\Gamma$, reflects the first batches rather than the calibration set and biases the ranking.",
+      "tree_id": "Q1420"
+    },
+    {
+      "label": "Quantile soft-threshold stands in for L1 prox",
+      "text": "$\\mathrm{Prox}_{\\lambda L_1}$ with a fixed $\\lambda=0.001$ is replaced by soft-thresholding $Z_k$ at the 0.001-quantile of $|Z_k|$ (estimated on $10^5$ sampled entries for large layers), which zeroes about 0.1 % of each layer's entries per step; this moving threshold is presumed to keep the within-layer order of $|\\Gamma_k|$ and leave the sparsification to the final top-k.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 7 and the reported $\\lambda L_1$ term with $\\lambda=0.001$ become, in the design's code, a soft threshold at the $\\lambda$-quantile of $|Z_k|$ that changes every step; the paper never states this substitution.",
+      "consequence": "Because the threshold removes only the bottom 0.1 %, the global sparsity term is nearly inactive; if separating weights near the cut needed that pressure, the final top-k on an almost unregularised $\\Gamma$ does not provide it.",
+      "tree_id": "Q1417"
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Dense activations stand in for pruned ones — accepted (formulation, implicit). Alg. 1 collects X 'once' from C before any mask exists, code.py collects x2 in an eval pass of the unmasked trained copy and applies the mask only at export; Sec. 1 itself blames local metrics for 'ignored cross-layer dependencies'. Distinct from 'Composite energy', which is about the dense-copy loss term, not the activation weighting in S. Formulation side now has 8."
+    ],
+    "relabelled": [
+      "Same sparsity in every linear layer — explicit -> implicit. The quoted Sec. 3 line only lists 'a global or per-layer budget' as options; UniPruning itself says 'we sort $|\\Gamma^\\star|$ globally' and promises a 'global controller', while the per-matrix top-k comes only from the official code (extract_mask_mixed by_layer). Text kept, tree_id Q1 kept (C1 defines Q1 as equal per-layer sparsity).",
+      "Dropping the alignment gradient is harmless — explicit -> implicit, text and consequence reworded. Eq. 5 and Alg. 1 include $g_{align}$; the quoted line 'without constraining the weights' does not say the term can be dropped or that the one-way scheme reaches a critical point. Consequence now states the pruning effect (Omega/Gamma never act on W) and the Theorem-1 point moved to the Theorem 1 item. Q1416 kept.",
+      "Single-window stochastic scores average out — explicit -> implicit, text reworded. The quoted ablation sentence says randomness helps ('mitigate biases ... enhance exploration'), not that dual averaging removes it; Alg. 1 collects X once over all of C, and one window per step comes from code.py. Took over the 'other seeds' clause from the settles item.",
+      "Weight drift carries loss feedback into saliency — text reworded, tree_id Q1421 added. code.py computes S at step k before that step's Adam update, so the last score (k = 126) sees 126 updates and step 0 has lr 0: about 125 effective updates, not 127. Added the EMA share: at kappa = 0.01 the first 64 scores carry about 35 % of Gamma's weight (warm-up alone only about 5 %, so the skeptic's 'large share' for warm-up scores was overstated and not used). Q1421 also stays on the settles item, since it states both halves (one Adam pass drives the trajectory; export after N-1 updates).",
+      "Saliency settles within one 127-step pass — consequence reworded: stresses the dependence on N and kappa (EMA weights sum to 1 - 0.99^127 = 0.72) and drops the 'other seeds' clause, now in the single-window item. Kind and evidence kept.",
+      "Convergence conditions of Theorem 1 hold — consequence reworded to the effect on the mask (no stationary point, the ranking is only a weighted average of local scores); text adds that the design has no $g_{align}$ step. Evidence (the verbatim theorem conditions) kept.",
+      "Hyper-parameters transfer across models and sparsities — evidence replaced by the sentence that asserts robustness (Hyperparameter Analysis) instead of the Limitations admission; text made design-specific: LLaMA-7B and 2048-token windows are outside the paper ('For all LLMs, we fix the context length to 4096'), kappa, beta_s and 0.35 appear only in the code, and the paper varies only lambda (plus the lambda/rho ablation table).",
+      "Accumulated clipped gradients act as momentum — 'rescaled to norm 1' changed to 'clipped to norm 1' (clip_grad_norm_ rescales only when the norm exceeds 1). Otherwise kept as the skeptic advised.",
+      "Kept unchanged as the skeptic advised, checked against the paper: Composite energy (verbatim, P1091), Trained-copy saliency (verbatim, P1092), Mask-only problem (verbatim; 2:4 table has SparseGPT ahead on Qwen2.5-7B 8.42 vs 10.86 and LLaMA-3.2-3B 20.19 vs 21.20; P490 on inherited node 34.0), Stochastic RIA anchors (verbatim; magnitude 428.56 at 60 % in tab:wmetric; Q1418), One ranking serves every sparsity (verbatim), Calibration loss (verbatim, P1 on node 34.0), Quantile soft-threshold (no 'quantile' in the paper; Q1417)."
+    ]
+  }
+}

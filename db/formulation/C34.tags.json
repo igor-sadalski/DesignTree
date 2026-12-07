@@ -1,0 +1,18 @@
+{
+ "id": "C34",
+ "short": "ProxSparse",
+ "competes": [
+  "2:4 groups"
+ ],
+ "optimiser": [
+  "gradient training"
+ ],
+ "output": "mask only",
+ "how": "In every row, 2 of each 4 consecutive weights are zeroed. The kept weights keep their dense values.",
+ "notes": {
+  "competes": "",
+  "solver_class": "proximal gradient"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

@@ -1,0 +1,137 @@
+{
+  "id": "C59",
+  "short": "Thanos",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer output error measures quality",
+      "text": "Per linear layer, the unweighted squared Frobenius error $\\|(\\widehat W - W)X\\|_F^2$ between dense and pruned outputs on calibration inputs stands in for the model's loss increase, so every output channel and every token counts the same.",
+      "kind": "explicit",
+      "evidence": "In such a setup we aim to minimize the difference between the output of linear layer before and after pruning",
+      "consequence": "If the loss is far more sensitive to some output channels or tokens than to others, a layer with small output error can still raise perplexity sharply.",
+      "tree_id": "P5"
+    },
+    {
+      "label": "Layers pruned as independent subproblems",
+      "text": "The model-level problem is split into one Eq. 2 per linear layer, each solved on its own; errors of different layers are presumed not to interact or compound through the network.",
+      "kind": "explicit",
+      "evidence": "Post-training compression typically breaks down the task of compressing the entire model into smaller, layer-wise sub-problems.",
+      "consequence": "If layer errors interact or amplify downstream, the stitched model loses far more than the sum of the small per-layer errors suggests.",
+      "tree_id": "P4"
+    },
+    {
+      "label": "C4 calibration represents evaluation text",
+      "text": "The inputs $X$ of Eq. 2 are activations of 128 sequences from the C4 training set; matching the dense layer outputs on them is taken to match them on WikiText-2 and the seven zero-shot tasks.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 5.1 builds $X$ from 128 C4 training sequences while quality is judged by WikiText-2 perplexity and zero-shot accuracy; the paper never argues that preserving layer outputs on C4 preserves them on those distributions.",
+      "consequence": "If the calibration text misses features that matter at test time, Eq. 2 is minimised for the wrong inputs and the pruned model degrades on the real evaluation.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Re-fitting kept weights is beneficial",
+      "text": "The formulation treats every kept weight as a free variable (only the masked entries are forced to zero), so the best pruned layer is the least-squares re-fit to the dense outputs on the calibration inputs rather than the original weights.",
+      "kind": "explicit",
+      "evidence": "So, the weight matrix $\\widehat{W}$ is constructed by removal some weights from $W$ and adjusting all remaining (non-pruned) weights to minimize the objective",
+      "consequence": "Kept weights can move far along directions that $XX^\\top$ barely constrains, so the re-fit lowers calibration error yet hurts other inputs; the paper itself notes that update-free Wanda stays more robust for unstructured LLaMA-2/3."
+    },
+    {
+      "label": "Same sparsity in every linear layer",
+      "text": "Every linear layer of every block is pruned to the same ratio $p$ ($\\|M\\|_F^2=\\lfloor pcb\\rfloor$ per layer); how sparsity is shared between layers is not a decision variable of Eq. 2.",
+      "kind": "explicit",
+      "evidence": "So, every linear layer is pruned independently of each other by the same procedure to the same level of sparsity.",
+      "consequence": "If some layers are far more sensitive than others, a uniform 50 % leaves accuracy on the table compared with a non-uniform allocation at the same overall sparsity.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Optimised dense model, no retraining",
+      "text": "The input is a pre-trained, well-optimised model plus a small unlabelled calibration set; the pruned model is never fine-tuned, so the one-shot layer-wise objective is the whole problem.",
+      "kind": "explicit",
+      "evidence": "Post-training pruning refers to the practical scenario where a pre-trained and optimized model is provided, along with a small set of calibration data.",
+      "consequence": "If the dense weights are poorly optimised or fine-tuning is affordable, the mask that best preserves local outputs is not necessarily the one that ends up best after training.",
+      "tree_id": "O1"
+    },
+    {
+      "label": "Dense model at a stationary point",
+      "text": "For Eq. 2 to stand for the model's loss increase, the pre-trained weights must sit at or near a stationary point of the calibration loss, so its first-order term vanishes. The paper states this in its OBS derivation, but applies it to the layer error $g(\\delta)=\\|\\delta X\\|_2^2$, which is exactly quadratic, so there it holds trivially.",
+      "kind": "explicit",
+      "evidence": "We assume that weights of the network are pre-trained well enough, so we are at a local optimum (or near the local optimum)",
+      "consequence": "If the dense model is not stationary on the calibration loss, the first-order loss change that Eq. 2 omits can dominate, so a mask with small output error can still raise perplexity.",
+      "tree_id": "P3"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Wanda-scored mask near joint optimum",
+      "text": "The mask is picked by $|W_{ij}|\\,\\|X_{j:}\\|_2$, which is exact only for removing one weight with no compensation and ignores the off-diagonal entries of $XX^\\top$; the weights it marks are presumed near-best for joint removal followed by the full-$H$ update, replacing the $\\binom{b}{s}$ subset search.",
+      "kind": "explicit",
+      "evidence": "Even though Wanda does not modify weights throughout the process, we can still perform weight updates after the pruning step, resulting in a solution that is incrementally closer to optimal.",
+      "consequence": "If correlated inputs make some low-score weights expensive to remove together and some higher-score ones cheap to compensate, the fixed mask is far from the joint optimum and the exact update cannot repair it (SparseGPT's OBS-scored mask often wins zero-shot in unstructured sparsity).",
+      "tree_id": "Q1387"
+    },
+    {
+      "label": "Global residual mask tracks updates",
+      "text": "At each block, one layer-wide threshold over all rows and remaining columns marks the $r$ still-to-remove lowest $|W_{ij}|\\,\\|X_{j:}\\|_2$ of the updated suffix $W_{:,j_1:b}$, but only the marks inside the current block are pruned; this is assumed to spread the layer budget well over blocks and rows as weights change.",
+      "kind": "explicit",
+      "evidence": "Consequently, this algorithm is not restricted to local block-wise or row-wise sparsity patterns, enabling effective handling of weight adjustments throughout pruning.",
+      "consequence": "The current block's share of the remaining budget is decided from scores of later columns before later compensation changes them, so blocks can be over- or under-pruned, and whatever is left must be removed inside the last block, which has no columns to its right to compensate.",
+      "tree_id": "Q1388"
+    },
+    {
+      "label": "Suffix-only block compensation loses little",
+      "text": "Each block's removals are compensated only by the columns from that block to the end, with one inverse $(H_{j_1:b,\\,j_1:b})^{-1}$ shared by all rows, never by columns already processed; the block width $B$ (128 in the paper) is assumed to barely matter.",
+      "kind": "explicit",
+      "evidence": "This relatively small block size was chosen because we observed a minimal impact on perplexity with varying \\( B \\) values in the unstructured sparsity setting.",
+      "consequence": "Late blocks are pruned with few columns left to absorb their error, so the result is worse than an exact per-row least-squares re-fit of the same mask, and the TinyLlama-based choice of $B$ may not hold on other models.",
+      "tree_id": "Q1386"
+    },
+    {
+      "label": "Compensation into later-pruned weights is harmless",
+      "text": "Each block's update $-u\\widehat R^{-1}R$ spreads the removal error over the whole suffix $W_{i,j_1:b}$, including weights that a later block will zero (many already marked by the current global residual mask $\\widehat M$). The scheme presumes that little of this compensation is lost when those weights are removed later.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 line 15 ($W_{i,j_1:b}\\leftarrow w-u\\widehat R^{-1}R$) and the code's `W[rows, i1:] -= R lambda` force to zero only the current block's indices $q_1,\\dots,q_s$; later marked entries stay free in Eq. 10, and App. D ('Pruning in a block-wise manner') only says the in-block and off-block communication propagate pruning effects 'efficiently'.",
+      "consequence": "Error pushed into weights that a later block removes is thrown away and must be re-compensated by an ever shorter suffix, so the final layer error exceeds the least-squares optimum for the final mask, more so at high sparsity."
+    },
+    {
+      "label": "Pruned-prefix inputs are the right target",
+      "text": "Decoder blocks are pruned in order and each block's layer inputs $X$ are recomputed through the already pruned earlier blocks; matching the dense layer $WX$ on these drifted inputs is assumed to be the right per-layer target.",
+      "kind": "explicit",
+      "evidence": "As soon as all linear layers of the block are pruned, we make a second forward pass through the pruned block to compute the modified input for the next block.",
+      "consequence": "The target $WX$ is the dense layer applied to already corrupted inputs, not the dense model's own activations, so upstream error is carried forward rather than corrected and can compound with depth.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Gram sub-blocks invertible and well conditioned",
+      "text": "Every update needs $(H_{j_1:b,\\,j_1:b})^{-1}$ and its $s\\times s$ block $\\widehat R$ to be invertible and well conditioned; the paper takes $H=2XX^\\top$ to be positive definite (Alg. 1 has no damping), while the code adds 1 % mean-diagonal damping and guards dead channels.",
+      "kind": "explicit",
+      "evidence": "Let us assume the Hessian matrix $H$ to be invertible.",
+      "consequence": "With dead or nearly collinear input channels, $\\widehat R$ is close to singular and $-u\\widehat R^{-1}R$ makes huge weight changes; damping prevents this but biases the update away from the exact solution of Eq. 10.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "128 calibration sequences suffice",
+      "text": "$H$ and the norms $\\|X_{j:}\\|_2$ are estimated from 128 C4 sequences (2048 tokens each in the code), assumed enough for a reliable $b\\times b$ second-moment matrix in every layer of models up to 70B parameters.",
+      "kind": "explicit",
+      "evidence": "our study primarily focuses on data-aware techniques, as they strike a better balance between sparsity and performance, even with limited calibration data.",
+      "consequence": "If the token count is too small relative to $b$, $H$ is noisy or rank-deficient and the exact multi-weight update fits calibration noise, so the pruned layer generalises worse."
+    },
+    {
+      "label": "Native column order is good enough",
+      "text": "Unstructured Thanos walks the column blocks from left to right in the layer's given input order, so which channels get the most columns to their right for compensation is fixed by index, not by importance.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 loops $j_1 = 1, B, 2B, \\dots$ over the unpermuted columns; column and row permutations appear only in the structured and $n{:}m$ variants, and the paper never discusses ordering for unstructured pruning.",
+      "consequence": "If important input channels sit at the right end, their removals are compensated by few remaining columns, so error concentrates on them."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Compensation into later-pruned weights is harmless — Alg. 1 line 15 and the code (`W[r1:r2, i1:] -= bmm(R, lambdas)`, then `W1[mask] = 0` only for the current block) update the whole suffix but force only the current block's indices to zero, so compensation flows into weights removed in later blocks; the paper never discusses this (App. D only says effects are propagated 'efficiently'), hence implicit."
+    ],
+    "relabelled": [
+      "Dense weights at a local optimum -> Dense model at a stationary point — the quote (App. C, OBS derivation) is applied to $g(\\delta)=\\|\\delta X\\|_2^2$, which is exactly quadratic, so the gradient and cubic terms vanish trivially and Eq. 10 is the exact row minimiser; the assumption only bites one level up (P3, network calibration loss). Text reworded, kept explicit with the same quote; small-change clause dropped because it is P2 and does not apply to $g$.",
+      "Global residual mask tracks updates (label kept, text and consequence reworded) — Alg. 1 updates every row over $W_{i,j_1:b}$ and the code over `W[rows, i1:]`, so every suffix column has received all earlier blocks' updates when scored; the draft's 'freshly compensated vs not-yet-updated' risk was false. The real risks are the budget split decided from pre-compensation scores and the leftover forced into the last block.",
+      "Native column order is good enough (consequence trimmed) — removed the 'last block absorbs leftover budget' clause, now stated in the reworded global-residual-mask item, to avoid duplication."
+    ]
+  }
+}

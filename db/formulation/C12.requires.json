@@ -1,0 +1,106 @@
+{
+  "id": "C12",
+  "short": "Pruner-Zero",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: the dense model's gradients are computed once as a pruning statistic and weights are never updated; the LoRA fine-tuning ($r=8$, C4, 1 GPU, 12 h) in Sec. 4.5 is a separate post-hoc experiment, not part of the method.",
+    "evidence": "achieve SOTA performance without retraining or weight update for LLMs"
+  },
+  "quantities": [
+    {
+      "tag": "search",
+      "where": "solution",
+      "detail": "Genetic programming over symbolic metric trees of depth 3-5 with leaves $W$, $G$, $\\|X\\|_2$ and 17 unary/binary operations (13 unary, 4 binary): initial population 50, then 300 iterations, each drawing two parents from the top-10 by tournament, applying subtree crossover, node mutation ($p=0.5$) and opposing-operation simplification, resampling a random tree if the child is equivalent to a parent, scoring the single offspring by a full pruned-model perplexity and removing the worst tree. Run once, offline, to discover the metric; only the winning tree (data/best_tree.json) is released, and our port applies only that tree.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "The evolutionary search starts with an initial population of 50 and 300 iterations. The depth of symbolic trees ranges from 3 to 5. Tournament selection utilizes a top-$K$ parameter of 10, selecting two parent symbolic pruning metrics from the 10 best-performing candidates. The mutation probability is set to 0.5."
+    },
+    {
+      "tag": "model-evaluation-loop",
+      "where": "both",
+      "detail": "The formulation's objective and the GP fitness: prune the model to 50 % unstructured sparsity with the candidate metric (Wanda's loop, no weight update) and evaluate WikiText-2 perplexity, under 5 min per candidate, for every one of the 50 initial trees and 300 offspring (about 350 prune+evaluate runs). The paper says only \"WikiText2 dataset\" for the fitness; the released eval_ppl reads the WikiText-2 test file and the GP driver is not released, so the fitness is most likely test-split perplexity. The introduction names LLaMA-7B as the fitness model, while the overview figure caption, Sec. 3 and Sec. 4.1 name LLaMA-2-7B. Our port runs a single final perplexity evaluation only, outside any loop.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "Fitness is measured by the perplexity of the pruned model, specifically the LLaMA-2-7B model under 50\\% sparsity. ... it only takes less than 5 minutes to perform the post-training pruning evaluation"
+    },
+    {
+      "tag": "gradients",
+      "where": "both",
+      "detail": "128 forward+backward passes of the dense fp16 model (batch 1, one per 2048-token WikiText-2 train window, seed 0), because the per-window gradients are squared before summing: $\\|G_{:,i,j}\\|_2=(\\sum_n (100\\,G^{(n)}_{ij})^2)^{1/2}$, accumulated in fp32 and rounded to fp16 per linear layer (official lib/gradient_computation.py; our harness/grads.py, kind grad_l2, same values), computed once and reused for every layer and sparsity; the only non-cheap quantity the deployed metric needs. Memory: full-model autograd with weight gradients of all linear layers.",
+      "cost": "moderate",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "we collect and preprocess gradient information using $128$ calibration samples and archive it locally ... gradients are pre-computed offline"
+    },
+    {
+      "tag": "extra-data",
+      "where": "both",
+      "detail": "The fitness corpus is data beyond calibration: every GP candidate (about 350) is ranked by the pruned model's WikiText-2 perplexity, and since the released eval_ppl reads the WikiText-2 test file, the metric is effectively selected on the evaluation benchmark. The official pipeline also uses two calibration sets: 128 WikiText-2 train windows for the gradients and 128 C4 windows for Wanda's activation loop. Our port uses no evaluation data inside any loop; its score needs only the 128 WikiText-2 train windows for gradients, and the C4 loop the harness runs is unused by the score. The compute cost is counted under model-evaluation-loop.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "Subsequently, evaluation is conducted on the LLaMA-2-7B using the WikiText2 dataset, with perplexity serving as the fitness metric."
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Wanda's calibration forward pass yielding each linear layer's input $X$ through forward hooks on all linears of a decoder block in one block forward. $X$ is one of the three search-space inputs, and the paper says the search phase needs activations, so the GP recomputes them in every candidate's fitness run (about 350 times). The official loop draws them from 128 C4 windows x 2048 tokens although the paper names WikiText2, and passes $X$ to the tree evaluator, which the winning tree $|W|^2\\,\\sigma(|G|)$ ignores. Our harness's prune_calibrated loop still runs this forward, but code.py's score never reads $X$.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": false,
+      "evidence": "Consequently, during the search phase, only activation and weight are required ... we use WikiText2 to estimate input statistics like Gradients (G) and Activations (X)"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Wanda's framework, as in the official lib/prune.py prune_pruner_zero, processes decoder blocks in forward order: after zeroing block $b$ it reruns the block on the 128 C4 windows and swaps inps and outs, so block $b+1$'s $X$ statistic comes from the already-pruned stream. This matters for every GP candidate that reads $X$, whose fitness depends on the pruned-stream activations. The deployed $w^2\\sigma(\\|G\\|_2)$ is order-independent, so the port could prune blocks in any order; our harness's prune_calibrated loop still runs the sequential loop, but the score ignores it.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "All our implementations are based on Wanda's framework, providing a robust and consistent basis for evaluating the effectiveness of the various pruning strategies. (implicit: the official prune_pruner_zero reruns each pruned block and swaps inps, outs)"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "Per-input-channel mean squared norm $\\|X_{:,j}\\|_2^2/N$ over the $N=128$ calibration windows (Wanda's scaler_row, with no square root in the official engine call, although the paper writes $\\|X\\|_2$; shape $(1,d_{in})$ broadcast over rows). It is a leaf of every candidate tree during the GP; the deployed Pruner-Zero tree does not read it.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "Our search space comprises three specific input types: activations (X), gradients (G), and weights (W). ... Typically, the norm of activation $||X||_2$ is utilized for computation to address this discrepancy."
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Closed-form score per weight: $s_{ij}=|w_{ij}|^2\\,\\sigma(\\|G_{:,i,j}\\|_2)$ with $\\sigma$ = min-max scaling over the whole weight matrix (one min and one max per layer), evaluated in fp32, then per-output-row ranking that zeroes the $\\lfloor s\\,d_{in}\\rfloor$ lowest scores (or $n$ of every $m$ consecutive inputs for n:m) by stable sort; kept weights unchanged, no weight update. Elementwise, once per layer.",
+      "cost": "cheap",
+      "scope": "per weight",
+      "chain_uses": true,
+      "evidence": "$\\text{Pruner-Zero}= \\left|\\left|W\\right|\\times \\left|W\\right|\\right| \\times \\sigma(|G|)$ ... where $(\\sigma)$ represents the min-max scaling function; code: official_metric, mms (GROUP = \"row\")"
+    }
+  ],
+  "data": {
+    "calibration": "Paper: 128 WikiText-2 samples to estimate gradients (and activations) ('we chose 128 as the calibration size to ensure alignment with Wanda'); official code and our chain: 128 x 2048-token WikiText-2 train windows (seed 0) for the offline gradient pre-pass, plus Wanda's 128 x 2048 C4 windows for the pruning forward loop, which the deployed score never reads.",
+    "beyond_calibration": "WikiText-2 perplexity of the pruned LLaMA-2-7B as the fitness of every candidate metric inside the GP search (the paper says only 'WikiText2 dataset'; the released eval_ppl reads the test file, so most likely selection on the test split); nothing beyond the calibration windows for the deployed metric."
+  },
+  "harness_summary": "To run the deployed Pruner-Zero metric a harness needs 128 batch-1 forward+backward passes of the dense model on WikiText-2 windows yielding per-weight $\\ell_2$ gradient norms for every linear layer, then a cheap per-weight score $w^2\\,\\sigma(\\|G\\|_2)$ with layer-wise min-max scaling and per-row top-k (no activations, no Hessian, no weight update, no training); reproducing the paper's metric search additionally needs a GP loop over expression trees whose fitness is a full WikiText-2 perplexity evaluation of the pruned LLaMA-2-7B per candidate (about 350 prune+evaluate runs), the WikiText-2 fitness corpus, and Wanda's sequential pruned-stream forward loop with activation norms for candidates that read $X$.",
+  "review": {
+    "dropped": [],
+    "added": [
+      "extra-data — skeptic right: the overview figure caption states 'evaluation is conducted on the LLaMA-2-7B using the WikiText2 dataset, with perplexity serving as the fitness metric', and the released lib/eval.py eval_ppl loads data/wikitext2_test, so about 350 candidates are ranked on held-out evaluation text; the official run also uses two calibration sets (WikiText-2 train for gradients, C4 in prune_pruner_zero). Where both (the formulation's objective is this perplexity), cheap, chain_uses false (our score reads only the 128 WikiText-2 train windows).",
+      "sequential-propagation — skeptic right: the official prune_pruner_zero reruns each pruned block and swaps inps, outs (Wanda's loop), so X-dependent GP candidates see pruned-stream activations; the deployed tree ignores X, so where solution, chain_uses false, scope whole model (the convention of the other final records). The draft's 'no sequential propagation needed' was true only for the deployed metric and is now stated that way."
+    ],
+    "changed": [
+      "model-evaluation-loop — detail only: 'selection is on the test split' is now marked as inferred (the paper says only 'WikiText2 dataset', the released eval_ppl reads the test file, the GP driver is not released: gptree.py only evaluates trees, its mutation()/crossover() are docstring stubs). The skeptic placed the LLaMA-7B mention in Sec. 3; it is in the introduction (line 75), while Sec. 3 and Sec. 4.1 say LLaMA-2-7B. Fixed accordingly.",
+      "gradients — detail only: 128 batch-1 forward+backward passes (official gradient_computation.py calls loss.backward per window and squares each scaled gradient before summing), sqrt rounded to fp16, and 'non-cheap' instead of 'expensive' to match the moderate rating. Tag, where, cost, scope and evidence unchanged.",
+      "forward-activations — where formulation -> both, scope per layer -> per block (as in C11): the paper says 'during the search phase, only activation and weight are required', so every fitness run recomputes X; evidence replaced with that fragment plus the WikiText2 statistics sentence; detail notes the official loop uses C4 windows. chain_uses stays false (code.py never reads X).",
+      "activation-norms — where formulation -> both (GP candidates use the X leaf during the search); detail corrected to the official X = scaler_row = $\\|X_{:,j}\\|_2^2/N$ with no square root (lib/layerwrapper.py, prune_pruner_zero), unlike Wanda's metric and the paper's $\\|X\\|_2$.",
+      "other — evidence only: the 'Eq. 2:' label and mixed prose removed, now the verbatim Eq. 2 fragment and the min-max sentence plus 'code: official_metric, mms (GROUP = \"row\")'. Unlike the skeptic's fix, the equation keeps its $...$ delimiters, because the brief requires inline KaTeX and C11 quotes equations the same way.",
+      "search — kept as the skeptic advised; detail now also states the one-offspring-per-iteration, equivalence-resample and remove-worst steps of Alg. 1 and that only data/best_tree.json is released.",
+      "data.beyond_calibration and harness_summary — test-split selection marked as inferred; harness_summary now names the 128 batch-1 backward passes, the WikiText-2 fitness corpus and Wanda's sequential pruned-stream loop for X-dependent candidates."
+    ]
+  }
+}

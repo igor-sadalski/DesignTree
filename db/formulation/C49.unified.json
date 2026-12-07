@@ -1,0 +1,15 @@
+{
+ "problem": "per row: $\\min_{\\hat w_i} (w_i - \\hat w_i)H(w_i - \\hat w_i)^\\top$ s.t. $\\hat w_{i,\\mathcal P_i} = 0$ ($\\mathcal P_i$ from another pruner)",
+ "inputs": "$W$; $H$; pruned sets $\\mathcal P_i$ from another pruner",
+ "output": "$\\hat w_i$ per row",
+ "assembly": "$\\hat w_i$ as solved (zero on $\\mathcal P_i$)",
+ "kind": "mask + updated kept weights",
+ "base_pruner": "any mask",
+ "same_problem_as": "OBR",
+ "score": "$\\sum_\\ell \\|\\Delta W_\\ell X_\\ell\\|_F^2$ ($= \\sum_{\\ell,i} \\Delta w_{\\ell,i}H_\\ell\\Delta w_{\\ell,i}^\\top$)",
+ "score_variables": "rows $\\hat w_{\\ell,i}$",
+ "score_constraints": "$\\hat w_{\\ell,i,\\mathcal P_i} = 0$; $\\mathcal P_i$ fixed by another pruner",
+ "removed": null,
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

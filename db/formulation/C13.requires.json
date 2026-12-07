@@ -1,0 +1,71 @@
+{
+  "id": "C13",
+  "short": "RI",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "no gradient-based training: a closed-form weight score (Eq. 2) and a layer-wide top-k mask per linear layer, kept weights unchanged, no fine-tuning, no weight reconstruction (the App. D 'RIA+rec' variant is explicitly not employed in the main text)",
+    "evidence": "doesnotneedadditionalfine-tuningorretraining (the PDF text drops the spaces); also Sec. 3.1: and does not need end-to-end fine-tuning"
+  },
+  "quantities": [
+    {
+      "tag": "search",
+      "where": "solution",
+      "detail": "Channel permutation for N:M sparsity only (paper Sec. 4, not ported): per weight matrix, sort input channels by their column score sum and deal them into blocks (step 1), then for each of the m in-block positions solve an exact linear sum assignment (Hungarian) on a K x K retained-score matrix (step 2, 'LSA'); 6-15 s per 4096-8192 square matrix, about 1 h for 13B and under 2 h for 70B. Our chain prunes unstructured with cp=None, so channel_permutation/_lsa in code.py are never reached.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "The refining process can be formulated as a linear sum assignment (LSA) problem, which can be efficiently solved by the Hungarian algorithm (Kuhn, 1955). ... permutation can be efficiently scaled to LLMs with over 70B parameters within 2 hours"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Formulation: Eq. 1 measures the mask error on the layer inputs X, so evaluating the stated objective needs one calibration forward pass per linear layer. Solution: only the paper's full RIA metric (Eq. 3) needs the pass, to read the input activations of every linear layer on 128 x 2048-token C4 samples; the RI ablation ported as C13 never computes it (CALIBRATION = False -> prune_core.prune_weights_only, prune_s = 0.41 s on LLaMA-7B).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "SparseGPT, Wanda, and RIA all require calibration data for obtaining either input activations or the Hessian matrix. ... Weemploy128samplesfromtheC4dataset(Raffeletal.,2019)forallmodels, and each sample contains 2048 tokens"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Paper's full RIA metric only (Eq. 3, not ported): per-input-channel l2 norms of the layer inputs over the calibration tokens, raised to the power a = 0.5 and multiplied into the RI score (code: metric, sqrt(stats['sqnorm']) ** A). Wanda-type statistic, accumulated once per linear layer.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "Built upon Equation 2, for each element W , RIA further combines ℓ -norm of activations ||X || ... where a power factor a is introduced to control the strength of activations. Our empirical results in Figure 9 show that a = 0.5 works generally well for different LLMs."
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Only when the activation factor of RIA is used (not ported): the paper frames PTP as pruning layer by layer recursively, so decoder blocks are processed in order and each block's inputs come from the already-pruned preceding blocks (Wanda-style pass). For the RI ablation the mask of a layer depends only on its own dense weights, so layers are independent and no ordering is needed.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": false,
+      "evidence": "minimizing the discrepancy square error between the dense and pruned model layer-by-layer recursively"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Weight-only statistics of each linear layer's dense weight, once per layer: column sums c_j = sum_p |W_pj| and row sums r_i = sum_q |W_iq| of |W|, the score RI_ij = |W_ij|/c_j + |W_ij|/r_i in the weight's native fp16, and one layer-wide sort of the flattened scores to take the threshold at index floor(s n_k) (prune S <= thresh). On N:M cells the mask is instead the n lowest of every m consecutive inputs per row (code: nm_mask); not run here, since the only C13 result is unstructured 50 %. No calibration data, no forward pass, no weight update; this is everything our port computes.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "sums over the absolute values of the weights in input channel j, and similarly ... distinguishing feature of Relative Importance is its reliance solely on weight information; code: relative_importance, official_mask"
+    }
+  ],
+  "data": {
+    "calibration": "paper (RIA, Eq. 3): 128 samples x 2048 tokens from C4 for the activation norms; our chain (RI): none, CALIBRATION = False, no windows are loaded and no forward pass is run",
+    "beyond_calibration": null
+  },
+  "harness_summary": "To run C13 (RI) a harness only needs each linear layer's dense weight matrix: row and column l1 sums of |W|, the RI score and a layer-wide sort for the top-k mask, with no calibration data, forward pass, Hessian, gradients or training; the paper's full RIA additionally needs one calibration forward pass for per-input-channel activation norms (Wanda-type), and its N:M variant a per-layer Hungarian channel permutation.",
+  "note": "The App. D 'RIA+rec' variant adds SparseGPT-style closed-form weight reconstruction (layer Gram matrix and its inverse), but the paper states 'we have chosen not to employ this weight reconstruction approach in our' maintext, so it is not listed as a requirement of the design. The formulation (Eq. 1) is evaluated on calibration inputs X; the RI solution ignores X entirely, which is why forward-activations is tagged 'both' with chain_uses false. The code.py docstring line saying run.py still sends RI through prune_lib.prune_calibrated (128 C4 windows) is stale: CALIBRATION = False routes it to prune_core.prune_weights_only in prune_bench.py, and the run logs prune_s = 0.41 s. Channel permutation (search) is only ever paired with Magnitude/Wanda/SparseGPT/RIA in the paper (Table 4), never with the RI row of Table 2, so it is listed as a full-paper-method item only.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "other — evidence fragment 'elimi-nating the need for calibration data' is not contiguous in paper_text.txt (figure labels 'Sparsity nsamples' sit between 'elimi-' on line 368 and 'nating' on line 369); replaced by the verbatim 'distinguishing feature of Relative Importance is its reliance solely on weight information' (lines 367-368); detail now also names the N:M branch (code: nm_mask), not run since the only C13 result is unstructured sp50"
+    ]
+  }
+}

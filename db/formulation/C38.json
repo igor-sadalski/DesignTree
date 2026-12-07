@@ -1,0 +1,48 @@
+{
+  "id": "C38",
+  "short": "Sparsity-Whisperer",
+  "author": "claude-harness",
+  "source": "papers/Sparsity-Whisperer/arxiv_text.tex, Sec. 3.3 Whisper, App. Difference preservation objective and Regularizing H_Delta",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Layer-wise sparse reconstruction whose target is preserving the layer's pairwise output differences, lightly mixed with the standard output reconstruction; used on MLP up and gate projections, plain SparseGPT elsewhere.",
+    "quote": "This interpolation preserves the difference-informed geometry while retaining a small amount of the standard reconstruction objective.",
+    "problem": "$\\min_{\\hat W}\\ \\gamma\\|(W-\\hat W)X\\|_F^2+(1-\\gamma)\\tfrac{\\mu}{\\mu_\\Delta}\\|(W-\\hat W)\\Delta X\\|_F^2 \\;\\text{s.t.}\\; \\hat W$ is $s$-sparse",
+    "variables": "sparse weights $\\hat W$ (mask and values of the kept weights)",
+    "objective": "weighted sum of the output reconstruction error and the reconstruction error of outputs of paired input differences",
+    "constraints": "sparsity $s$ per layer (unstructured or N:M, selected per 128-column block as in SparseGPT)",
+    "scope": "per layer",
+    "problem_class": "layer-wise L0-constrained least squares",
+    "symbols": "$X$: calibration inputs (columns = tokens); $\\Delta X=X-X_\\pi$: differences of randomly paired inputs; $H=XX^\\top$, $H_\\Delta=\\Delta X\\Delta X^\\top$; $\\mu,\\mu_\\Delta$: mean diagonals of $H,H_\\Delta$; $\\gamma=0.01$; $\\lambda$: damping",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "unnumbered display in App. 'Regularizing $\\mathbf{H}_\\Delta$ with $\\gamma$' (\\label{sec:gamma_justification}), the 'regularized objective'; the paper has no numbered equations (no equation/align environments; one unnumbered align* in App. sec:centering), every other display is \\[ \\]",
+      "paper_latex": "\\gamma\n\\|\\mathbf{E}{\\mathbf{X}}\\|_F^2\n+\n(1-\\gamma)\\frac{\\mu}{\\mu_{\\Delta}}\n\\|\\mathbf{E}\\Delta{\\mathbf{X}}\\|_F^2",
+      "renamed": "\\mathbf{E} -> (W-\\hat W) written out (the paper defines \\mathbf{E}=\\mathbf{W}-\\widehat{\\mathbf{W}} in App. sec:difference_derivation_whisper), so \\mathbf{W} -> W and \\widehat{\\mathbf{W}} -> \\hat W; \\mathbf{X} -> X; \\Delta\\mathbf{X} -> \\Delta X; \\mu_{\\Delta} -> \\mu_\\Delta; \\frac -> \\tfrac. Caution: the paper's $s$ is the number of calibration samples (columns of X); our $s$ is the sparsity target, which the paper's pseudocode calls \\rho.",
+      "differences": "The paper's display is the objective alone: no \\min and no constraint. Our one-liner adds \\min_{\\hat W}, taken from the displays in App. sec:difference_derivation_whisper (\\min_{\\widehat{\\mathbf{W}}}\\|\\mathbf{W}\\Delta\\mathbf{X}-\\widehat{\\mathbf{W}}\\Delta\\mathbf{X}\\|_F^2 and the SparseGPT analogue), and the constraint '\\hat W is s-sparse', which the paper never writes as a constraint for its own method; it comes from the text (Sec. 3.3: \\widetilde{\\mathbf{H}} is 'a drop-in replacement for the SparseGPT Hessian'; Evaluation protocol: 'prune each linear layer to the same sparsity', unstructured or 2:4; pseudocode hyper-parameter 'Target sparsity \\rho'). The only \\|\\cdot\\|_0 \\le k constraint in the paper belongs to the ALPS formulation in App. 'Composability with RIA and ALPS'. The paper fixes \\gamma=0.01 in the text; our one-liner keeps \\gamma symbolic (value in symbols).",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Replaces SparseGPT's Hessian by $\\tilde H=\\gamma H+(1-\\gamma)\\frac{\\mu}{\\mu_\\Delta}H_\\Delta$ and runs SparseGPT's greedy OBS column sweep: mask by $W_{ij}^2/[(\\tilde H+\\lambda I)^{-1}]_{jj}$, then update the remaining weights.",
+    "quote": "the remaining weights are updated using the same reconstruction procedure as SparseGPT",
+    "solver_class": "greedy OBS with weight update",
+    "steps": [
+      "Collect each layer's inputs $X$ on the pruned stream; form $H$ and $H_\\Delta$.",
+      "For MLP up/gate: $\\tilde H=\\gamma H+(1-\\gamma)\\frac{\\mu}{\\mu_\\Delta}H_\\Delta$; other layers keep $H$.",
+      "Damp, Cholesky-invert; per 128-column block mask the lowest $W_{ij}^2/[(\\tilde H+\\lambda I)^{-1}]_{jj}$.",
+      "Zero masked weights column by column with OBS updates of the not-yet-processed columns."
+    ],
+    "exactness": "approximate",
+    "gap": "SparseGPT's solver is greedy: masks fixed per column block and sequential OBS updates; it does not reach the optimum of the L0-constrained quadratic."
+  },
+  "note": "Chain is the Whisper variant only (not Wisp/Wisp+); it uses the released centered-covariance $H_\\Delta$ (expectation of random pairs) instead of the paper's sampled pairs, and calibrates on 128 C4 train windows instead of the paper's 128 WikiText-2 train sequences of 4096 tokens.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "note: added that the chain calibrates on C4 windows while the paper uses WikiText-2 train sequences (Sec. 3.4)"
+    ]
+  }
+}

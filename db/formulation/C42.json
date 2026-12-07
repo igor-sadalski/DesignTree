@@ -1,0 +1,45 @@
+{
+ "id": "C42",
+ "short": "DaSS",
+ "author": "claude-harness",
+ "source": "papers/DaSS/arxiv_text.tex, Sec. 2-3 (Eq. 1, 4-5)",
+ "formulation": {
+  "stated": "none",
+  "summary": "Our reading: DaSS states no optimisation problem; it is an importance score multiplying weight magnitude by the norm of the GLU intermediate activation, so weights tied to the same MLP neuron tend to be kept or pruned together.",
+  "quote": "In DaSS pruning, we take both group importance and weight magnitude into consideration to evaluate the importance of each weight.",
+  "problem": "keep the top $1-s$ of $|W_{ij}|\\,\\|y_i\\|_2^{\\alpha}$ per input column (gate/up) and of $|W_{ij}|\\,\\|y_j\\|_2$ per output row (down)",
+  "variables": "binary mask per linear layer (no weight update)",
+  "objective": "none stated; keep weights with the largest magnitude times intermediate-activation norm (a dependency-aware Wanda-style score)",
+  "constraints": "sparsity s per comparison group: input-balanced (each input column) for gate/up projections, output-balanced (each row) for the down projection; N:M along the same groups",
+  "scope": "per comparison group (column for gate/up, row for down and attention)",
+  "problem_class": "importance score (no explicit problem)",
+  "symbols": "$y$: GLU intermediate activation $\\sigma(xW^{(1)})\\otimes xW^{(2)}$ on calibration tokens; $\\|y_i\\|_2$: its norm for intermediate neuron $i$; $\\alpha$: group-importance strength (0.5); $s$: sparsity",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. 4 and Eq. 5 (unlabelled displays in Sec. 3, 'Incorporating Dependency into Weight Importance'); selection rule from the 'Pruning Granularity' paragraph",
+   "paper_latex": "    I_{i,j}^{(k)} = \\left| W_{i,j}^{(k)\\top} \\right| \\cdot \\| \\mathbf{y}_{i} \\|_{2}^{\\alpha}\n    I_{i,j}^{(3)} = \\left| W_{i,j}^{(3)\\top} \\right| \\cdot \\| \\mathbf{y}_{j} \\|_{2}",
+   "renamed": "W_{i,j}^{(k)\\top} (k=1,2) and W_{i,j}^{(3)\\top} -> W_{ij}; \\mathbf{y}_{i}, \\mathbf{y}_{j} -> y_i, y_j; the score names I_{i,j}^{(k)}, I_{i,j}^{(3)} are dropped",
+   "differences": "The paper writes no optimisation problem, only two importance scores. Our one-liner takes the gate/up score from Eq. 4 and the down score from Eq. 5 (both verbatim up to renaming) and adds the selection rule from the text ('we remove s% of the weights linked to each input ... Within each comparison group, weights are sorted based on their importance scores, and those with the lowest scores are pruned'), i.e. keep the top 1-s per input column (gate/up) and per output row (down). The attention projections (plain Wanda score, Eq. 1) are left out of the one-liner.",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Compute the scores from one calibration pass and, within each comparison group, zero the lowest-scoring fraction s of weights; attention projections use the plain Wanda score; no weights are updated.",
+  "quote": "Within each comparison group, weights are sorted based on their importance scores, and those with the lowest scores are pruned.",
+  "solver_class": "closed-form score + top-k",
+  "steps": [
+   "Collect intermediate activation norms $\\|y_i\\|_2$ (inputs of down_proj) and Wanda input norms $\\|X_j\\|_2$ on calibration data.",
+   "Gate/up projections: score $|W_{ij}|\\,\\|y_i\\|_2^{\\alpha}$ and prune the lowest fraction $s$ in each input column.",
+   "Down projection and attention: Wanda score $|W_{ij}|\\,\\|X_j\\|_2$, prune the lowest fraction $s$ in each output row."
+  ],
+  "exactness": "heuristic",
+  "gap": "No objective is optimised; the dependency-motivated score is ranked by per-group top-k with no reconstruction or weight update."
+ },
+ "note": "Our chain prunes block by block on pruned-stream inputs and uses $(\\|y_i\\|_2^2/N)^{\\alpha/2}$, equal to $\\|y_i\\|_2^{\\alpha}$ up to a per-layer constant that does not change the ranking.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": []
+ }
+}

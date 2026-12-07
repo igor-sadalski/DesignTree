@@ -1,0 +1,116 @@
+{
+  "id": "C77",
+  "short": "PERP",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Magnitude mask fixed once before retraining",
+      "text": "The support $M_k$ is chosen once, by layer-wise weight magnitude on the dense model, and is then a constant of the retraining problem: only updates inside the kept support ($M_k\\odot B_kA_k$) are decisions, so no pruned weight can be regrown and no kept weight swapped out.",
+      "kind": "explicit",
+      "evidence": "Our focus lies on the \\emph{One Shot} setting, where the network is pruned once and then retrained to recover the pruning-induced performance drop, as opposed to iterative approaches such as IMP",
+      "consequence": "Any weight the one-shot mask removes by mistake stays removed, because $M_k$ zeroes the adapter update at that position, and the support cannot adapt to the retrained weights the way the parent C25's joint mask-and-weight ADMM optimisation can.",
+      "tree_id": "P1243"
+    },
+    {
+      "label": "Activation-blind magnitude picks the support",
+      "text": "The mask minimises the weight distortion $\\sum_k\\|W_k-W_k\\odot M_k\\|_F^2$, i.e. it drops the $\\lfloor s n_k\\rfloor$ smallest $|w_{ij}|$ per layer with no calibration forward pass. A weight's importance is therefore taken to be its magnitude alone, whatever the scale of the input feature it multiplies.",
+      "kind": "implicit",
+      "evidence": "implicit: S77 / node 77.1 set $M_k$ from $|w_{ij}|$ alone (I77: 'pruned in place in fp16 with no forward pass'); the paper never argues that magnitude ranks LLM weights well, it concedes that magnitude 'has been argued to be unsuited' for LLMs and 'fails to address large features which are critical for performance', and relies on retraining to compensate.",
+      "consequence": "Weights the criterion ranks low but the model needs, such as those on large-magnitude input features, are removed for good, so the mask caps recovery: on OPT-30B, MaskLoRA retraining from the magnitude mask ends at 16.88 / 47.25 perplexity at 70 / 80 %, against 11.92 / 18.92 from SparseGPT's mask."
+    },
+    {
+      "label": "Pruned model still holds recoverable features",
+      "text": "Even when magnitude pruning drives perplexity to $10^3$ to $10^5$, the pruned network is assumed to keep most of its task-informative features, so pruning is a disturbance to refine rather than knowledge to relearn; this is what lets a small retraining budget stand in for full retraining.",
+      "kind": "explicit",
+      "evidence": "Consequently, even if the pruned network is severely damaged, it likely retains most of the task-informative features.",
+      "consequence": "Where magnitude pruning erases features outright (70 % and above), there is little left to realign and perplexity stays far above dense (OPT-2.7B at 70 %: 25.58 with MaskLoRA, 26.86 with full retraining, vs 12.47 dense; LLaMA-2-7B at 70 %: 11.75 with MaskLoRA vs 5.11 dense).",
+      "tree_id": "P1244"
+    },
+    {
+      "label": "Rank-16 masked update is expressive enough",
+      "text": "Each pruned linear may change only by $\\frac{\\alpha}{r}M_k\\odot B_kA_k$ with $r=16$; the model assumes that the recovery reachable by freely changing every kept weight lies almost entirely inside this low-dimensional, masked subspace.",
+      "kind": "explicit",
+      "evidence": "demonstrating that well-performing sparse models can be achieved even with restricted, low-dimensional reparametrizations",
+      "consequence": "If the pruning damage needs a high-rank correction, the masked rank-16 optimum stays above what retraining every kept weight reaches; the paper can test this only on OPT-2.7B, where MaskLoRA in fact matches or beats full retraining (18.37 vs 19.20 at 60 %, 25.58 vs 26.86 at 70 %), and never for LLaMA.",
+      "tree_id": "Q1663"
+    },
+    {
+      "label": "Norm, bias and head adapters realign features",
+      "text": "Besides the decoder adapters, the trainable set is the normalisation (and, where present, bias) parameters plus an unmasked rank-$r$ LoRA on the dense output head, with embeddings frozen; these few parameters are assumed to be where the distorted features can be realigned (LLaMA has no biases, so only RMSNorm scales enter).",
+      "kind": "explicit",
+      "evidence": "adjusting per-layer translations via bias retraining or the affine \\gls{ln} transformations is sufficient to achieve well-performing sparse networks",
+      "consequence": "If the decoder adapters already absorb the correction, the extra groups add parameters and tuning burden without benefit and can slightly hurt (OPT-13B: MaskLoRA alone 17.61 vs MaskLoRA + LN + head 18.38 at 70 %, 13.59 vs 13.57 at 50 %).",
+      "tree_id": "Q1664"
+    },
+    {
+      "label": "Same sparsity in every linear layer",
+      "text": "Every pruned linear layer gets the same sparsity $s$ (its $\\lfloor s n_k\\rfloor$ smallest-magnitude weights removed), so mask selection splits into independent per-matrix top-$k$ problems and no layer may take more or less sparsity.",
+      "kind": "explicit",
+      "evidence": "assigning uniform sparsity to all layers",
+      "consequence": "Layers with outlier features or higher sensitivity, which the paper notes Yin et al. handle with a non-uniform allocation, are pruned as hard as robust ones, so damage concentrates where retraining has least to work with.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "C4 language-model loss stands in for evaluation",
+      "text": "Retraining minimises the causal language-modelling loss on C4 training text, while success is measured by WikiText perplexity and EleutherAI zero-shot accuracy; the model assumes that lowering the sparse model's C4 loss moves these metrics the same way.",
+      "kind": "implicit",
+      "evidence": "implicit: the only objective trained is the C4 LM loss ('Retraining is done on the \\emph{C4} dataset'), yet the stated goal is 'minimizing perplexity or maximizing accuracy' on WikiText and the zero-shot tasks; the paper only notes that retraining the dense model on C4 gives no benefit, not that C4 loss transfers.",
+      "consequence": "If retraining shifts the sparse model toward C4-specific statistics, WikiText perplexity or zero-shot accuracy can lag or even worsen while the training loss falls."
+    },
+    {
+      "label": "Embeddings and head stay dense",
+      "text": "Only the decoder's linear layers are pruned; the token embedding and the $V\\times d$ output head stay dense, which is what lets the head take an ordinary unmasked LoRA that merges without breaking sparsity. The sparsity $s$ is therefore counted over decoder linears only.",
+      "kind": "explicit",
+      "evidence": "prune all linear layers except the embedding and final linear head",
+      "consequence": "If the memory budget counts the large embedding and head matrices, the model is less sparse than $s$ suggests, and pruning them would make the unmasked head adapter destroy the head's sparsity at merge time."
+    }
+  ],
+  "solution": [
+    {
+      "label": "1,000 clipped Adam steps reach low loss",
+      "text": "About 1,000 AdamW steps on batches of 8 sequences (one pass over 8,000 C4 windows), with linear warm-up and decay and gradient-norm clipping, are assumed to bring the nonconvex, restricted retraining loss close to its optimum; the paper reports perplexity saturating after a few iterations.",
+      "kind": "explicit",
+      "evidence": "Without retraining, perplexity rises from $10^1$ to $10^4$, but \\glsshort{masklora} significantly lowers it, saturating after a few iterations.",
+      "consequence": "If the loss is still falling at step 1,000 (more likely at high sparsity, where the start is worse), the merged model is under-recovered and its perplexity reflects the step budget rather than the formulation.",
+      "tree_id": "Q1666"
+    },
+    {
+      "label": "Masked adapters train as well as LoRA",
+      "text": "Applying $M_k$ to $B_kA_k$ in every forward pass removes gradient signal at pruned positions and makes the effective update $M_k\\odot B_kA_k$ no longer low-rank; Adam on $(A_k,B_k)$ is assumed to find updates about as good as unmasked LoRA of the same rank.",
+      "kind": "explicit",
+      "evidence": "Both methods underperform slightly compared to \\gls{lora}, but they nearly match its performance and sometimes even outperform it, despite allowing parameter merging after training without compromising sparsity.",
+      "consequence": "If masking slows or misdirects the factor updates, MaskLoRA stops short of what the same rank reaches without the mask, a gap the paper does see in places (OPT-13B at 50 %: 49.65 % vs 50.88 % zero-shot accuracy for LoRA)."
+    },
+    {
+      "label": "Good solution lies near the pruned model",
+      "text": "The adapters start at $B_k=0$, $B_h=0$, i.e. exactly at the magnitude-pruned model, and a short local first-order run is assumed to reach a good solution because retrained models stay close to their pruned-but-not-retrained counterparts.",
+      "kind": "explicit",
+      "evidence": "suggesting that retrained models retain considerable feature information and stay closely aligned with their pruned-but-not-retrained counterparts",
+      "consequence": "If the good sparse solution is far from the pruned point (heavy damage at high sparsity), a local run from $B_kA_k=0$ stalls in a poor region near the collapsed model.",
+      "tree_id": "Q1665"
+    },
+    {
+      "label": "One fixed learning rate fits all",
+      "text": "The chain trains every model and sparsity with $\\eta_0=5\\cdot 10^{-4}$, alongside the paper's fixed $r=16$, $\\alpha=32$ and 1,000 iterations, whereas the paper tunes $\\eta_0$ per variant over five values; the solver assumes these settings transfer without tuning.",
+      "kind": "implicit",
+      "evidence": "implicit: the code fixes $\\eta_0=5\\cdot 10^{-4}$ for all runs, while App. A.2 tunes it ('We experiment with starting values 5e-6, 1e-5, 5e-5, 1e-4 and 5e-4'); nothing in the paper says one value suffices across models and sparsities.",
+      "consequence": "A rate too high for some model or sparsity destabilises retraining and one too low under-recovers within 1,000 steps, so perplexity falls short of the paper's tuned numbers."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "8,000 C4 windows suffice without overfitting (solution) — accepted. code.py streams the first 8,000 packed windows once (the read position advances every micro-step; R1386 'without repeating windows'), so no window is revisited and fitting seen samples cannot arise; the paper's overfitting remark (l.282, 'likely due to overfitting on the calibration data') is about full-FT layer-wise reconstruction on 128 samples, a stage this chain does not run. The data budget (1,000 steps x 8 = 8,000 windows, one pass) is now stated in '1,000 clipped Adam steps reach low loss', and the distribution-shift part is 'C4 language-model loss stands in for evaluation'."
+    ],
+    "added": [
+      "Activation-blind magnitude picks the support (formulation, implicit, 2nd) — accepted. I77 says 'pruned in place in fp16 with no forward pass' and S77 / 77.1 rank by $|w_{ij}|$ alone; l.61 ('has been argued to be unsuited') and l.284 ('fails to address large features which are critical for performance') are concessions, not a claim that magnitude ranks well, so implicit is right. Numbers checked in Tab. apptab:perplexity_saliency_comparison_high_sparsity_retraining (OPT-30B: magnitude + MaskLoRA 16.88 / 47.25 at 70 / 80 %, SparseGPT + MaskLoRA 11.92 / 18.92). One correction to the skeptic: the same table has Wanda's activation-aware mask doing worse than magnitude after retraining (23.57 / 84.06), so the consequence names SparseGPT's mask rather than claiming activation-aware masks in general recover more. No tree_id: P1244 stays on 'Pruned model still holds recoverable features', whose 'retains enough task-informative features for retraining to recover' clause it matches."
+    ],
+    "relabelled": [
+      "Magnitude mask fixed once before retraining — consequence reworded, accepted. The old consequence described the magnitude criterion failing (now its own item); the new one is about the fixed support: mistakes cannot be regrown because $M_k$ zeroes the adapter update there, unlike the parent C25's joint ADMM over mask and weights (chain change: 'rather than jointly optimising masks and weights via ADMM'). The evidence is extended verbatim to l.57's 'as opposed to iterative approaches such as IMP'; P1243 kept.",
+      "Rank-16 masked update is expressive enough — consequence reworded, accepted. 'The gap widens with sparsity' contradicted Tab. perplexity_and_accuracy_oneshot_comparison (OPT-2.7B, MaskLoRA vs full FT: 18.37 vs 19.20 at 60 %, 25.58 vs 26.86 at 70 %); the new consequence says only OPT-2.7B has a full-FT comparison and none exists for LLaMA. Evidence (l.175) and Q1663 kept.",
+      "Norm, bias and head adapters realign features — text and consequence reworded, accepted. The chain runs the harness's LLaMA-1-7B (code.py DEVIATIONS 2), so 'LLaMA has no biases'; the head-only 2743.37 row is not what the chain trains, so the consequence now cites the joint OPT-13B ablation rows (MaskLoRA alone 17.61 vs MaskLoRA + LN + head 18.38 at 70 %, 13.59 vs 13.57 at 50 %). Evidence (l.108) and Q1664 kept.",
+      "Pruned model still holds recoverable features — kept as the skeptic said; consequence adds the LLaMA-2-7B 70 % row (11.75 vs 5.11 dense, Tab. apptab:perplexity_oneshot_comparison_llama_small), the configuration the chain ports.",
+      "1,000 clipped Adam steps reach low loss — kept; text now names the one-pass 8,000-window budget absorbed from the dropped item."
+    ]
+  }
+}

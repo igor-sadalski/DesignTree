@@ -1,0 +1,15 @@
+{
+ "problem": "$\\min_{\\hat W} \\tfrac12\\|WX - \\hat WX\\|_F^2 + \\tfrac{\\lambda}{2}\\|W - \\hat W\\|_F^2$ s.t. $\\|\\hat W\\|_0 \\le (1-s)\\,|W|$",
+ "inputs": "$W$; $H$; $\\lambda$; $s$",
+ "output": "sparse $\\hat W$; mask $M = \\mathbb 1[\\hat W \\ne 0]$",
+ "assembly": "$\\hat W$ as solved ($= M\\odot\\hat W$)",
+ "kind": "mask + updated kept weights",
+ "base_pruner": null,
+ "same_problem_as": null,
+ "score": "$\\sum_\\ell \\tfrac12\\|\\Delta W_\\ell X_\\ell\\|_F^2 + \\tfrac{\\lambda}{2}\\|\\Delta W_\\ell\\|_F^2$, $\\lambda = 0.01\\,\\overline{\\mathrm{diag}}\\,H$ (code)",
+ "score_variables": "sparse $\\hat W_\\ell$",
+ "score_constraints": "$\\|\\hat W_\\ell\\|_0 \\le (1-s)\\,|W_\\ell|$",
+ "removed": null,
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

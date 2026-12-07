@@ -1,0 +1,102 @@
+{
+  "id": "C74",
+  "short": "HyperPrune",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "local",
+    "what": "Only the shared hypernetwork (a 9 -> 256 -> 256 -> 256 -> 6 SiLU MLP, about 136k parameters) is trained with AdamW while every LLM weight stays frozen: Stage A, 12,000 cross-entropy steps that imitate the SparseGPT 2:4 prior on 50,000 random weight groups per step (weights and channel norms only, lr $10^{-3}$ cosine, wd 0.01), then Stage B, 300 Gumbel-Softmax reconstruction steps per decoder block on 4 calibration windows and the first 200 output rows of each linear (lr $3\\times10^{-4}$, wd 0.01); the paper states three Stage B budgets per layer, 200 steps (Sec. 5.1), 2,000 iterations (Table 3) and a default of 300 (Table 4, as in the code), and also trains layer and component embeddings.",
+    "evidence": "optimize the Gumbel logits for 200 steps while keeping LLM weights frozen"
+  },
+  "quantities": [
+    {
+      "tag": "local-training",
+      "where": "solution",
+      "detail": "Our port (code: _run, stage_b): Stage A runs 12,000 AdamW steps, each a forward/backward of the MLP on 50,000 random groups $z_g=(w_g,a_g,\\frac14\\sum_u w_{g,u}^2a_{g,u}^2)$ of one random linear against the SparseGPT prior index $p_g$ (every layer's prior must exist first). Stage B, per decoder block: 300 inner steps, each running the MLP on the 200-row slice of all 7 linears (1.78 M groups per block, 550,400 of them in down_proj), adding $\\alpha e_{p_g}$ ($\\alpha=2$) and Gumbel noise $\\pi$, forming $\\tilde M=\\mathrm{softmax}((h_\\phi(z_g)+\\alpha e_{p_g}+\\pi)/0.5)\\,S$ and backpropagating each linear's sliced mean-squared error (F.mse_loss, a mean over the 2048 x 200 entries of $X^{(n)}(W_I\\odot\\tilde M)^\\top-X^{(n)}W_I^\\top$, divided by 7) on one 2048-token window ($s$ = step mod 4) into $\\phi$ (7 backward passes, then one AdamW step). These backward passes reach only the relaxed masks and the MLP, never LLM weights or other blocks, so the gradients tag is folded in here. Afterwards the argmax pattern is fixed on the slice and the prior is kept on all other rows. 32 x 300 = 9,600 Stage B steps; Stage A took about 182 s and Stage B about 1,939 s, and the whole run 2,669 s with an 18.9 GB peak on our H100 (Wanda: 85 s). Paper only: 2,000 iterations per layer (Table 3; Sec. 5.1 says 200 steps, Table 4's default is our 300), the random-row regime (400 rows per step, hypernet mask on all rows), learnable embeddings $e_\\ell,t$, $\\tau$ annealed from 1.0 to 0.5, a decaying cosine-similarity prior bias, the outlier term $\\lambda_1R_{out}$ and the continual term $\\lambda_2R_{cont}$ (a frozen copy $h_{\\theta'}$ evaluated on a small cache of earlier layers' weights, about 50 sampled parameters per layer, D.8); 7 GPU hours and 15.46 GB on an A100 for LLaMA-2-7B (Table 9).",
+      "cost": "expensive",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "Stage A runs for 12,000 optimization"
+    },
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Once per linear layer, only to get the prior pattern $p_g\\in\\{1,\\dots,6\\}$ of every 4-group (code: sparsegpt_24): dead input channels guarded ($H_{dd}=1$, $W_{:,d}=0$), $H$ damped by 1 % of its mean diagonal, Cholesky, cholesky_inverse and the upper Cholesky factor $U$ of $H^{-1}$ ($O(d_{in}^3)$), then SparseGPT's 128-column blocked sweep: per 4-group the 2 lowest $w_{ij}^2/U_{jj}^2$ are masked and the OBS error $-\\frac{w_{ij}}{U_{jj}}U_{j,j+1:}$ is propagated over all $d_{out}$ rows ($O(d_{out}d_{in}^2)$), in fp32 with TF32 off. The updated weights are discarded (frozen-weight recipe, COMPENSATE = False): only an int8 pattern index per group is kept, and the stream to the next block uses $W\\odot M_{sgpt}$. About the cost of one SparseGPT run: on our H100 the whole prior pass (forward passes, Gram accumulation and this sweep) took 544 s, 6.4x a whole Wanda run (85 s). The paper's prior-source switch could remove it: a Wanda prior or no prior gives 10.28 or 10.75 instead of 10.11 WikiText-2 perplexity on LLaMA-2-7B (Table 10); its optional use_weight_compensation flag (D.16) would keep the OBS-updated weights instead.",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "The prior is initialized with SparseGPT masks to provide a strong starting point"
+    },
+    {
+      "tag": "model-evaluation-loop",
+      "where": "solution",
+      "detail": "Paper only: Table 3 gives the regulariser weights per model as ranges, not values ($\\lambda_1,\\lambda_2\\in[10^{-3},10^{3}]$ for LLaMA-2-7B; $\\lambda_1\\in[10^{-2},10^{2}]$ for 13B and 70B), with hidden width $\\{256,512\\}$, and the text says the stronger 7B range 'was required to stabilize pruning' while the narrower one 'proved more effective' for larger models; Table 4 adds development sweeps over Stage B inner steps $\\{300,600,1200\\}$, calibration windows per block $\\{4,8,16,32\\}$, rows, $\\alpha\\in\\{0.5,1,2,4\\}$ and the prior source. Choosing them means repeated complete HyperPrune runs (about 7 A100 GPU hours each on LLaMA-2-7B), each followed by a WikiText-2 perplexity or zero-shot evaluation of the whole pruned model; the paper states neither the selection criterion nor the number of runs, and the Table 4 caption says that table 'does not reference any reported metric'. Our port has no $\\lambda$ terms (the released code has none) and makes one run with the released defaults, with no evaluation inside the run.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "logarithmic ranges to capture model-specific sensitivities"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "solution",
+      "detail": "$H=\\frac{2}{N}XX^\\top$ with $N=128$ windows (SparseGPT add_batch scaling; code: 2 * st[\"gram\"], where the harness defines gram $=XX^\\top/N$), $d_{in}\\times d_{in}$ fp32 (67 MB for a 4096-wide input, 485 MB for down_proj), per linear layer, accumulated once over all 128 x 2048 calibration tokens of the prior pass (earlier blocks carry the SparseGPT prior mask, the current block is dense; code: prior_fn, needs=(\"gram\",)); the full matrix is consumed only by the SparseGPT prior above, whose relative damping makes the $1/N$ scale irrelevant. The channel norms are not read from $H$ (code: sqnorm); they relate as $a_j^2=N H_{jj}/(2T)$ with $T=128\\times2048$ tokens. The hypernet's ninth input $\\frac14\\sum_u w_{g,u}^2a_{g,u}^2$ (code: USE_HESS = True) is the released form of the paper's optional Hessian-diagonal feature (D.13, 'the diagonal entries of the SparseGPT ... second-order estimate'), which needs only $\\mathrm{diag}(H)$.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Using a SparseGPT or Wanda prior"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "both",
+      "detail": "Two ordered block-by-block passes over the 128 windows (code: T[\"seq_loop\"] twice). Prior pass: block $b$ sees inputs from blocks $1..b-1$ masked with the SparseGPT 2:4 prior, and the original weights of all blocks are restored once, after the whole prior pass has recorded $H$, $a_j$ and $p_g$. Stage A sits between the passes and needs every layer's prior. Stage B cascade: block $b$ is trained on inputs from the HyperPrune-pruned blocks $1..b-1$, hard-masked, and all 128 windows are pushed through it for block $b+1$, so blocks cannot be processed in parallel (this second pass also runs each dense block over the 128 windows for sqnorm statistics it never uses). The formulation's $x_{\\ell-1}$ is this pruned stream (Algorithm 1, line 12). The paper's optional compensated propagation (D.16) is off in our port.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "layer sequentially via a shared hypernetwork, retaining knowledge from previous layers"
+    },
+    {
+      "tag": "dense-targets",
+      "where": "both",
+      "detail": "For each of the 7 linears of the current, still dense block, the dense output $X^{(n)}W^\\top$ with the original frozen weights on the $N_f=4$ captured windows (about 0.7 GB fp16 per block on LLaMA-7B), held for the 300 inner steps as the reconstruction target; only the 200-row slice enters the loss (code: stage_b, dense[n]). The paper's target in Eq. 12 is the whole layer function $f(W_\\ell,x_{\\ell-1})$; our port sums per-linear MSEs instead. With COMPENSATE (off) the target would come from the SparseGPT-updated weights.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "reconstruction loss to preserve activation fidelity, combined with two key regularizations"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Inputs $X$ of every linear in the current block. Prior pass: forward hooks over all 128 windows feed $H$ and the channel sums of squares on the fly, nothing stored. Stage B: forward pre-hooks store the inputs of the first $N_f=4$ windows for each of the 7 linears (2048 x $d_{in}$ each, about 0.6 GB fp16 per block), reused by all 300 inner steps (code: stage_b, cap[n]). The formulation's expectation over $x\\sim D$ is over the same layer inputs.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "Get input activation x"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "Per-input-channel RMS $a_j=(\\sum_t x_{j,t}^2/T)^{1/2}$ over the 128 windows of the prior pass, once per linear (code: norms[k] from the harness sqnorm statistic); 4 of the hypernet's 9 inputs and, through $\\frac14\\sum_u w_{g,u}^2a_{g,u}^2$, the ninth; reused unchanged in Stage A, Stage B and the final argmax. Formulation: the outlier regulariser $R_{out}=\\mathbb E\\|(W\\odot M)\\mathrm{Diag}(x)\\|^2$ splits into per-channel $\\mathbb E[x_j]^2$ and $\\mathrm{Var}[x_j]$ terms (Eq. 11), which the released code and our port never compute.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "The second term captures feature variance"
+    }
+  ],
+  "data": {
+    "calibration": "paper: 128 sequences of model context length (2048 tokens) sampled from the C4 training set with a fixed seed; Fig. 3 sweeps 1 to 512 samples under MaskLLM's held-out protocol / our chain: the harness's 128 random 2048-token C4-train windows (seed 0) for the prior pass ($H$, $a_j$, $p_g$); Stage A reads only weights and these statistics, and Stage B trains on the first $N_f=4$ windows of each block's pruned-stream inputs while all 128 are propagated",
+    "beyond_calibration": "null for our port; paper only: WikiText-2 perplexity or zero-shot evaluations of whole pruned models to choose $\\lambda_1,\\lambda_2$ per model, and up to 512 C4 samples in the calibration-size study (Fig. 3)"
+  },
+  "harness_summary": "A harness must run two block-sequential passes over 128 x 2048-token calibration windows, accumulate each linear's Gram $H=\\frac{2}{N}XX^\\top$ ($N=128$ windows) and channel RMS norms, run SparseGPT's Cholesky-inverse 2:4 sweep once per layer only to record a prior pattern per 4-group, and host a small trainable MLP with autograd and AdamW: 12,000 weight-only cross-entropy steps over all layers, then per block 300 Gumbel-Softmax reconstruction steps on stored inputs and dense outputs of 4 windows (backward passes into the MLP only, 1.78 M groups per step) before hard-masking and propagating; there are no gradients through the LLM, and the paper's per-model choice of $\\lambda_1,\\lambda_2$ would add repeated full prune-and-evaluate runs.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "hessian-inverse — cost moderate -> expensive: the same sparsegpt_24 routine (per-column OBS sweep over the Cholesky factor of $H^{-1}$) is rated expensive in the final C1 SparseGPT and C30 MaskPro records and matches the brief's 'inverse Hessian solves per column'; run.log 'SparseGPT prior done 544s' = 6.4x Wanda's 85 s; the measured time is added to the detail; moved up to second place (most expensive first).",
+      "gram-hessian — normalisation fixed: code passes 2 * st['gram'] and prune_core.Stats defines gram = (sum over tokens of x x^T)/windows, so $H=\\frac{2}{N}XX^\\top$ with $N=128$, and $a_j^2=N H_{jj}/(2T)$, not $H_{jj}/2T$; evidence moved from the D.13 diagonal-feature sentence (needs only diag(H)) to the SparseGPT prior ('Using a SparseGPT or Wanda prior', Table 10 caption), the only consumer of the full Gram; harness_summary updated to match.",
+      "local-training — skeptic right on the nits: the loss is F.mse_loss (mean over 2048 x 200 entries) / 7, not a squared Frobenius norm; evidence switched to the verbatim 'Stage A runs for 12,000 optimization' (line 1228), which shows what is trained (the 7–15 GPU-hour cost stays in the detail); added Stage A ~182 s and Stage B ~1,939 s from run.log; cost kept expensive.",
+      "training.what — the paper gives three Stage B budgets per layer: 200 steps (Sec. 5.1, the cited evidence), 2,000 iterations (Table 3) and a 300 default (Table 4, = code); all three now named instead of presenting 2,000 as the paper's budget.",
+      "model-evaluation-loop — kept (paper only, chain_uses false); detail now also quotes the Table 4 caption ('does not reference any reported metric').",
+      "sequential-propagation — kept; wording fixed: original weights are restored once after the whole prior pass, not per block, and the Stage B pass's unused sqnorm statistics are noted."
+    ]
+  }
+}

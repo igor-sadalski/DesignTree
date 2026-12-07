@@ -1,0 +1,100 @@
+{
+ "id": "C37",
+ "short": "SparseLLM",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training of any weight: attention weights are pruned once by SparseGPT, FFN weights by closed-form least-squares refits followed by SparseGPT OBS updates, and the auxiliary activations $p, z$ by ridge / elementwise closed forms, alternated for 4 epochs per decoder block (ADMM-like); the only gradient steps in our port are 2 analytic gradient-descent passes (lr 0.01) on the auxiliary gate output $s$ per epoch, a coordinate update of an activation variable that the paper replaces by a lookup table; the paper's 'training loss' is this penalised block objective, not a model loss, and there is no fine-tuning before or after.",
+  "evidence": "This rapid convergence is largely due to the closed-form solutions employed by SparseLLM for various subproblems, which streamline the pruning process and ensure optimal layer-wise pruning without extensive iterative computations."
+ },
+ "quantities": [
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Three kinds of inverse per decoder block (code: sparsegpt, solve_right, mlp_phase). (a) SparseGPT: Cholesky of the damped $H$, cholesky_inverse, then the upper Cholesky factor $U$ of $H^{-1}$ followed by the 128-column-blocked OBS sweep, once for each of q, k, v, o and once per FFN epoch for up, gate ($4096^2$) and down ($11008^2$): $4 + 3T_b$ factorisations per block, 16 on a 4-epoch block, with the in-place damping accumulating on $H_u, H_g$ across epochs. (b) Least-squares refits at every epoch $t > 0$: $W_u = (zX^\\top)(XX^\\top)^{-1}$, $W_g = (sX^\\top)(XX^\\top)^{-1}$, $W_d = (Yp^\\top)(pp^\\top)^{-1}$ by fp64 Cholesky solve (truncated eigh pseudo-inverse when the Gram is singular), 3 solves per epoch; our port re-forms $XX^\\top$ at every epoch $t > 0$ and Cholesky-factors it twice (once for up, once for gate) although $X$ never changes, plus one Cholesky of $pp^\\top$. The paper instead names a pseudo-inverse, not an SVD: Algorithm 1 pre-computes and caches $a_{\\ell-1}^\\dagger$ once per FFN ($O(nh^2)$) and needs $a_\\ell^\\dagger$ again at each of its $K$ steps for $W_{\\ell+1} = z_{\\ell+1} a_\\ell^\\dagger$; the official code calls torch.pinverse (an SVD, fp32, rounded to fp16) on $X$ once per block before the epoch loop, even on 1-epoch blocks where it is unused, and on $p$ at every epoch $t > 0$, which code.py's DEVIATIONS 2 puts at hours per layer at 128 windows; our port avoids both. (c) The ridge inverse $(\\beta W_d^\\top W_d + \\gamma I)^{-1}$, a dense $11008 \\times 11008$ fp32 torch.inverse at every epoch but the last (3 per 4-epoch block; the official code also inverts after the last epoch, 4 per 4-epoch block and 1 on 1-epoch blocks). On LLaMA-7B: 29 blocks x 4 epochs + 3 blocks x 1 epoch; the paper reports 146.80 s per layer against 11.94 s for SparseGPT on LLaMA-2 7B.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "In the weights pruning step, the complexity is dominated by the pseudo-inverse computation of matrix $\\boldsymbol{a}_\\ell$ (dimensions $n \\times h$), which is $O(nh^2)$. Using SparseGPT as the solver, the exact pruning step has a complexity of $O(h^3)$. The second step, updating activations, involves matrix inversion of the weight matrix $\\mathbf{W}_\\ell$ (size $h \\times h$) with a complexity of $O(h^3)$."
+  },
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "Alternating minimisation of the penalised FFN objective $\\mathcal J_b = \\alpha\\|z - W_u X\\|^2 + \\alpha\\|s - W_g X\\|^2 + \\gamma\\|p - \\mathrm{silu}(s) \\odot z\\|^2 + \\beta\\|Y - W_d p\\|^2$ ($\\alpha = \\beta = \\gamma = 5$) for $T_b = 4$ epochs per decoder block ($T_b = 1$, i.e. plain SparseGPT, on 0-indexed blocks 1, L-2, L-1): each epoch re-fits and re-prunes the three FFN matrices (SparseGPT x 3), then sweeps all 262144 calibration tokens in 8192-column chunks for the closed-form $p$ and $z$ updates and twice in 1000-column chunks for the $s$ gradient update, with a rollback to the last finite epoch on NaN or LinAlgError. The paper runs 4 to 10 epochs ($K$ in Algorithm 1) and shows the objective flattening after 2 to 3; no outer loop over blocks or sparsity levels and no model evaluation inside the loop.",
+   "cost": "expensive",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "the proposed algorithm resembles multiblock ADMM which has been shown to converge to in many applications ... computation time for SparseLLM are reported for a configuration of 4 to 10 epochs"
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "Per decoder block: the SparseGPT Hessian $H_k = \\frac{2}{N}\\sum X_k X_k^\\top$ ($N$ = 128 windows, the sum over all 262144 tokens) for all 7 linears (q, k, v, o, up, gate: $4096^2$; down: $11008^2$), accumulated window by window in fp32 by forward hooks on the dense block run on the pruned-stream inputs, once; then at every FFN epoch $t > 0$ five fp64 Gram products over the stored 262144-token activations in 8192-column chunks: $XX^\\top$ ($4096^2$), $zX^\\top$ and $sX^\\top$ ($11008 \\times 4096$), $pp^\\top$ ($11008^2$) and $Yp^\\top$ ($4096 \\times 11008$) for the least-squares refits, with $H_d$ reset to $\\frac{2}{N}pp^\\top$ (the updated $p$ is the new down-projection input) while $H_u, H_g$ are kept. About 22 Gram products over 262144 tokens per 4-epoch block instead of SparseGPT's 7. The formulation's penalty terms $\\|z_\\ell - (M_\\ell \\odot \\hat W_\\ell) a_{\\ell-1}\\|^2$ are quadratics in the same Gram $a_{\\ell-1}a_{\\ell-1}^\\top$; the paper never names a Hessian and delegates it to SparseGPT.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "code: prune_model hook (running mean $H_n \\leftarrow \\frac{j}{j+1}H_n + \\frac{2}{j+1}x^\\top x$) and gram(); paper implicit: 'which aligns with the pruning objective of Eq. 2 and can be analytically solved by existing pruning solver e.g., SparseGPT'"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One hooked forward of the dense decoder block over the 128 x 2048-token calibration windows on the pruned-stream inputs; unlike SparseGPT the FFN activations are not consumed on the fly but stored whole for the alternating loop: $X$ (up/gate input, $4096 \\times 262144$), $z = W_u X$, $s = W_g X$, $p = \\mathrm{silu}(s) \\odot z$ (each $11008 \\times 262144$) and $Y = W_d p$ ($4096 \\times 262144$) in fp16, about 21.6 GB per block on LLaMA-7B (the port reserves 50 GB; the official code drops to 32 windows to fit an A100 40 GB). The formulation needs the same dense intermediate values $a^{pre}, z^{pre}$ of every layer. Compute equals Wanda's forward; the cost is the memory of the token-level activation matrices.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "use 128 2048-token segments, randomly chosen from the first shard of the C4 dataset ... input of the up-scaling linear layer $\\boldsymbol{a}_{\\ell-1}^{pre}$, output of the down-scaling linear layer $\\mathbf{z}_{\\ell+1}^{pre}$"
+  },
+  {
+   "tag": "teacher-outputs",
+   "where": "formulation",
+   "detail": "Formulation only: the global objective $\\mathcal L(z_L, y)$ of Eq. 1 and Eq. 3 compares the pruned model's final output with $y$, the dense model's final output on the calibration inputs (one dense forward of the whole model with its logits or last hidden states stored). The $\\ell_2$ relaxation of Eq. 4 keeps only the FFN penalties, so neither the paper's solver nor our port ever computes $y$ or any end-to-end loss.",
+   "cost": "moderate",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "$y$ denotes the ground-truth final output of the dense pre-trained model."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Our port prunes the 32 decoder blocks in order; each block is run twice on the 128 windows: dense with hooks (Hessians and FFN activations from the already-pruned blocks $1..b-1$), then pruned to produce block $b+1$'s inputs (code: prune_model, core.run_layer twice and the inps/outs swap). The paper's formulation instead fixes every layer outside $\\Omega$ to the dense model's $a^{pre}, z^{pre}$, and its experiments prune only the first 50 % of the decoder layers; the official code, like SparseGPT's, feeds each block the pruned prefix. Two forward passes of the model over the calibration set; forbids pruning blocks in parallel.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: prune_model (pruned block re-run, inps, outs = outs, inps); paper: 'we prune the first 50% of the Transformer decoder layers in each model to achieve a balance between the computation resources and the performances'"
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "The dense FFN's output on the block's inputs, $Y = W_d p_0$ (paper: $z_{\\ell+1}^{pre}$, the output of the down-scaling linear layer), is stored once per block as the fixed target of the $\\beta\\|Y - W_d p\\|^2$ term, and the dense intermediate values $z_0, s_0, p_0$ initialise the auxiliary variables, so the first epoch's SparseGPT is plain SparseGPT on dense targets. The formulation's third constraint pins every layer outside $\\Omega$ to these dense values. $4096 \\times 262144$ fp16 = 2.15 GB for $Y$; no forward beyond the hooked one.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "We use $\\boldsymbol{a}_{\\ell}^{pre}$, $\\mathbf{z}_{\\ell}^{pre}$ to denote the corresponding intermediate variables' values of the original dense (i.e., without pruning) pre-trained model."
+  },
+  {
+   "tag": "gradients",
+   "where": "solution",
+   "detail": "Only in the $s$ (gate output) subproblem of our port and the official code: 2 passes of explicit gradient descent, lr 0.01, over 1000-column chunks of the $11008 \\times 262144$ matrix $s$ on $\\alpha\\|s - W_g X\\|^2 + \\gamma\\|p - \\mathrm{silu}(s) \\odot z\\|^2$ with the elementwise analytic gradient $2\\alpha(s - W_g X) + 2\\gamma(\\mathrm{silu}(s) \\odot z - p) \\odot z \\odot \\sigma(s) \\odot (1 + s \\odot (1 - \\sigma(s)))$ in fp32, stored back in fp16. The official code takes this step with torch autograd (loss_s.backward() on each 1000-column chunk, with the $W_g$ copy, $X$, $z$, $p$ and $s$ chunks all requiring grad, so it also builds unused gradients); our port writes out the same gradient by hand (code.py DEVIATIONS 3). No backward pass through any layer, no weight gradient, one matmul $W_g X$ per chunk, at every epoch but the last in our port (3 x 2 passes on a 4-epoch block; the official code also runs them after the last epoch). The paper's method instead solves this entrywise problem by a lookup table of pre-computed solutions in three variables, which neither our port nor the official code implements.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "code: mlp_phase ($s \\leftarrow s - 0.01\\,\\nabla_s \\mathcal J_b$, S_EPOCHS = 2); official code: model_utils.py llama_sparsellm loss_s.backward(); paper instead: 'the problem can still be solved quickly and analytically using a lookup table of pre-computed solutions, since each element in $\\mathbf{s}_\\ell$ depends on only three variables'"
+  }
+ ],
+ "data": {
+  "calibration": "128 2048-token segments randomly chosen from the first shard of C4 (paper, Experiments setup), although the paper's experiments use 32 to 64 samples and the official llama_main.py defaults to 32 windows for A100 memory; our chain: 128 random 2048-token C4 train windows, seed 0, captured at decoder block 0, pushed through the pruned blocks and stored whole per block",
+  "beyond_calibration": null
+ },
+ "harness_summary": "To run our port a harness must do a block-by-block sequential calibration pass that keeps each block's whole FFN activation stream in GPU memory (X, z, s, p, Y over 128 x 2048 tokens, about 21.6 GB fp16 on LLaMA-7B) with the dense down-projection output as target, accumulate SparseGPT Gram Hessians for all 7 linears, and for 4 alternating epochs per block run fp64 Gram + Cholesky least-squares refits of the three FFN matrices, SparseGPT Cholesky-inverse OBS sweeps on them, a dense 11008 x 11008 ridge inverse, closed-form p/z updates and 2 analytic gradient passes on the gate output s; no weight gradients, no training, no search and no model evaluation in the loop; the paper's full method instead uses a pseudo-inverse of the activations (torch.pinverse, an SVD, in the official code) and a lookup table for s, and prunes only the first half of the blocks on dense-model inputs.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "hessian-inverse — detail: the paper names a pseudo-inverse, not an SVD (Alg. 1 caches $a_{\\ell-1}^\\dagger$ once and uses $a_\\ell^\\dagger$ each step); the official model_utils.py calls torch.pinverse on X once per block before the epoch loop (also on 1-epoch blocks) and on p at every epoch t>0; added that our port re-forms $XX^\\top$ each epoch and Cholesky-factors it twice, and that the official code also inverts the ridge matrix after the last epoch. Tag, cost, scope, where and chain_uses unchanged (skeptic's keep checked against code.py and model_utils.py).",
+   "gradients — detail and evidence: the official code does the s step with autograd (loss_s.backward() per 1000-column chunk, W_g copy also requiring grad), our port writes the same gradient analytically; checked in papers/SparseLLM/code/model_utils.py. Tag kept.",
+   "gram-hessian — detail: $N$ in $H_k = \\frac{2}{N}\\sum XX^\\top$ is the number of windows (the hook keeps a running mean over windows). Evidence kept: 'Eq. 2' is the rendered \\ref (eq: layer wise pruning is the second equation) and formulation.md allows LaTeX commands stripped to plain text, so the \\emph, \\cite and \\% strippings the skeptic noted in other evidence stay as well.",
+   "harness_summary — 'SVD pseudo-inverse' reworded to a pseudo-inverse (SVD only in the official code)."
+  ]
+ }
+}

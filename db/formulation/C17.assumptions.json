@@ -1,0 +1,143 @@
+{
+ "id": "C17",
+ "short": "ARMOR",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Proxy loss tracks model quality",
+   "text": "Minimising the layer-wise NoWag proxy loss $\\sum_{ij}(\\bar W_{ij}-\\hat W_{ij})^2\\|X_j\\|_2^2$ on each linear layer is taken as a stand-in for keeping the whole model's loss low; the paper checks this only through the proxy-loss / C4-perplexity curve of Llama-2 7B.",
+   "kind": "explicit",
+   "evidence": "as the proxy loss decreases, so does perplexity, confirming its utility as a surrogate for overall model performance",
+   "consequence": "If the correlation breaks, the wrappers and core keep lowering the proxy loss while perplexity and task accuracy stop improving or get worse."
+  },
+  {
+   "label": "Block-diagonal wrappers make 2:4 less lossy",
+   "text": "Reparameterising the layer as $A(W'\\odot M)B$ with $b\\times b$ block-diagonal $A$, $B$ is assumed to give enough freedom to compensate the 2:4 error, although compensation is confined to each block pair of $b=128$ consecutive output and input indices in their native order (no permutation); a diagonal wrapper would add nothing because it commutes with the mask.",
+   "kind": "explicit",
+   "evidence": "They act as learned, low-overhead linear transformations that rotate the activation and weight spaces into a basis where the 2:4 pruning constraint is less lossy",
+   "consequence": "If the error of a 2:4 core cannot be absorbed within $128\\times 128$ blocks, the extra $\\sim 5\\%$ parameters and the slower kernel buy little over plain NoWag-P.",
+   "tree_id": "Q155"
+  },
+  {
+   "label": "Diagonal activation weights capture importance",
+   "text": "The proxy weights each entry's error by its input channel's energy $\\|X_j\\|_2^2$ alone, i.e. it replaces $XX^\\top$ by its diagonal so that the loss splits entry by entry and block by block; the paper chooses this for decomposability and never argues that the cross-channel terms are small.",
+   "kind": "explicit",
+   "evidence": "term weights the squared Frobenius norm by the magnitude of the corresponding input activations, which focuses the optimization on preserving weights that are most influential for the given calibration data",
+   "consequence": "When input channels are correlated, errors on different columns cancel or compound in the true output $\\hat W X$, and because $B$ mixes input channels inside a block yet is fitted to reproduce $\\bar W$ under diagonal weights rather than $\\bar W X$, the wrappers cannot exploit those correlations and the proxy can rank factorisations differently from the real layer error."
+  },
+  {
+   "label": "Normalised weights are the right target",
+   "text": "The fit is done on $\\bar W_{ij}=W_{ij}/(r^{(2)}_i r^{(1)}_j)$ and the scales are folded back only at the end, so the problem actually minimises the weight error re-weighted by $1/(r^{(2)}_i r^{(1)}_j)^2$; the paper adopts this from NoWag without arguing that the re-weighting helps.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 2 measures the error against the row- and column-normalised $\\bar W$ and Sec. 3.2 only denormalises $A$ and $B$ afterwards, which changes the relative weight of every entry's error compared with fitting $W$ directly.",
+   "consequence": "Rows or columns of large norm are under-weighted, so the factorisation can spend its accuracy on small-scale entries while the large-scale ones that dominate the output carry the error.",
+   "tree_id": "Q156"
+  },
+  {
+   "label": "Wrapper overhead counts as 2:4 budget",
+   "text": "The compressed layer is a 2:4 core plus two block-diagonal factors with $(d_{out}+d_{in})b$ extra parameters per matrix, and the formulation treats this '2:4+$o$' model as comparable with plain 2:4 baselines because the overhead is low ($4.94\\%$ on 7B models; a stored ratio of $0.549$ instead of $0.5$ in our port).",
+   "kind": "explicit",
+   "evidence": "block diagonal matrix wrappers offer additional flexibility, while having low overhead and existing implementations on hardware for storage and inference",
+   "consequence": "ARMOR is compared with 50% 2:4 baselines while storing about 10% more parameters than they do, and the paper's own measurement already cuts the 2:4 throughput gain on Qwen 2.5 7B from $1.217\\times$ to $1.141\\times$, so part of its perplexity advantage is paid for with budget and speed the baselines do not get."
+  },
+  {
+   "label": "Uniform 2:4 in every layer",
+   "text": "Every linear layer of every block gets the same 2:4 core (exactly two of every four consecutive inputs kept, for all rows $i$ and groups $k$) and the same block size $b$, so no layer stays denser and no per-layer allocation is made; the paper imposes 2:4 'to guarantee hardware acceleration' and sets aside outlier-adaptive allocation such as OWL.",
+   "kind": "explicit",
+   "evidence": "DSF and outlier-adaptive schemes like OWL \\citep{yin2023outlier} are incompatible with accelerated 2:4 kernels",
+   "consequence": "Layers much more sensitive than the rest (early blocks, outlier-heavy projections) must absorb the same 2:4 loss through 128-wide wrappers, so the error concentrates there and dominates the perplexity gap."
+  },
+  {
+   "label": "Calibration data represent pre-training distribution",
+   "text": "The only data entering the problem are the per-channel energies $\\|X_j\\|_2^2$ of 128 calibration windows (SlimPajama in the paper, C4 in our port); they are assumed to match the inputs the layer sees at test time.",
+   "kind": "explicit",
+   "evidence": "is minimally sensitive to the choice of dataset, so long as it is representative of the pre-training dataset",
+   "consequence": "Channels that are quiet on the calibration text but loud at test time get their weights pruned or poorly compensated, and the proxy loss no longer reflects the test error."
+  },
+  {
+   "label": "Layer errors do not compound",
+   "text": "Each layer is posed as its own problem on its calibration input $X$, with no term for the error that earlier pruned layers inject into later inputs; our port feeds every layer the dense model's activations.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 2 adopts 'a layer-by-layer framework' for tractability and Sec. 3.3.1 notes 'since we optimize each layer independently', but nothing in the formulation couples a layer's error to the pruned outputs upstream of it; the official generate.py and our port both take $X$ from one dense forward pass.",
+   "consequence": "Errors accumulate through the depth of the network, so a model whose every layer has a small proxy loss can still drift far from the dense model at the output."
+  }
+ ],
+ "solution": [
+  {
+   "label": "Descent from NoWag-P reaches good optimum",
+   "text": "The problem is nonconvex in $(A,B,W')$ and combinatorial in $M$; Theorem 1 only guarantees that the proxy loss never rises above its NoWag-P start ($A=B=I$, top-2 mask) and that the loss values converge, so the solver relies on the descent ending far below that start rather than at a nearby stationary point.",
+   "kind": "implicit",
+   "evidence": "implicit: Theorem 1 (Sec. 3.4) only gives $\\mathcal L(\\theta_t)\\le\\mathcal L(\\theta_0)$ (the NoWag-P loss) and convergence of the loss values, not of the iterates; how far below NoWag-P the descent ends is only observed (Fig. 3 left, Tab. 3), never argued.",
+   "consequence": "If the descent stalls close to the initialisation, ARMOR returns essentially NoWag-P plus the cost of the wrappers.",
+   "tree_id": "Q157"
+  },
+  {
+   "label": "Joint Adam behaves like proven sequential descent",
+   "text": "The monotone-descent lemma holds for sequential gradient steps on $A$, $B$, $W'$ with step sizes $\\eta\\le 1/\\beta$ from local smoothness; the run actually takes one joint Adam step at a fixed rate $10^{-4}$ and assumes it does not increase the loss either.",
+   "kind": "explicit",
+   "evidence": "In practice, however, joint Adam optimization yields no significant differences compared to sequential gradient descent.",
+   "consequence": "Adam steps can raise the proxy loss or oscillate, so the convergence guarantee does not cover the executed algorithm, and a badly scaled learning rate can stall or diverge on some layers."
+  },
+  {
+   "label": "Greedy single-group updates approximate joint optimum",
+   "text": "Within each block pair only one 4-group is re-solved per iteration with everything else frozen; the solver assumes that chaining such coordinate-wise exact solves approaches the joint optimum of the block's sparse core.",
+   "kind": "explicit",
+   "evidence": "To avoid the exponential large search space, we adopt a greedy approach, where we select and update a fraction of the elements of the sparse core to reduce the proxy loss.",
+   "consequence": "Masks that only improve when two or more groups change together are never found, so the core stays in a coordinate-wise local minimum."
+  },
+  {
+   "label": "Gradient-weighted sampling picks the right groups",
+   "text": "A group is drawn with probability proportional to the $\\ell_1$ norm of the loss gradient over its four core entries; this gradient at the current mask is assumed to track how much re-solving the group's support and values would lower the loss, and the randomness to avoid cycling.",
+   "kind": "explicit",
+   "evidence": "Such a selection heuristic results in more focus on the important sparse groups through proxy loss gradient weighting. Additionally, the randomness helps prevent selecting the same group over and over again.",
+   "consequence": "If the gradient is a poor guide to the available gain, iterations go to groups that barely change and the mask moves away from NoWag-P too slowly within the budget; the paper's own ablation shows only a modest margin (Llama-2 7B WikiText-2 at 2,000 iterations: 7.99 vs 8.17 for uniform random and 8.46 for deterministic L1-greedy).",
+   "tree_id": "Q158"
+  },
+  {
+   "label": "Group least squares is well posed",
+   "text": "Each candidate support's values come from Eqs. 8–9, $(B'D_jB'^\\top)^{\\dagger}(B'D_j\\Delta W^\\top a)/\\|a\\|_2^2$; the pseudo-inverse covers the exactly singular case, but the solver assumes the $2\\times2$ Gram matrix is not near-singular (e.g. through near-dead input channels with $\\|X_j\\|_2\\approx0$) and that the wrapper column $a$ of $A$ stays away from zero.",
+   "kind": "implicit",
+   "evidence": "implicit: Eqs. 8–9 (App. B.1) use $(B'D_jB'^\\top)^{\\dagger}$ and divide by $\\|a\\|_2^2$ with no damping or guard; our port adds $\\lambda_g=10^{-9}$ to the Gram matrix and $\\epsilon_a=10^{-8}$ to $\\|a\\|_2^2$, and replaces non-positive $h_j$ by their mean.",
+   "consequence": "A near-singular Gram matrix or a near-zero wrapper column produces huge core values, the loss comparison across the six supports becomes numerically meaningless, and the step can raise the loss."
+  },
+  {
+   "label": "Loss plateau is reached within budget",
+   "text": "With $b=128$ each block pair holds $b^2/4=4096$ groups and one changes per iteration, so the paper's 20,000 iterations revisit each group about 4.9 times and our port's 10,000-iteration cap (with a patience-100 early stop) only about 2.4 times; the solver assumes the proxy loss and the model have settled by then.",
+   "kind": "explicit",
+   "evidence": "we observe that the majority of the performance loss reduction was achieved within the first 2,500 iterations",
+   "consequence": "The paper's own Llama-2 7B WikiText-2 perplexities keep falling well after 2,500 iterations (7.99 at 2,000, 7.66 at 5,000, 7.21 at 20,000), so a 10,000 cap or an early patience stop leaves perplexity measurably above the paper's value even if most of the proxy-loss drop comes early."
+  },
+  {
+   "label": "Block size and learning rate transfer",
+   "text": "One block size $b=128$ and one Adam rate $10^{-4}$ are used for every layer of every model: $b=128$ is simply the largest size in the block-size ablation (Llama-2 7B/13B, Llama-3 8B, 5,000 iterations, perplexity still falling at 128) and the rate is never ablated. Our port applies both unchanged to LLaMA-7B, a model the paper does not test.",
+   "kind": "explicit",
+   "evidence": "We used a block size of $128$ for all models. For optimization, we used a learning rate of $10^{-4}$ for ADAM, and ran for 20,000 iterations.",
+   "consequence": "An untuned rate makes Adam stall or oscillate on layers whose $\\bar W$ and wrapper entries have a different scale from the tuned ones, so within the fixed budget those layers end with a proxy loss well above what a tuned rate would reach."
+  },
+  {
+   "label": "Few calibration windows fix channel energies",
+   "text": "The solver needs only the $d_{in}$ diagonal statistics $\\|X_j\\|_2^2$, so 128 windows are assumed to estimate them stably; the ablation covers 16 to 128 samples (65K to 524K tokens), and our port's 128 C4 windows of 2,048 tokens (262K) fall inside that range.",
+   "kind": "explicit",
+   "evidence": "There is $<1\\%$ change in both Wikitext 2 and C4 perplexity across the entire range of sample sizes",
+   "consequence": "Noisy channel energies mis-rank entries at initialisation and mis-weight the fit, although the diagonal statistic is robust enough that this only bites with very few or atypical windows."
+  }
+ ],
+ "review": {
+  "dropped": [],
+  "added": [
+   "Uniform 2:4 in every layer — skeptic's missing item accepted: the paper constrains each layer to 2:4 'to guarantee hardware acceleration' and states that 'outlier-adaptive schemes like OWL ... are incompatible with accelerated 2:4 kernels' (Sec. 1, grep-verified); the chain's pseudocode applies the same 2:4 core and b to every linear. tree_id Q1 not given: it is C1's node, not one of this chain's nodes."
+  ],
+  "relabelled": [
+   "Descent from NoWag-P reaches good optimum — explicit -> implicit: the abstract sentence states the guarantee (loss no higher than NoWag-P), not that the descent ends far below it; Theorem 1 only gives monotone, convergent loss values. Q157 kept.",
+   "Wrapper overhead keeps 2:4 speedup -> Wrapper overhead counts as 2:4 budget — our chain never measures throughput; what matters to it is the larger stored budget ($4.94\\%$ on 7B, stored ratio 0.549 in code.py vs 0.5 for baselines). The paper's speed table (1.217x -> 1.141x, Qwen 2.5 7B) moved into the consequence; evidence unchanged.",
+   "Diagonal activation weights capture importance — text reworded: the paper adopts the NoWag loss 'due to its data-aware nature and decomposable structure' and never argues the cross-channel terms are small; the consequence now names the wrapper-specific effect ($B$ fitted to $\\bar W$, not $\\bar W X$). tree_id Q6 not given: it belongs to C2's node 2.1 and is only cited in the pseudocode comments, so the brief's own-nodes rule excludes it.",
+   "Group least squares is well posed — corrected: the pseudo-inverse and the division by $\\|a\\|_2^2$ are in Eqs. 8–9 (Eq. 7 is the unsolved least squares; equation numbering counted in the .tex). The risk is restated as a near-singular Gram matrix or a near-zero $\\|a\\|$, since the dagger covers the exactly singular case. Port guards ($\\lambda_g=10^{-9}$, $\\epsilon_a=10^{-8}$, mean-filled $h_j$) checked in code.py.",
+   "Loss plateau is reached within budget — reworded with the paper's own Llama-2 7B WikiText-2 perplexities (7.99 at 2,000, Tab. selection ablation; 7.66 at 5,000, Tab. sample size; 7.21 at 20,000, Tab. 3) and the port's 10,000 cap (about 2.4 visits per group).",
+   "Block size and learning rate transfer — corrected: the block-size ablation covers Llama-2 7B/13B and Llama-3 8B and 128 is just its largest size; the Adam rate is never ablated (only mentioned in Implementation Details). The divisibility consequence was dropped because LLaMA-7B's 4096 and 11008 are multiples of 128.",
+   "Block-diagonal wrappers make 2:4 less lossy — kept; text adds that the blocks cover consecutive indices in their native order (no permutation anywhere in the paper).",
+   "Layer errors do not compound — kept implicit and P4 not given (C1's node); evidence now cites 'since we optimize each layer independently' (Sec. 3.3.1) and the dense-forward statistics of the official generate.py and our port (code.py header).",
+   "Gradient-weighted sampling picks the right groups, Few calibration windows fix channel energies — kept; consequence and text now quote the paper's ablation numbers (7.99 / 8.17 / 8.46; 16–128 samples) and the port's 262K calibration tokens."
+  ]
+ }
+}

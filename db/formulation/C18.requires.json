@@ -1,0 +1,91 @@
+{
+ "id": "C18",
+ "short": "AlphaPruning",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: the allocation is a closed-form map of per-matrix Hill exponents and the mask is Wanda's top-k; the paper's LoRA recovery (r = 8 on q/v projections, C4, mask fixed) is a separate generalizability experiment that neither the main results nor our chain use.",
+  "evidence": "using this kind of low-cost weight analysis is advantageous because it requires no data or gradient backpropagation"
+ },
+ "quantities": [
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "The spread $\\tau$ ($s_1=1-\\tau$, $s_2=1+\\tau$) is chosen per model and base pruner by a sweep over four values, each value one full prune plus a full-model evaluation (the paper does not state the selection metric; its results are reported as WikiText validation perplexity), at the Sec. 5.2 setting (70 %); the chain fixes $\\tau=0.2$ (the authors' LLaMA-7B / Wanda value) and runs no sweep.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "We report the optimal $\\lambda$ after a small hyperparameter sweep within the range of $\\tau \\in$ [0.2, 0.3, 0.4, 0.5]."
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Only in the paper's SparseGPT variant of the base pruner: per-layer inverse of the damped Gram matrix with OBS column-wise pruning and weight updates at the block's allocated sparsity; the chain's base pruner is Wanda, which needs no inverse.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "uses the Hessian inverse for pruning and subsequent weight updates to reduce the reconstruction error of dense and sparse weights"
+  },
+  {
+   "tag": "weight-spectrum",
+   "where": "both",
+   "detail": "Once on the dense model, for every linear weight of every decoder block (224 matrices in LLaMA-7B): all eigenvalues of the smaller of $WW^\\top$, $W^\\top W$ (chain: fp64 eigvalsh, floored at $10^{-30}$; paper/official code: SVD), then a 100-bin $\\log_{10}$ histogram, the Fix-finger peak $\\hat\\lambda$, and a Hill estimate $\\alpha_u$ plus Kolmogorov-Smirnov distance for every candidate threshold up to $1.5\\hat\\lambda$; block score $q_b$ = mean $\\alpha$ over the block's 7 matrices, then the closed-form map to $s_b$. For LLaMA-7B the chain replaces the recomputed block means by the authors' shipped values (LLAMA_7B_M) when within tolerance, but still computes the spectra. Paper runtime: 462 s on one GPU vs 178 s for Wanda itself, 57 s on 8 GPUs.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "the most computation-intensive aspect of our method involves performing SVD decomposition on weight matrices, which can be further optimized through parallel processing"
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "solution",
+   "detail": "Only in the paper's SparseGPT variant: $H = XX^\\top$ per linear layer accumulated over the calibration tokens; the chain's Wanda stage keeps only the diagonal (squared channel norms) and never forms $H$; the $WW^\\top$ formed in code.py hill_alpha_peak is the weight Gram (weight-spectrum), not this $XX^\\top$.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "such as Magnitude, Wanda, and SparseGPT, to thoroughly evaluate their efficacy"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "The Wanda stage prunes decoder blocks in forward order: block $b$'s layer inputs $\\tilde X_k$ are the calibration windows pushed through the already-pruned blocks $1,\\dots,b-1$ with block $b$ still dense (standard Wanda; the allocation itself is order-free and uses only weights).",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: I18 'Blocks $b=1,\\dots,L$ are then pruned in forward order: the inputs $\\tilde X_k$ of block $b$'s layers come from $\\mathcal C$ pushed through the already pruned blocks $1,\\dots,b-1$'; code.py docstring 'ordinary sequential Wanda'"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Two calibration forward passes over 128 random 2048-token C4 train windows (seed 0): a dense pre-pass the harness always runs before layer_summary (unneeded, since the allocation uses weights only; code.py DEVIATIONS 3), and the sequential pruned-stream pass that supplies each linear layer's inputs $\\tilde X$ for the Wanda score; the paper states no calibration set.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "uses a criterion that incorporates weight magnitudes and input activations"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per-input-channel squared $\\ell_2$ norms of $X$ summed over tokens and averaged over windows (NEEDS = ('sqnorm',)); score $s_{ij}=|w_{ij}|\\,\\|X_{j,:}\\|_2$ per row, the $\\lfloor s_b d_{in}\\rfloor$ lowest zeroed.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "code: score"
+  }
+ ],
+ "data": {
+  "calibration": "paper: none stated for the allocation ('requires no data'); the base pruner's own calibration set is not specified in the paper. Chain: 128 random 2048-token C4 train windows (seed 0) for the Wanda stage.",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A harness must compute, once on the dense weights, the full eigenvalue spectrum of every linear layer's Gram matrix (eigvalsh of the smaller of $WW^\\top$, $W^\\top W$ in fp64) with a per-matrix Hill/KS power-law fit, map block-mean exponents to block sparsities in closed form, and then run a standard sequential Wanda pass (one calibration forward pass with per-channel input norms); no gradients, no Hessian inverse and no training, unless the paper's SparseGPT variant or its $\\tau$ sweep is reproduced.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "model-evaluation-loop — detail no longer names WikiText perplexity as the tau selection metric: the paper (line 876) only says 'We report the optimal $\\lambda$ after a small hyperparameter sweep' and never names the metric; added that the sweep is at the Sec. 5.2 main-results setting (70 %). Cost, scope, chain_uses and evidence unchanged.",
+   "gram-hessian — evidence replaced: the draft fragment (line 241) stops at 'including Magnitude' and never names SparseGPT; now line 194 'such as Magnitude, Wanda, and SparseGPT, to thoroughly evaluate their efficacy'. Detail notes that the $WW^\\top$ in hill_alpha_peak is the weight Gram (weight-spectrum), not $XX^\\top$.",
+   "forward-activations — scope per layer -> whole model (a calibration pass runs through the whole model; matches C6, C17, C19, C58); detail now states the chain runs two passes (the unneeded dense pre-pass of code.py DEVIATIONS 3 and the sequential pruned-stream pass).",
+   "activation-norms — evidence was not verbatim (code.py uses stats[\"sqnorm\"] with double quotes); replaced by the brief's form 'code: score'."
+  ]
+ }
+}

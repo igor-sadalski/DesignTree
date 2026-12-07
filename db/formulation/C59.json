@@ -1,0 +1,50 @@
+{
+  "id": "C59",
+  "short": "Thanos",
+  "author": "claude-harness",
+  "source": "papers/Thanos/arxiv_text.tex, Sec. 2 (Formulation of the problem, Eq. 2), Sec. 4.1 (Updating several weights at a time, Eq. 10), Sec. 4.2-4.4 (metric, block-wise pruning, Alg. 1)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper poses layer pruning as a discrete constrained problem: choose a mask with a fixed number of removed weights and new weights minimising the squared output error on calibration inputs; it notes this is NP-hard.",
+    "quote": "With the aforementioned notations we introduce the following discrete constrained optimization problem of pruning a linear layer $W$",
+    "problem": "$\\min_{\\hat W, M} \\|(\\hat W - W)X\\|_F^2 \\;\\text{s.t.}\\; M_{ij} = 1 \\Rightarrow \\hat W_{ij} = 0,\\ \\|M\\|_F^2 = \\lfloor p\\,cb \\rfloor$",
+    "variables": "pruning mask $M$ ($M_{ij} = 1$ means removed) and the remaining weights $\\hat W$ of one linear layer",
+    "objective": "squared Frobenius error between dense and pruned layer outputs on calibration inputs",
+    "constraints": "exactly $\\lfloor p\\,cb \\rfloor$ weights removed per layer (unstructured); structured outlier-row and n:m variants exist",
+    "scope": "per layer",
+    "problem_class": "layer-wise L0-constrained least squares",
+    "symbols": "$W \\in \\mathbb R^{c\\times b}$: layer weight; $X \\in \\mathbb R^{b\\times a}$: calibration inputs (columns = tokens); $p$: sparsity ratio; $H = 2XX^\\top$: Hessian; $B$: block size; $q_1..q_s$: indices pruned in a row",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. 2 (\\label{eq:general_pruning_problem}, Sec. 2.1 Objective function)",
+      "paper_latex": "    \\label{eq:general_pruning_problem}\n    \\min_{\\substack{\\widehat{W} \\in \\R^{c \\times b} \\\\ M \\in \\{0, 1\\}^{c \\times b}}}{\\left[\\left\\|\\left( \\widehat{W} - W\\right)X\\right\\|_F^2\\right]}, \\\\\n    \\text{subject to} \\quad\n    \\begin{cases}\n        \\text{for all } ij, \\text{ if } M_{ij} = 1, \\text{ then } \\widehat{W}_{ij} = 0, \\\\\n        \\|M\\|^2_F = \\lfloor pcb \\rfloor \\nonumber.\n    \\end{cases}",
+      "renamed": "\\widehat{W} -> \\hat W; domain annotations under the min dropped (\\widehat{W} \\in \\R^{c \\times b}, M \\in \\{0,1\\}^{c \\times b} are stated in the record's variables/symbols instead); 'subject to' + cases -> \\text{s.t.} with the two constraints separated by a comma; 'for all ij, if M_{ij} = 1, then \\widehat{W}_{ij} = 0' -> M_{ij} = 1 \\Rightarrow \\hat W_{ij} = 0; \\lfloor pcb \\rfloor -> \\lfloor p\\,cb \\rfloor; outer \\left[ ... \\right] brackets around the objective dropped",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Thanos splits the problem into mask choice by the Wanda metric on a global residual mask and an exact multi-weight OBS update per row, processing column blocks left to right and updating all weights to the right of each block.",
+    "quote": "This approach effectively divides the problem into two steps: first, identifying the best pruning mask, and then determining the optimal weight adjustments for the parameters within this mask.",
+    "solver_class": "greedy OBS with weight update",
+    "steps": [
+      "Form $H = 2XX^\\top$ (code: plus 1 % diagonal dampening); walk over column blocks of width $B$ from left to right.",
+      "Score the remaining suffix $W_{:,j_1:b}$ by Wanda $|W_{ij}|\\,\\|X_j\\|_2$ and mark the $r$ still-to-prune lowest weights (global residual mask); keep those inside the block.",
+      "Per row, remove the $s$ marked weights jointly: $w \\leftarrow w - u\\hat R^{-1}R$ with $R$ the rows $q_1..q_s$ of $H^{-1}$ on the suffix.",
+      "Decrease $r$ by the removed count, restrict $H$ to the remaining columns, continue with the next block."
+    ],
+    "exactness": "approximate",
+    "gap": "The update is optimal only for the chosen indices on the column suffix; the mask comes from the Wanda score, not from the NP-hard joint search over masks."
+  },
+  "note": "Chain follows the official code: column block 512 (the paper states $B = 128$ for unstructured pruning), 1 % diagonal dampening of $H$, dead input channels zeroed; unstructured variant only.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: the multi-weight update is printed Eq. 10, not Eq. 12",
+      "solution.steps[1]: dampening marked (code); Alg. 1 uses H = 2XX^T without it",
+      "note: added chain-vs-paper differences (block 512 vs B = 128, dampening, dead channels)"
+    ]
+  }
+}

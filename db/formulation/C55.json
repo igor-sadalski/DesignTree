@@ -1,0 +1,49 @@
+{
+  "id": "C55",
+  "short": "QK-Wanda",
+  "author": "claude-harness",
+  "source": "papers/QK-Wanda/arxiv_text.tex, Sec. 3 (Eq. 3 QK loss, Eq. 6 GQA loss, Eq. 7 scores, Eq. 8 additive mask selection, Alg. 1), Sec. 4.5 full-block pruning, App. C.1 (sequence-averaged scores)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "Within each block, prune query and key weights so that all pre-RoPE query-key dot products are preserved: minimise the Frobenius error of the pruned against dense QK products under a shared QK budget, retained weights unchanged.",
+    "quote": "therefore scores deletions using a common reconstruction objective for all query--key products",
+    "problem": "$\\min_{z} \\sum_g \\sum_{h \\in \\mathcal H_g} \\|\\hat Q^{(h)\\top} \\hat K^{(g)} - Q^{(h)\\top} K^{(g)}\\|_F^2 \\;\\text{s.t.}\\; \\sum_p z_p = \\lceil s |\\mathcal P| \\rceil$",
+    "variables": "binary removal indicators $z_p$ for all query and key weights of a block (mask only, no weight update)",
+    "objective": "squared Frobenius error of all query-key dot products over calibration tokens, summed over GQA head pairs and averaged over sequences",
+    "constraints": "one shared budget across $W_q$ and $W_k$ of a block (unstructured); the other projections are pruned row-wise by Wanda in this design",
+    "scope": "per decoder block (QK pool); per row (other projections)",
+    "problem_class": "QK dot-product reconstruction with L0 budget",
+    "symbols": "$Q = W_q X + b_q e^\\top$, $K = W_k X + b_k e^\\top$: pre-RoPE projections; $\\mathcal H_g$: query heads sharing key head $g$; $\\mathcal P$: QK weights of the block; $z_p = 1$: weight removed",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 6 (eq:main_unmasked_loss) for the objective; min over z and the budget constraint from Eq. 8 (eq:additive_mask_selection); budget value M = ceil(rho |P|) from Alg. 1",
+      "paper_latex": " \\mathcal L=\\sum_{g=1}^{H_K}\\sum_{h\\in\\mathcal H_g}\n \\norm{\\widehat Q^{(h)\\top}\\widehat K^{(g)}-Q^{(h)\\top}K^{(g)}}_F^2.\n \\label{eq:main_unmasked_loss}",
+      "renamed": "\\norm{\\cdot} -> \\|\\cdot\\|, \\widehat Q^{(h)} -> \\hat Q^{(h)}, \\widehat K^{(g)} -> \\hat K^{(g)}, \\sum_{g=1}^{H_K} -> \\sum_g, \\sum_{p\\in\\mathcal P} -> \\sum_p, \\text{subject to} -> \\text{s.t.}, \\rho -> s (sparsity fraction), M -> \\lceil s|\\mathcal P|\\rceil",
+      "differences": "Assembled from three places of the paper. Objective: Eq. 6 defines the GQA QK reconstruction loss \\mathcal L as a stand-alone equation with no minimisation and no constraint. Minimisation and constraint: Eq. 8 is the paper's only optimisation display, \\min_{z\\in\\{0,1\\}^{|\\mathcal P|}} \\underbrace{\\sum_{p\\in\\mathcal P} S_p z_p}_{\\mathcal L_{\\mathrm{add}}(z)} \\qquad\\text{subject to}\\qquad \\sum_{p\\in\\mathcal P}z_p=M; our one-liner takes its min over z and its budget equality but replaces its objective, the additive surrogate of single-deletion costs, by the coupled loss of Eq. 6 (the paper says thresholding minimises the surrogate and 'does not generally minimize the coupled reconstruction loss'). Budget value: M=\\lceil\\rho|\\mathcal P|\\rceil is written only in Alg. 1, not in Eq. 8. Our one-liner also drops the explicit domain z\\in\\{0,1\\}^{|\\mathcal P|} (bare \\min_z), the summation limits g=1..H_K, and the 1/N average over N calibration sequences (Sec. 3.2 text and App. C.1); the dependence of \\hat Q^{(h)}, \\hat K^{(g)} on z is implicit in both.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Compute each weight's exact single-deletion cost under the QK objective (squared Wanda score times the opposite projection's coordinate energy), then remove the lowest costs, which exactly minimises the additive surrogate built from these costs.",
+    "quote": "Thus thresholding minimizes an additive surrogate constructed from exact individual-deletion costs.",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Per sequence, accumulate $\\|X_{j:}\\|_2^2$ and head-coordinate energies $\\|Q^{(h)}_{i:}\\|_2^2$, $\\|K^{(g)}_{i:}\\|_2^2$",
+      "$S^Q_{ij} = (W^Q_{ij})^2\\|X_{j:}\\|_2^2\\|K^{(g)}_{i:}\\|_2^2$, $S^K_{ij} = (W^K_{ij})^2\\|X_{j:}\\|_2^2\\sum_{h \\in \\mathcal H_g}\\|Q^{(h)}_{i:}\\|_2^2$, sequence-averaged",
+      "Pool Q and K scores of the block; zero the $\\lceil s|\\mathcal P| \\rceil$ lowest",
+      "Other projections: row-wise Wanda; propagate calibration data through the pruned block"
+    ],
+    "exactness": "approximate",
+    "gap": "Top-k exactly minimises the sum of single-deletion costs but ignores interactions between multiple deletions within and across Q and K, so the coupled QK loss is not minimised."
+  },
+  "note": "Chain C55 runs the paper's full-block hybrid (shared-budget QK-Wanda on Q/K, row-wise Wanda on V/O/MLP) with the base unmasked pre-RoPE score; the causal and RoPE-aware variants (QK-Wanda-M/MR) are not ported, and calibration uses 128 length-2048 C4 windows instead of the paper's 8192 length-64 sequences.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: added the paper's equation and algorithm numbers (Eq. 3, 6-8, Alg. 1, App. C.1)",
+      "note: added the calibration difference (128 x 2048 windows vs the paper's 8192 x 64 sequences) from chain.json paper_vs_code"
+    ]
+  }
+}

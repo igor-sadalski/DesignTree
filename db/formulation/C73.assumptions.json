@@ -1,0 +1,146 @@
+{
+ "id": "C73",
+ "short": "LSA",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Low probe error means low redundancy",
+   "text": "A decoder layer whose minimal linear reconstruction error $E_\\ell$ at the probe sparsity is small is taken to hide a few high-error weights (outliers) and so to be important; layers with large, uniform errors are taken to be redundant and are pruned harder.",
+   "kind": "explicit",
+   "evidence": "Although layers with low linear reconstruction error imply that the average error introduced by reducing individual weights is small, large outliers are more likely to appear.",
+   "consequence": "If a small $E_\\ell$ simply means the layer is cheap to prune (the direct reading of Eq. 1), the allocation is inverted and protects the layers that could lose the most weights.",
+   "tree_id": "Q1544"
+  },
+  {
+   "label": "Raw errors comparable across layers",
+   "text": "Ranking layers by $I_\\ell = 1 - E_\\ell/\\sum_i E_i$ treats one unit of squared output error as equally harmful in every layer, although output scale grows with depth and the loss is not equally sensitive to every layer's output.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 4.2 normalises the raw Eq. 1 errors only by their sum over layers ($I^l = 1 - E^l/\\sum_i E^i$), with no per-layer weighting by output norm, layer size or loss sensitivity.",
+   "consequence": "Layers whose outputs are simply larger (typically deep ones) look redundant and are pushed to the top of the sparsity band whatever their effect on perplexity; the paper's own LLaMA3-8B layer-wise allocation gives the last layer the highest sparsity, against the literature it cites.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Error at 50 % ranks any target",
+   "text": "Redundancy is measured once at probe sparsity $p=0.5$ and reused for targets of 60–80 %, which presumes each layer's share $E_\\ell/\\sum_i E_i$ of the total error does not change between the probe and the target sparsity (at a 50 % target the two coincide).",
+   "kind": "explicit",
+   "evidence": "each layer’s error as a fraction of the total error remains stable for p below 70%",
+   "consequence": "At the 70–80 % targets where all the gains are claimed, the layers' relative errors can reorder, so the allocation reflects behaviour at the wrong sparsity; the paper's Table 22 already shows Qwen2.5-7B perplexity moving from 60.20 to 70.95 as $p$ goes from 40 % to 70 %."
+  },
+  {
+   "label": "Probe error tracks Wanda's applied error",
+   "text": "The probe ranks layers by the error of its own full-Gram, correlation-aware greedy masks, which are never applied, while the masks applied at $s_\\ell$ are Wanda's $|w_{ij}|\\,\\|X_{j,:}\\|_2$ masks; the model presumes the probe's layer ranking is also the ranking of the error Wanda's masks incur.",
+   "kind": "implicit",
+   "evidence": "implicit: Algorithm 1 sums the off-diagonal terms of $S=H\\odot(W^\\top W)$ and Sec. 4.1 credits the metric's edge over Wanda to them ('our metric accounts for the additional error that accumulates when multiple weights are pruned simultaneously'); App. J (Table 23) finds allocations built from Wanda's or SparseGPT's own reconstruction errors worse than LSA's (WikiText 22.29 / 20.25 vs 17.57, LLaMA1-7B, SparseGPT, 70 %), so the paper ranks layers on purpose by masks it does not apply, yet the chain prunes every layer with Wanda's diagonal score at $s_\\ell$.",
+   "consequence": "Where correlated inputs make Wanda's error much larger than the probe's, or reorder the layers, the allocation is tuned to masks that are never applied and protects layers that are not the ones Wanda damages most."
+  },
+  {
+   "label": "Layers are independent subproblems",
+   "text": "The pruning problem is split into per-layer reconstruction subproblems and each layer is judged only by its own linear output error, as if removing weights in two layers cost the sum of the separate costs (the off-diagonal layer blocks of the loss Hessian are zero).",
+   "kind": "explicit",
+   "evidence": "For large models, use hierarchical (layer-wise) reconstruction to split the problem into per-layer subproblems.",
+   "consequence": "When the damage of different layers compounds (a shallow layer's error is amplified by later ones), the isolated errors understate the joint cost and the allocation under-protects layers whose damage grows downstream.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "One sparsity per decoder layer",
+   "text": "The decision variable is one sparsity $s_\\ell$ per decoder layer shared by its seven linear projections (the paper's layer-wise granularity, which our chain ports), with the mean over layers equal to the target $s$.",
+   "kind": "explicit",
+   "evidence": "LSA allocates sparsity to each layer by computing their minimal linear reconstruction error.",
+   "consequence": "Projections of different sensitivity share one ratio; the paper itself finds q, k and v sharing a rate suboptimal under GQA, and its block-wise variant beats the layer-wise one on LLaMA3-8B at 70 % with Wanda (80.25 vs 98.75 perplexity).",
+   "tree_id": "Q15"
+  },
+  {
+   "label": "Sparsities stay in a 2β band",
+   "text": "Every layer's sparsity is confined to a band of width $2\\beta$ around the target with mean $s$: the paper writes $[s-\\beta, s+\\beta]$, while the released code's min-max rescale (ported in our chain) gives $s_\\ell\\in[s+\\bar d-2\\beta,\\ s+\\bar d]$, centred on $s$ only when $\\bar d=\\beta$. Good allocations are presumed to lie inside this band.",
+   "kind": "explicit",
+   "evidence": "adjusted within [pr − β,pr + β] ... thereby limiting excessive pruning ... and preventing performance collapse.",
+   "consequence": "A layer that needs a ratio outside the band (e.g. a nearly dense first layer at an 80 % target) cannot get it, so the allocation stops short of what the error ranking calls for."
+  },
+  {
+   "label": "Same sparsity in every output row",
+   "text": "Both the probe and the final Wanda masks remove the same fraction of weights from every output row of a linear layer, so a layer's error is the error of an output-balanced pattern rather than of the best unrestricted mask.",
+   "kind": "explicit",
+   "evidence": "To accelerate error computation, we assign the same sparsity level to all output channels.",
+   "consequence": "Rows whose weights all matter lose as many weights as unimportant rows, which inflates both the probe error and the applied error and blurs the layer ranking.",
+   "tree_id": "Q16"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Greedy group-wise picks approach minimal error",
+   "text": "Finding the $\\lfloor p c_i\\rfloor$-subset with minimal entry sum of $S$ is combinatorial, so Algorithm 1 greedily zeroes, per row and within each block of $B=128$ input columns, the weight of smallest marginal error ($\\lfloor pB\\rfloor$ per group) and takes the accumulated error as the layer's minimal error.",
+   "kind": "explicit",
+   "evidence": "However, exhaustive search is not feasible for LLMs, as the total number of such submatrices is given ... we partition the ci input channels into groups of size B",
+   "consequence": "If the greedy marginal choices and the forced per-group quota sit far from the joint optimum, and unevenly so across layers, $E_\\ell$ is overestimated by different amounts per layer and the redundancy ranking is wrong.",
+   "tree_id": "Q1543"
+  },
+  {
+   "label": "Linear map from importance to sparsity",
+   "text": "Sparsity falls affinely with importance, $s_\\ell = s + \\mathrm{mean}(d) - d_\\ell$; the paper writes $d = 2\\beta I$, while the released code (and our chain) min-max rescales $I$ to $[0,2\\beta]$, so the most and least redundant layers always reach the band edges. No loss is evaluated to check this shape.",
+   "kind": "explicit",
+   "evidence": "Layers with lower importance are assigned higher sparsity. ... s = pr + mean(d) − d",
+   "consequence": "If pruning sensitivity is nonlinear in $E_\\ell$, the map over-prunes the few fragile layers or spreads relief over layers that need none; with min-max scaling one extreme layer compresses all others toward uniform.",
+   "tree_id": "Q18"
+  },
+  {
+   "label": "Dense-model errors stay valid after pruning",
+   "text": "Algorithm 1 runs on the dense model and every $s_\\ell$ is fixed before any layer is pruned, so the allocation presumes the error ranking measured on dense inputs still holds once earlier layers are pruned and later layers see shifted inputs.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper states 'After applying Algorithm1, themodelremainsdenseaswedonotpruneanyweights' and that 'non-uniform sparsity can be pre-calculated'; the errors are never recomputed during the sequential Wanda pass.",
+   "consequence": "Pruning shallow layers changes the activations, Gram matrices and true errors of deeper layers, so their precomputed sparsities are stale and can be too high exactly where damage accumulates."
+  },
+  {
+   "label": "One β table fits every model",
+   "text": "The half-width $\\beta$ is set per target sparsity from one table (0.04 at 50 %, 0.15 at 70 %, 0.12 at 80 %) used for every model; the paper never says how the table was chosen, and its only $\\beta$ sweep (Figure 3) is WikiText perplexity of LLaMA3-8B at 70 % with block-wise allocation, i.e. the evaluation metric itself and not the layer-wise variant our chain ports. The values are presumed to transfer across model families, sizes and granularities.",
+   "kind": "explicit",
+   "evidence": "we report the hyperparameter β used to scale importance scores (their magnitudes vary with the sparsity ratio). To facilitate reproduction, we list the chosen values in Table 20.",
+   "consequence": "Too small a $\\beta$ reverts LSA to uniform and too large over-prunes the weakest layers; a value read off one model's evaluation perplexity at another granularity need not suit other models or sparsities, and the irregular table (0.02–0.15) follows no simple rule."
+  },
+  {
+   "label": "Mean of seven linears' errors",
+   "text": "The paper states one minimal error per layer, but Algorithm 1 returns one $E_k$ per linear projection; the released code (and our chain) takes the absolute mean of the seven raw $E_k$, presuming their unnormalised scales are commensurable.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 4.2 says 'For each layer, we measure redundancy using the minimal error calculated by Algorithm 1', while Algorithm 1 takes one weight $W$ and returns one $E$; the code averages the 7 projections' raw errors, not normalised by size $c_o c_i$ or output norm.",
+   "consequence": "Projections with the largest raw errors (more pruned weights, larger activations) dominate the layer error, so the layer ratio follows one or two projections instead of the layer's overall sensitivity."
+  },
+  {
+   "label": "Wanda's diagonal masks hold up above target",
+   "text": "Each layer is pruned at its $s_\\ell$ by Wanda's row-wise top-$k$ on $|w_{ij}|\\,\\|X_{j,:}\\|_2$ with no weight update, which minimises the layer's output error only when input channels are uncorrelated (diagonal Gram); the allocation pays off only if these masks still behave at the top of the band, about 85 % for a 70 % target with $\\beta=0.15$.",
+   "kind": "implicit",
+   "evidence": "implicit: the chain applies Wanda at the non-uniform $s_\\ell$ and discards the probe's correlation-aware masks, although App. H (Table 21) finds those masks better than Wanda's at uniform 70 % (LLaMA1-7B WikiText 62.24 vs 83.45); Table 15 shows uniform Wanda on LLaMA1-7B jumping from 83.45 to 6548.71 perplexity between 70 % and 80 %, and the per-layer LSA allocation of Table 18 (a SparseGPT run on LLaMA3-8B) sends layer 31 to 0.8520.",
+   "consequence": "If Wanda's error grows steeply above the target, or correlated inputs make its masks far worse than full-Gram ones, the extra damage in up-sparsified layers outweighs the relief in protected ones and LSA loses its edge over uniform sparsity.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "128 C4 windows fix the Gram",
+   "text": "The probe's full Gram $H = X^\\top X$ (up to $11008\\times 11008$ per projection) and the Wanda channel norms are estimated from 128 random C4 sequences of 2048 tokens, presuming this sample gives a stable layer ranking that carries over to WikiText and zero-shot inputs.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 5.2 says 'For calibration, each method randomly samples 128 examples of 2048 tokens from the C4 dataset' and reports the mean of at least five seeds, but gives no spread of the allocation across calibration samples.",
+   "consequence": "Noisy off-diagonal entries of $H$ shift the greedy picks and $E_\\ell$, so the allocation changes with the calibration draw and fits C4 rather than the evaluation text."
+  },
+  {
+   "label": "Prune layers in order on pruned inputs",
+   "text": "The Wanda pass visits decoder layers in forward order and scores layer $\\ell$ with activations of the already pruned layers $1,\\dots,\\ell-1$, presuming these inputs reflect the pruned model better than the dense ones the probe used.",
+   "kind": "implicit",
+   "evidence": "implicit: the implementation (I73) captures each layer's inputs after the preceding layers are pruned, as Wanda's code does, while the probe pre-pass uses dense activations; the paper only says it excludes 'the forward propagation and sparsity allocation' from its timing.",
+   "consequence": "If pruned-prefix activations are a worse proxy, later layers' row scores mis-rank weights and the masks drift from the dense statistics the sparsities were derived from.",
+   "tree_id": "R1"
+  }
+ ],
+ "review": {
+  "dropped": [],
+  "added": [],
+  "relabelled": [
+   "Probe error tracks Wanda's applied error — reworded, tree_id Q6 removed. Q6 (diagonal input Gram) is only a sufficient condition for the probe and Wanda to agree, not this ranking claim; it moves to the Wanda-mask solution item. The quoted sentence ('our metric accounts for the additional error ...') is in Sec. 4.1 (it points to App. H), not in App. H; App. J Table 23 (22.29 / 20.25 vs 17.57) added to show the paper ranks layers by masks it does not apply. Text also fixed: Wanda's score is the single-weight error in any case, the joint error of the pruned set is what needs uncorrelated inputs. Kept on the formulation side and implicit.",
+   "Layers are independent subproblems — reworded to non-interaction in the loss (P4: off-diagonal layer blocks of the Hessian are zero). The clause 'computed on dense inputs as if the other layers were untouched' was dropped because it duplicates the solution item 'Dense-model errors stay valid after pruning'. Explicit evidence (Sec. 3.1, verbatim) and P4 kept.",
+   "Sparsities stay within ±β of target -> Sparsities stay in a 2β band — the fragments are verbatim, but with the released code's min-max rescale (code.py allocate) $s_\\ell\\in[s+\\bar d-2\\beta, s+\\bar d]$, centred on $s$ only when $\\bar d=\\beta$ (Table 18 gives 0.552–0.852 at s=0.7, β=0.15); under the paper's literal $d=2\\beta I$ with $I_\\ell\\approx 1-1/L$ the spread would be far narrower. The paper's own reason ('thereby limiting excessive pruning and preventing performance collapse') replaces 'large gaps were seen to collapse performance'.",
+   "One β table fits every model — reworded. The paper never states how Table 20 was chosen; its only β sweep (Figure 3) is WikiText perplexity of LLaMA3-8B at 70 % with block-wise allocation, the evaluation metric itself and not the layer-wise variant we port. Values (Table 20) and the App. G quote verified; transfer point kept.",
+   "Wanda holds up above the target -> Wanda's diagonal masks hold up above target — absorbs the chain's Q6 (pseudocode 73.3 = C6/6.2) and now carries tree_id Q6. It adds App. H Table 21: the probe's greedy masks beat Wanda's at uniform 70 % (LLaMA1-7B WikiText 62.24 vs 83.45), so the solver throws away the better mask. Evidence fixed: Table 18 (layer 31 at 0.8520) is a SparseGPT run, not Wanda. Table 15 figures (83.45 to 6548.71) verified.",
+   "Prune layers in order on pruned inputs — moved to the last solution slot (lowest priority), as the skeptic suggested; text, implicit kind and R1 unchanged.",
+   "Raw errors comparable across layers — consequence says 'top of the sparsity band' instead of '$s+\\beta$', to match the reworded band item; implicit and P5 kept as the skeptic confirmed.",
+   "Error at 50 % ranks any target — kept (App. I fragment verbatim, Table 22 figures verified); the text now notes that the probe and the target coincide at a 50 % target, per the skeptic's caveat.",
+   "Mean of seven linears' errors — kept unchanged. The skeptic's optional tree_id Q1544 was not added: Q1544's claim is that the mean probe error measures redundancy, which is the first formulation item and already carries Q1544; this item is only about the seven raw $E_k$ being commensurable."
+  ]
+ }
+}

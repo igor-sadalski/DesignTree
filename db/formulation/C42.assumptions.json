@@ -1,0 +1,124 @@
+{
+ "id": "C42",
+ "short": "DaSS",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Weights of one neuron share importance",
+   "text": "DaSS carries the dependency-group premise of structured pruning (gate row $i$, up row $i$ and down column $i$ belong to one intermediate neuron) into unstructured scoring: whatever extra importance the down projection gives neuron $i$'s weights, the gate and up weights of neuron $i$ should receive too. The model is faithful only if the loss really prefers these three weight groups to be kept or cut in step.",
+   "kind": "explicit",
+   "evidence": "If all weights in \\( \\mathbf{W^{(3)\\top}_{:,i}} \\) are emphasized importance through additional importance indicator, such as augmenting corresponding input activations in Eq. \\ref{eq:wanda}, then the weights in \\( \\mathbf{W^{(1)\\top}_{i,:}} \\) and \\( \\mathbf{W^{(2)\\top}_{i,:}} \\) should also be emphasized similar importance.",
+   "consequence": "If the gate/up weights of a large-norm neuron are not more loss-critical than those of a small-norm neuron, the shared factor over-protects outlier neurons and spends each column's budget on the wrong rows.",
+   "tree_id": "Q907"
+  },
+  {
+   "label": "Intermediate norm measures neuron importance",
+   "text": "The $\\ell_2$ norm of a neuron's intermediate activation $y_i$ over the calibration tokens is taken as its group importance, so the neurons that produce activation outliers are the ones to protect; no gradient, Hessian or down-projection weight enters this indicator.",
+   "kind": "explicit",
+   "evidence": "Thus, we use the norm of intermediate activations $\\| \\mathbf{y} \\|_2$ as the group importance indicator.",
+   "consequence": "A neuron with a large activation that the down projection then multiplies by small weights, or whose output is redundant, is wrongly favoured, while a small-norm neuron the model relies on loses more of its gate/up weights than it should.",
+   "tree_id": "Q906"
+  },
+  {
+   "label": "Equal quota per input column (gate/up)",
+   "text": "In the gate and up projections each input column is a comparison group: every hidden input channel $j$ loses exactly a fraction $s$ of its $d_{\\text{int}}$ gate/up weights, so the input-channel scale $\\|X_j\\|_2$ never enters the cut, while the down projection and attention keep Wanda's per-output-row quota. How many weights one neuron keeps is not fixed (a large-$\\|y_i\\|_2$ neuron can keep all its gate/up weights and a dead one lose all of them), and the paper asserts that the input outliers Wanda protects matter less for GLU input projections than assumed.",
+   "kind": "explicit",
+   "evidence": "Therefore, we choose to use input-balanced pruning for \\texttt{Gate-Proj} and \\texttt{Up-Proj} pruning, in which the weights are compared for each input individually. ... the inportance of input activation outliers is not as pronounced as previously assumed",
+   "consequence": "If outlier hidden channels need more of their gate/up fan-out kept, the per-column quota cuts a fraction $s$ of every outlier channel and the loss rises where a per-row or layer-wise budget would have held it.",
+   "tree_id": "Q905"
+  },
+  {
+   "label": "Magnitude times neuron norm ranks harm",
+   "text": "A weight's harm is taken to factorise into its magnitude and a per-neuron factor $\\|y_i\\|_2^{\\alpha}$, in the same way for a gate weight (acting through $\\sigma$) and an up weight (acting linearly); no reconstruction error or curvature term enters the score.",
+   "kind": "explicit",
+   "evidence": "we evaluate weight importance based on the product of weight magnitude and corresponding group importance score.",
+   "consequence": "Where a weight's effect depends on the gate's saturation, on the sign of the paired gate/up output or on correlations between inputs, the separable score misranks weights and the kept set is not the one with the least output error."
+  },
+  {
+   "label": "Down projection keeps Wanda's diagonal score",
+   "text": "The down projection, whose scores anchor the whole dependency argument, is scored with Wanda's $|W_{ij}|\\,\\|y_j\\|_2$ per output row. That score is the diagonal of the layer reconstruction error, so it presumes the GLU intermediate channels are uncorrelated on the calibration set and that the outlier neurons Wanda protects there are the right ones to protect.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 5 reuses Wanda's metric ('In \\texttt{Down-Proj} pruning, the pruning metric is the same with Wanda'), and Sec. 3 builds the gate/up factor on 'In \\texttt{Down-Proj} pruning, Wanda prioritizes the weights linked to outliers in intermediate activations.' The diagonal-Gram premise behind that metric is never stated; the chain cites C2/2.1 Q6 on the down-projection line.",
+   "consequence": "If intermediate channels are strongly correlated (the Hadamard product makes $y$ heavy-tailed and co-activating), the down-projection ranking misjudges which weights matter, and the gate/up masks copy the same misjudgment through the shared $\\|y_i\\|_2^{\\alpha}$ factor.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Uniform sparsity in every layer",
+   "text": "Every pruned linear layer in every decoder block gets the same sparsity $s$; the paper keeps this because uniform layer-wise sparsity converts directly to N:M patterns, and no sparsity is reallocated between MLP and attention or across depth.",
+   "kind": "explicit",
+   "evidence": "We apply a uniform sparsity ratio across all the pruned layers",
+   "consequence": "If early blocks or the down projections tolerate less sparsity (the paper itself finds the early layers more sensitive on MMLU), a uniform $s$ over-prunes them and the whole-model loss exceeds what a non-uniform allocation at the same parameter count would give.",
+   "tree_id": "Q1"
+  },
+  {
+   "label": "Mask only, kept weights unchanged",
+   "text": "The only decision is the binary mask: kept weights stay at their dense values and the model has no reconstruction or update step; the paper reads its parity with SparseGPT at high sparsity as evidence that locating the sparse network is enough.",
+   "kind": "explicit",
+   "evidence": "Without weight updating, it still matches the performance of SparseGPT even at high sparsity as demonstrated in Section 4.4.",
+   "consequence": "Where the kept weights would need to absorb the removed ones' contribution, the mask-only model keeps the full uncompensated error, as in the 50 % unstructured rows where SparseGPT's update still wins (LLaMA2-7B 6.38 vs 6.44, ReluLLaMA-7B/13B 7.22 vs 7.24 and 6.39 vs 6.40, LLaMA2-70B task mean 71.76 vs 71.35)."
+  },
+  {
+   "label": "C4 calibration matches test inputs",
+   "text": "The norms $\\|y_i\\|_2$ and $\\|X_j\\|_2$ are measured on 128 random 2048-token C4 training windows, while the pruned model is judged on WikiText-2 perplexity, zero-shot tasks and MMLU; the formulation treats the calibration activations as representative of test-time activations.",
+   "kind": "implicit",
+   "evidence": "implicit: Eqs. 4 and 5 use $\\|\\mathbf{y}_i\\|_2$ computed on the C4 calibration set as the importance of weights whose loss is evaluated on held-out text; Fig. 3 varies the number of calibration sequences but never their source.",
+   "consequence": "If which neurons produce outliers shifts with the input domain or sequence length, the neurons protected on C4 are not the ones the test text relies on, and the pruned model's loss rises beyond what the calibration statistics suggest.",
+   "tree_id": "P1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Alpha 0.5 transfers across models",
+   "text": "One group-importance strength $\\alpha=0.5$, chosen in preliminary studies, is used for every model, GLU variant, sparsity level and task; the exponent sets how far the ranking inside a column departs from pure magnitude towards pure neuron norm.",
+   "kind": "explicit",
+   "evidence": "We empirically find that $\\alpha=0.5$ is a well-balanced point for different models and datasets in our preliminary studies.",
+   "consequence": "If the right strength varies (the ablation already prefers $0.25$ on LLaMA2-7B), a mis-set $\\alpha$ either ignores the dependency signal or lets a few outlier neurons monopolise the kept weights of every column."
+  },
+  {
+   "label": "128 windows fix intermediate norms",
+   "text": "One scalar per intermediate neuron, $\\|y_i\\|_2$ pooled over all tokens of 128 C4 windows, is assumed to be estimated well enough to rank weights across neurons inside every column, even though the Hadamard product in GLU makes intermediate activations highly variable.",
+   "kind": "explicit",
+   "evidence": "Even though only using intermediate activations, our method demonstrates minimal sensitivity to changes in the number of calibration samples.",
+   "consequence": "Noisy norm estimates swap the order of neurons within a column, so the per-column cut favours neurons that happened to spike on the calibration windows rather than those that matter on average."
+  },
+  {
+   "label": "Dense-block norms valid after pruning",
+   "text": "The solver scores gate, up and down projections from one set of norms $\\|y_i\\|_2$ recorded with the whole block still dense, then cuts all three at once (our chain also cuts the attention projections from the same dense pass). Pruning gate/up or attention changes $y$ and the MLP inputs, but neither the down-projection scores nor the gate/up ranking are refreshed.",
+   "kind": "implicit",
+   "evidence": "implicit: Eqs. 4 and 5 share one $\\|\\mathbf{y}_i\\|_2$ per neuron; the official prune_wandinter collects scaler_row for the three MLP linears in a dense forward of the block, prunes them, and only then recomputes the block output, and our chain's prune_model scores every linear of block $b$, attention included, from that one statistics pass.",
+   "consequence": "After the gate/up cut a neuron's true activation norm can shrink or grow, so the down projection is pruned against a $y$ the pruned model never produces and the outlier status assigned by the dense block may no longer hold."
+  },
+  {
+   "label": "Pruned-stream inputs, forward block order",
+   "text": "Blocks are pruned once in forward order and the calibration activations entering block $b$ come from the already pruned blocks $1,\\dots,b-1$; earlier masks are never revisited after later blocks are pruned.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper describes only the per-weight score; its released prune_wandinter overwrites the block inputs with the outputs of the pruned block (inps, outs = outs, inps) before moving to the next block.",
+   "consequence": "If upstream pruning shifts which neurons carry outliers, the single pass locks in masks a second pass would correct, and the errors of the first blocks propagate into every later score.",
+   "tree_id": "R1"
+  },
+  {
+   "label": "Wanda on attention composes with DaSS",
+   "text": "Whole-model pruning scores the attention projections with Wanda's per-row $|W_{ij}|\\,\\|X_j\\|_2$ while DaSS prunes the three MLP projections, and the two criteria are assumed not to interact, so the MLP-only advantage over Wanda survives once attention is pruned too (our benchmark prunes every decoder linear).",
+   "kind": "explicit",
+   "evidence": "Since DaSS is not applicable to attention module pruning, we employ the Wanda method to prune the attention module, ensuring overall efficiency remains consistent with Wanda.",
+   "consequence": "If attention pruning dominates the loss of a 7B model, the MLP-only gain over Wanda (6.44 vs 6.50 on LLaMA2-7B) may shrink in our all-linear setting, which the paper evaluates only on LLaMA2-70B downstream tasks (zero-shot and MMLU)."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Input outliers need no extra protection — duplicate of 'Equal quota per input column (gate/up)': within an input column $\\|X_j\\|_2$ is a constant, so its absence from the gate/up score follows mechanically from the column-balanced grouping. Its verbatim related-work fragment ('the inportance of input activation outliers is not as pronounced as previously assumed') and its outlier-channel consequence are folded into that item.",
+   "Column-wise N:M is hardware-friendly — the chain runs unstructured per-column top-k (the $\\lfloor s\\,d_{\\text{out}}\\rfloor$ lowest per column) and never the N:M branch, and the item is a speed claim, not one the solver needs to keep the loss low. The concern itself is real (the 'Extension to N:M Sparsity' paragraph lays gate/up N:M along each input's outputs, not the reduction dimension), but it belongs in a limitations note."
+  ],
+  "added": [
+   "Down projection keeps Wanda's diagonal score — accepted as implicit with tree_id Q6 (C2/2.1, which the chain's pseudocode cites on the down/attention line). 'In \\texttt{Down-Proj} pruning, the pruning metric is the same with Wanda' and 'Wanda prioritizes the weights linked to outliers in intermediate activations' are verbatim, the gate/up factor is built on what that metric protects, and the paper never states the diagonal-Gram premise. It goes in the formulation (unlike C2, where Q6 sits in the solution) because C42's model is the score itself, with no reconstruction objective stated."
+  ],
+  "relabelled": [
+   "Equal quota per input column (gate/up) — label, first evidence and Q905 kept; text and consequence reworded. The skeptic is right: neuron $i$ has one weight in each column, so a per-column quota fixes how many of each hidden channel's $d_{\\text{int}}$ gate/up weights go, not how many each neuron keeps, and the draft's 'an outlier neuron can never keep all its weights' was wrong. The dropped outlier item's fragment is added as second evidence.",
+   "Mask only, kept weights unchanged — label and evidence kept; consequence reworded. Table 1 puts DaSS ahead of SparseGPT at 2:4 on every model and Table 3 at 70 % and 80 %, so the draft's '2:4, 70 % and above' contradicted the paper. The update still wins at 50 % unstructured: LLaMA2-7B 6.38 vs 6.44, ReluLLaMA 7.22 vs 7.24 and 6.39 vs 6.40, LLaMA2-70B task mean 71.76 vs 71.35.",
+   "Wanda handles attention at same sparsity -> Wanda on attention composes with DaSS — 'same sparsity' duplicated 'Uniform sparsity in every layer', and the draft's 'the paper never reports' the all-linear setting was false (the Sparsity paragraph: in the LLaMA2-70B task-wise evaluation 'both attention and MLP modules are pruned'). Evidence kept; the consequence now says the paper checks it only on LLaMA2-70B downstream tasks. The 'attention shifts the MLP inputs' point from the skeptic's wording is in the dense-block item instead, to avoid overlap.",
+   "Dense-block norms valid after pruning — label kept (the official prune_wandinter does one hooked dense forward, prunes gate/up/down, then recomputes outs). Text and evidence widened by one clause, because our chain's prune_model also cuts the attention projections from the same dense-pass statistics, which shifts the MLP inputs and $y$ as well.",
+   "128 windows fix intermediate norms — label and evidence kept; 'averaged over 128 C4 windows' corrected to a norm pooled over all tokens of the 128 windows, as the skeptic noted (the ranking is unchanged)."
+  ]
+ }
+}

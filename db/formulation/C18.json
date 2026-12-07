@@ -1,0 +1,49 @@
+{
+ "id": "C18",
+ "short": "AlphaPruning",
+ "author": "claude-harness",
+ "source": "papers/AlphaPruning/arxiv_text.tex, Sec. 4.1-4.3 (Eq. 2-4), App. E (tau: $s_1=1-\\tau$, $s_2=1+\\tau$; per-block vs per-matrix), App. F (tau values)",
+ "formulation": {
+  "stated": "none",
+  "summary": "Our reading: no optimisation problem is posed. Per-block sparsity is a linear map of the heavy-tail exponent $\\alpha$ of each layer's eigenspectrum (heavier tail means better trained, so prune less) under a global budget.",
+  "quote": "Layers with more heavy-tailed ESDs, which contain more learned signals, are assigned lower sparsity, while layers with light-tailed ESDs are assigned higher sparsity.",
+  "problem": "choose $s_\\ell$ increasing in $q_\\ell$ s.t. $\\sum_\\ell s_\\ell d_\\ell = s\\sum_\\ell d_\\ell$; then per row keep top-k of $|W_{ij}|\\,\\|X_j\\|_2$ (Wanda)",
+  "variables": "per-block sparsity ratios $s_\\ell$, then the Wanda mask inside each layer",
+  "objective": "none written; HT-SR theory is cited to argue that keeping heavy-tailed layers denser preserves layer quality on average",
+  "constraints": "global parameter budget (size-weighted mean sparsity $s$); $s_\\ell\\in[\\eta s_1,\\eta s_2]$ with $s_{1,2}=1\\mp\\tau$; per-row unstructured mask within each layer",
+  "scope": "whole model (allocation) + per row (mask)",
+  "problem_class": "sparsity allocation across layers",
+  "symbols": "$q_\\ell$: block mean of the Hill estimate $\\alpha$ of the power-law exponent of eigenvalues of $W^\\top W$; $d_\\ell$: parameters of block $\\ell$; $\\eta$: budget normaliser; $\\tau$: non-uniformity",
+  "problem_source": {
+   "status": "assembled",
+   "equation": "Eq. 3 (\\label{eqn:sparsity-all}, Sec. 4.3 'Allocating sparsity based on the layer quality', arxiv_text.tex line 180) for the allocation rule; unnumbered inline identity in the same section (line 185) for the budget; the paper writes no \\min/\\argmin",
+   "paper_latex": "\\phi(\\mathbf{q})_i = \\eta \\left[ \\frac{q_i - q_{\\text{min}}}{q_{\\text{max}} - q_{\\text{min}}} (s_2 - s_1)  + s_1 \\right]. ; $\\sum_{i=1}^L \\phi(\\mathbf{q})_i  d_i = S \\cdot \\sum_{i=1}^L d_i$",
+   "renamed": "$\\phi(\\mathbf{q})_i$ -> $s_\\ell$, $q_i$ -> $q_\\ell$, $S$ -> $s$, block index $i$ -> $\\ell$ (explicit limits $i=1..L$ dropped)",
+   "differences": "Not copied: the paper poses no optimisation problem (stated = none) and our line joins two places of Sec. 4.3 with one piece from outside the paper. (1) 'choose $s_\\ell$ increasing in $q_\\ell$' weakens Eq. 3 to monotonicity: the affine min-max map, $\\eta$, $s_1$, $s_2$ (App. E: $s_{1,2}=1\\mp\\tau$) and the band $[\\eta s_1,\\eta s_2]$ are dropped from the problem line (the band is kept in 'constraints'). (2) The constraint $\\sum_\\ell s_\\ell d_\\ell = s\\sum_\\ell d_\\ell$ is the inline identity of line 185 term for term (same sum, same weights $d_i$, same equality), renamed; the paper uses it to solve for the normaliser $\\eta$, our line reads it as the budget constraint. (3) 'then per row keep top-k of $|W_{ij}|\\,\\|X_j\\|_2$ (Wanda)' is written nowhere in this paper (no score or mask formula; Wanda is named only in prose as one of three base intra-layer pruners, Sec. 4.4 and 5.1) and comes from the chain's choice of base method. The separator ' ; ' in paper_latex is ours. Tagged assembled, not ours, because a paper equation is lifted verbatim into our line (same rule as OWL C6 and TRIM C58).",
+   "checked_by": "claude-harness-eqsrc-verified",
+   "when": "2026-11-30"
+  }
+ },
+ "solution": {
+  "summary": "Estimate each matrix's power-law exponent with the Hill estimator, average it per block, map it linearly to sparsities rescaled to the global budget, then prune each layer with Wanda at its block's sparsity.",
+  "quote": "In practice, the heavy-tailed structure is measured by fitting a PL distribution to the ESD, and extracting the PL exponent $\\alpha$ as the indicator.",
+  "solver_class": "closed-form allocation + closed-form score + top-k",
+  "steps": [
+   "Eigenvalues of $W^\\top W$ per matrix; $\\alpha=1+k/\\sum_{i=1}^{k}\\ln(\\lambda_{n-i+1}/\\lambda_{n-k})$, $k$ by Fix-finger",
+   "$q_\\ell$ = mean $\\alpha$ over the matrices of block $\\ell$",
+   "$s_\\ell=\\eta[(q_\\ell-q_{\\min})/(q_{\\max}-q_{\\min})\\,(s_2-s_1)+s_1]$, $\\eta$ set to meet the budget",
+   "Prune each layer at sparsity $s_\\ell$ with the base method (paper: Magnitude, Wanda or SparseGPT); chain: Wanda score $|W_{ij}|\\,\\|X_j\\|_2$ per row"
+  ],
+  "exactness": "heuristic",
+  "gap": "No objective links $\\alpha$ to the loss; the linear map and $\\tau$ are tuned choices, and the per-layer mask is Wanda's heuristic."
+ },
+ "note": "Our code picks the Fix-finger threshold by a Kolmogorov-Smirnov search over a candidate interval instead of the ESD peak; otherwise it is the paper's per-block allocation with Wanda.",
+ "verified": {
+  "by": "claude-harness-verify",
+  "when": "2026-11-30",
+  "changes": [
+   "source: App. C is the HT-SR metric definitions; tau and the per-block ablation are App. E, the tau values App. F",
+   "steps[3]: the paper applies the allocation to Magnitude, Wanda and SparseGPT; Wanda is the chain's choice, now stated as such"
+  ]
+ }
+}

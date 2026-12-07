@@ -1,0 +1,140 @@
+{
+  "id": "C21",
+  "short": "DLP",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Higher median score marks a redundant layer",
+      "text": "The unimportance of decoder layer $\\ell$ is the median of its Wanda scores, $S^\\ell=\\mathrm{median}_{ij}\\big(|W^\\ell_{ij}|\\,\\|X^\\ell_j\\|_2\\big)$, i.e. the bulk of the score distribution rather than the outlier tail the parent OWL counted, and a higher median is read as more redundancy, so the layer gets a higher sparsity. Inside a layer Wanda reads a higher score as a more important weight, so the sign flips at the layer level, and no loss, gradient or ablation of the layer enters the ranking.",
+      "kind": "explicit",
+      "evidence": "A lower median within a layer suggests minimal redundancy in its weights, whereas a higher median implies greater redundancy.",
+      "consequence": "If the median instead tracks how large a layer's weights and activations are, the allocation moves budget away from exactly the layers whose outputs carry the most signal.",
+      "tree_id": "Q275"
+    },
+    {
+      "label": "Layer medians share one scale",
+      "text": "Eq. 6 divides each $S^\\ell$ by the sum over layers and Algorithm 1 min-max scales $I^\\ell$ across layers, which treats the raw medians of $|W|\\,\\|X_j\\|_2$ in different decoder layers as lying on one common scale, although the sum is one constant shared by all layers and so cannot make them comparable. Depth-dependent scale from the RMSNorm gains (LLaMA is pre-norm, so q, k, v, gate and up see normalised inputs), from the inputs of o and down, and from the weight magnitudes is not corrected for.",
+      "kind": "explicit",
+      "evidence": "To make the importance across different layers comparable, we compute a normalized relative unimportance and convert it into relative importance.",
+      "consequence": "Scale drift with depth then masquerades as redundancy, so the overall trend of increasing sparsity with depth in Fig. 2 (layer 30 at 0.832, layer 31 at 0.813 at 70 %) may reflect gain and activation scales rather than how much each layer matters."
+    },
+    {
+      "label": "Layer pruning costs are separable",
+      "text": "Each decoder layer's sparsity $R_\\ell$ is set from its own dense median $S^\\ell$, the other layers entering only through one shared affine rescaling, so the allocation presumes a layer's cost of pruning depends on its own sparsity and not on how much the layers before or after it lose. No cross-layer objective is optimised, only the rule that less important layers take more sparsity.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 6 and Algorithm 1 compute each $R_\\ell$ from $S^\\ell$ through one affine map common to all layers, with no term coupling the layers; Sec. 3.3 gives only the principle 'Layers with lower importance have less impact on model performance, so they should be assigned higher sparsity', while the per-block appendix itself blames uneven sparsity for 'potentially disrupting inter-layer information flow'.",
+      "consequence": "If errors from heavily pruned layers compound through later ones, a per-layer score misprices the trade-off and the band can starve the layers whose damage propagates furthest."
+    },
+    {
+      "label": "One sparsity per decoder layer",
+      "text": "The decision variable is one ratio $R_\\ell$ per decoder layer shared by its seven linear projections (q, k, v, o, gate, up, down), with the mean over layers equal to $R$; the paper's per-projection variant gave perplexity 3463 against 20.46 at 70 %.",
+      "kind": "explicit",
+      "evidence": "comparing importance at the layer level ensures uniform sparsity across Transformer blocks within each layer, which proves to be more beneficial for the performance of LLMs.",
+      "consequence": "If projections within a layer differ in how pruning hurts them, the shared ratio over-prunes the sensitive ones, while the paper's per-projection failure shows the statistic cannot be trusted below the layer unit.",
+      "tree_id": "Q15"
+    },
+    {
+      "label": "Layer sparsities within ±α of target",
+      "text": "Good allocations are presumed to lie in a band of half-width $\\alpha$ around the target, $R_\\ell\\in[R-\\alpha,R+\\alpha]$ with mean $R$ (Algorithm 1 actually gives $[p+m-2\\alpha,\\,p+m]$ with $m$ the mean of the scaled scores); $\\alpha$ is a tuned constant, not derived from any layer's error growth.",
+      "kind": "explicit",
+      "evidence": "To mitigate the risk of severe performance degradation due to excessive pruning in a specific layer, we compress the range of importance into [0, 2$\\alpha$].",
+      "consequence": "An allocation that needs a wider gap (a nearly dense first layer, an almost empty late layer) is unreachable, and too wide a band at a given $R$ pushes some layers past the point where Wanda's masks collapse."
+    },
+    {
+      "label": "Weight times input norm is per-weight error",
+      "text": "Both the layer statistic $S^\\ell$ and the row masks use the Wanda score $A^\\ell_{ij}=|W^\\ell_{ij}|\\,\\|X^\\ell_j\\|_2$, whose squares add up to the Eq. 1 error of removing several weights of a row only when the input Gram matrix $X^{\\ell\\top}X^\\ell$ is diagonal, i.e. input channels are uncorrelated on the calibration set.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 3 scores each weight by $|\\mathbf{W}^l_{ij}|\\cdot\\|\\mathbf{X}^l_j\\|_2$ alone, but the Eq. 1 error of removing a set of weights in row $i$ is $\\sum_{j,k}W_{ij}W_{ik}(\\mathbf{X}^{l\\mathrm{T}}\\mathbf{X}^l)_{jk}$, which equals the sum of the squared scores only when the off-diagonal entries vanish; the paper calls the score a 'first-order approximation form' of SparseGPT's metric and never states the condition.",
+      "consequence": "With correlated input channels the score misranks weights, so both the layer medians that drive the allocation and the masks inside each layer are built on a wrong error estimate.",
+      "tree_id": "Q6"
+    },
+    {
+      "label": "Layer output error stands in for loss",
+      "text": "The mask step is posed as Eq. 1: in each layer keep a fraction $1-R_\\ell$ of the weights so that the squared output error $\\|W^\\ell X^\\ell-\\hat W^\\ell X^\\ell\\|_2^2$ is small, with nothing in the model tying this error to the end loss. A low per-layer Eq. 1 error at the allocated ratio $R_\\ell$ is presumed to mean a low model loss.",
+      "kind": "explicit",
+      "evidence": "Specifically, for each layer $l$, the goal is to determine target weights $\\hat{\\mathbf{W}}_l$ that achieve a predefined pruning ratio $R$ while minimizing the squared error.",
+      "consequence": "Where output directions of a layer weigh unequally in the end loss, a lower Eq. 1 error in each layer can still raise perplexity."
+    },
+    {
+      "label": "Same sparsity in every output row",
+      "text": "Inside each linear layer the ratio $R_\\ell$ is imposed on every output row, which the paper's granularity study found better than one threshold per layer (20.46 vs 39.02 at 70 %).",
+      "kind": "explicit",
+      "evidence": "During the actual pruning process, we perform pruning based on per output rather than per layer.",
+      "consequence": "Rows whose weights are all important lose as many entries as rows full of near-zero weights, so a row-level budget mismatch is baked in regardless of the layer ratio.",
+      "tree_id": "Q16"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Affine importance-to-sparsity map is near-best",
+      "text": "Algorithm 1 min-max scales $I^\\ell$ into $[0,2\\alpha]$ and sets $R_\\ell=p+m-d_\\ell$; since $I^\\ell$ is affine in $S^\\ell$, the inversion and sum-normalisation of Eq. 6 cancel to $d_\\ell=2\\alpha(S_{\\max}-S^\\ell)/(S_{\\max}-S_{\\min})$, so $R_\\ell$ is linear in the raw median. The least and most redundant layers always end up exactly $2\\alpha$ apart, whatever the actual spread of the medians.",
+      "kind": "explicit",
+      "evidence": "Adjusting the range of relative importance helps to make pruning decisions more balanced and precise across layers.",
+      "consequence": "If the loss response to a layer's sparsity is nonlinear or saturating in its median, the fixed-shape map over-prunes the extreme layers and misses budget in the middle, and a model with nearly equal medians still gets the full $2\\alpha$ spread.",
+      "tree_id": "Q18"
+    },
+    {
+      "label": "One layer ranking serves every sparsity",
+      "text": "RID is computed once from the dense model, independent of the target $p$, and only the spread $\\alpha$ changes with the target (hyperparameter table), so the ordering of layers by importance is presumed to be the same at 50 % as at 80 % sparsity.",
+      "kind": "implicit",
+      "evidence": "implicit: Algorithm 1 uses $p$ only in the last step $R_j\\leftarrow p+m-d_j$ and $I^\\ell$ does not depend on it; Sec. 3.4 notes only that the RID's 'scale is still influenced by the sparsity level' and then tunes $\\alpha$ per sparsity, never re-ranking the layers.",
+      "consequence": "If layer sensitivities cross over as sparsity grows (a layer that copes at 50 % collapses at 80 %), the high-sparsity allocation follows the wrong ordering and no value of $\\alpha$ can fix it."
+    },
+    {
+      "label": "Pooled projection median is the layer statistic",
+      "text": "Eq. 5 is written for one weight matrix per layer, but a decoder layer holds seven projections; the released ratio file takes one median over their concatenated scores, which presumes attention and MLP score scales are commensurable and lets the three MLP matrices (two thirds of the entries) set the layer's median.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. 5 sums $\\mathbf{F}(\\mathbf{A}_{ij}^l)$ over one $\\mathbf{A}^l$, which does not define a median, and the Conclusion says only 'we compute the median of each Transformer block within a layer to determine the absolute unimportance of the layer' without saying how the seven are combined; the shipped 70 % LLaMA-7B ratios match a median over the flattened scores of q, k, v, o, gate, up and down (code.py, STATISTIC = \"median\"), while the per-projection variant (per-block table) even reverses the depth ordering (layer-1 projections at 0.79–0.84 against 0.548 pooled).",
+      "consequence": "A layer whose attention projections are sensitive but whose MLP scores run high is pruned hard, since the pooled median hardly sees the attention weights."
+    },
+    {
+      "label": "α per sparsity transfers across models",
+      "text": "The statistic $F=$ median was picked on WikiText validation perplexity (Table 1, LLaMA1-7B at 70 %), the metric the paper also reports, and $\\alpha$ is given per sparsity only, from a sweep over $\\{0.02,\\dots,0.2\\}$ whose model and metric are not stated. Both are reused for LLaMA 7B to 30B and for Vicuna, Mistral and Qwen, although the paper faults OWL's $M$ for exactly this kind of model dependence.",
+      "kind": "explicit",
+      "evidence": "does not rely on empirical values or model architecture",
+      "consequence": "A model whose spread of medians differs needs a different $\\alpha$, and the non-monotone table (0.06, 0.02, 0.04, 0.02, 0.04, 0.1, 0.15, 0.12 from 10 % to 80 %) looks tuned point by point, so a stale value over- or under-spreads the sparsities, while choosing $F$ on the reported metric inflates the gain."
+    },
+    {
+      "label": "Dense-pass medians fix ratios before pruning",
+      "text": "All $R_\\ell$ are computed once from the dense model's scores before any layer is pruned, while the pruning pass scores rows on activations of the already pruned prefix; a layer's relative redundancy is presumed not to shift once earlier layers lose up to $R+\\alpha$ of their weights.",
+      "kind": "implicit",
+      "evidence": "implicit: Algorithm 1 takes the dense $\\mathbf{W}$ and $\\mathbf{X}$ and returns every $R_\\ell$ before pruning starts; the paper says only 'since non-uniform layer sparsity can be pre-computed' (Pruning Efficiency) and never re-measures the medians after pruning.",
+      "consequence": "If pruning early layers changes later layers' input norms, the later medians and hence their ratios are stale, and the allocation drifts from the one the pruned model would call for."
+    },
+    {
+      "label": "Prune layers in order on pruned inputs",
+      "text": "The pruning pass goes through decoder layers in forward order and scores layer $\\ell$'s rows with input norms taken after layers $1,\\dots,\\ell-1$ are pruned, as Wanda's code does, presuming those inputs reflect the pruned model better than the dense $X^\\ell$ used for the medians.",
+      "kind": "implicit",
+      "evidence": "implicit: the design's second pass (I21) follows Wanda's sequential layer loop on the calibration set; the paper describes only the allocation and never discusses the pruning order or which activations the row scores use.",
+      "consequence": "If the pruned-prefix activations drift away from test-time inputs, each layer's mask is tuned to a corrupted input, and errors compound with depth.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "128 C4 windows fix norms and medians",
+      "text": "The channel norms $\\|X^\\ell_j\\|_2$ entering both the medians and the row scores come from 128 random C4 sequences of 2048 tokens, so the ratios and the masks presume these norms are stable across samples and carry over to WikiText, PTB and the zero-shot tasks.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 4.1 fixes the calibration data to 128 random C4 samples of 2048 tokens following OWL; no sensitivity of the medians or the ratios to the sample size or source is reported.",
+      "consequence": "Norms estimated from too few or off-distribution windows shift the medians and the masks, and the allocation then favours layers that happened to see large activations on those windows."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Central weights are replaceable by neighbours — the sentence is only the paper's FPGM-style justification for reading the median as redundancy (duplicate of the first formulation item), and the design never uses it: Wanda's row top-k removes the lowest scores, not the central ones; the bulk-versus-outlier-tail angle moved into the first item.",
+      "Wanda masks hold at shifted ratios — repeats the median item's premise and the band item's consequence (masks collapsing past the band edge); its evidence compared uniform Wanda at 60 % and 70 % global sparsity, which says nothing about one layer at 83 %."
+    ],
+    "added": [
+      "Layer pruning costs are separable — formulation, implicit: Eq. 6 and Algorithm 1 set each $R_\\ell$ from $S^\\ell$ with no coupling term or cross-layer objective, while the per-block appendix itself cites 'disrupting inter-layer information flow'; takes over the no-objective clause removed from the loss-proxy item.",
+      "One layer ranking serves every sparsity — solution, implicit: $I^\\ell$ comes once from the dense model and $p$ enters only in $R_j\\leftarrow p+m-d_j$; only $\\alpha$ is tuned per sparsity."
+    ],
+    "relabelled": [
+      "Layer medians share one scale — implicit to explicit: Sec. 3.3 states 'To make the importance across different layers comparable, we compute a normalized relative unimportance...'; the text now places the depth scale in the RMSNorm gains, o/down inputs and weight magnitudes (LLaMA is pre-norm), and 'monotone rise' became the paper's 'overall trend' (layer 30 at 0.832 > layer 31 at 0.813).",
+      "Layer output error stands in for loss — reworded: the evidence is now the verbatim Eq. 1 goal sentence (the old 'popular solution strategy' sentence described other work); the Magnitude/SparseGPT clause (the chain is Wanda-only) and the no-objective clause (now the separability item) were removed.",
+      "Affine importance-to-sparsity map is near-best — the evidence is now the Hyperparameter-appendix sentence claiming the range adjustment gives balanced, precise decisions (the old sentence only stated the monotone principle); the text is limited to the linear shape and the forced $2\\alpha$ spread.",
+      "α per sparsity transfers across models — the paper never names the model or metric of the $\\alpha$ sweep (the WikiText claim came from code.py comments), so selection on the reported metric is kept for $F=$ median only (Table 1); the evidence is now the Conclusion's 'does not rely on empirical values or model architecture'; Magnitude/SparseGPT removed; the non-monotone $\\alpha$ table was added to the consequence.",
+      "Higher median score marks a redundant layer — kept as explicit; the text now names the OWL outlier tail it replaces and the sign flip against Wanda's per-weight reading.",
+      "Weight times input norm is per-weight error — kept as implicit (Q6); wording made precise: a single weight's removal error is exact without the diagonal condition, and the condition is needed for the squared scores of several removed weights in a row to add up to the Eq. 1 error.",
+      "Pooled projection median is the layer statistic / Dense-pass medians fix ratios before pruning — kept as implicit; the evidence now quotes the paper ('we compute the median of each Transformer block within a layer...', 'since non-uniform layer sparsity can be pre-computed') and notes that the per-block table reverses the depth ordering."
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "id": "C12",
+  "short": "Pruner-Zero",
+  "author": "claude-harness",
+  "source": "papers/Pruner-Zero/arxiv_text.tex, Sec. 1 (contributions), Sec. 2.1 Problem Statement (Eq. 1), Sec. 3 (search space, GP framework, Alg. 1, Eq. 2 searched metric), Sec. 4.1 Evolution Settings, Table 1",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "The paper casts metric design as symbolic regression: search an expression tree over weights, gradients and activation norms whose top-k mask, applied per layer, gives the lowest perplexity of the pruned LLM; it states the layer-wise mask objective it serves.",
+    "quote": "We formulate the pruning metric discovery as a Symbolic Regression problem and propose a unified and comprehensive search space that encompasses existing pruning metrics",
+    "problem": "$\\min_{\\mathcal S} \\mathrm{PPL}(W \\odot M(\\mathcal S))$, $M_\\ell = \\mathrm{top}_{1-s}\\,\\mathcal S(W_\\ell, X_\\ell, G_\\ell)$; layer goal $\\min_{M_\\ell} \\|W_\\ell X_\\ell - (M_\\ell \\odot W_\\ell)X_\\ell\\|_2^2$",
+    "variables": "the symbolic pruning metric $\\mathcal S$ (an expression tree); the masks $M_\\ell$ follow from it by ranking",
+    "objective": "WikiText-2 perplexity of LLaMA-2-7B pruned to 50 % unstructured sparsity with the candidate metric (fitness); motivated by the layer-wise output error",
+    "constraints": "metric is a tree of depth 3-5 over inputs $W$, $G$, $\\|X\\|_2$ and 17 unary/binary operations; no weight update; per-layer sparsity $s$ (unstructured or n:m)",
+    "scope": "whole model",
+    "problem_class": "pruning-metric search (symbolic regression)",
+    "symbols": "$\\mathcal S$: symbolic pruning metric; $G_\\ell$: calibration gradient of layer $\\ell$; $X_\\ell$: layer calibration input; $\\sigma$: min-max scaling; $\\mathrm{PPL}$: perplexity",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 1 (Sec. 2.1 Problem Statement; the first and unlabelled \\begin{equation} of the source)",
+      "paper_latex": "    \\textbf{argmin}_{M_{l}}||W_lX_l-(M_l \\odot W_l) X_l||^2_2",
+      "renamed": "\\textbf{argmin}_{M_{l}} -> \\min_{M_\\ell}; layer index l -> \\ell; ||...||^2_2 -> \\|...\\|_2^2; sparsity ratio \\phi (text after Eq. 1) -> s",
+      "differences": "Only the 'layer goal' part is Eq. 1 (argmin written as min). The outer objective min_S PPL(W (.) M(S)) has no equation in the paper: it is assembled from Alg. 1 Output ('Best symbolic tree with lowest Perplexity (PPL) after post-training pruning evaluation') and the 'Perplexity as Fitness' paragraph of Sec. 3 (LLaMA-2-7B on WikiText2). The mask rule M_ell = top_{1-s} S(W_ell, X_ell, G_ell) is our rewriting of the prose after Eq. 1: 'M_l=f(S, W_l, phi)' where f ranks weights by S(W_l, X_l, G_l) and keeps the most significant up to the sparsity ratio phi; the per-layer target sparsity is stated in that text, not in Eq. 1.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Genetic programming evolves metric trees with tournament selection, subtree crossover, node mutation and opposing-operation simplification, scoring each by pruned perplexity; the winner $|W|^2\\,\\sigma(|G|)$ is then applied as a closed-form score with top-k masking.",
+    "quote": "Accordingly, we leverage GP to iteratively search for the optimal symbolic pruning metric.",
+    "solver_class": "symbolic regression search + closed-form score + top-k",
+    "steps": [
+      "Initialise 50 metric trees (depth 3-5) over $W$, $G$, $\\|X\\|_2$; precompute gradients on 128 calibration samples.",
+      "300 GP iterations: pick parents from the top-10 by tournament, crossover, mutate (p = 0.5), remove opposing operation pairs (OOS).",
+      "Fitness of each child = WikiText-2 perplexity of LLaMA-2-7B pruned at 50 % with that metric.",
+      "Deploy the best metric $|W| \\cdot |W| \\cdot \\sigma(|G|)$: score every weight and drop the lowest $s$ fraction per output row (Wanda's comparison group; code)."
+    ],
+    "exactness": "heuristic",
+    "gap": "GP explores a finite expression space without optimality guarantee, and the chosen metric ranks weights by a fixed formula rather than solving the layer-wise mask problem."
+  },
+  "note": "Our chain is only the searched metric $|W|^2\\,\\sigma(|G|)$ (gradients accumulated as an $\\ell_2$ norm over calibration sequences) with per-row top-k; the GP search itself is not rerun.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "source: added Eq. 1 (layer-wise argmin) and Eq. 2 (searched metric) numbers and Sec. 4.1 for the GP settings",
+      "steps[3]: the paper never fixes the comparison group ('based on Wanda's framework'); per-output-row top-k is from the code, marked (code)"
+    ]
+  }
+}

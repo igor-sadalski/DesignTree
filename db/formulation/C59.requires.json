@@ -1,0 +1,74 @@
+{
+  "id": "C59",
+  "short": "Thanos",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: one-shot closed-form multi-weight OBS updates per row from the calibration Hessian, mask chosen by the Wanda score; no fine-tuning before or after pruning.",
+    "evidence": "we present Thanos -- a new and efficient LLM pruning method that does not require retraining nor training from scratch"
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Per linear layer, a full fp32 inverse (torch.linalg.inv, TF32 off) of the damped $H$ once, then a fresh inverse of the suffix $H_{j_2:b,\\,j_2:b}$ after every column block except the last: $\\lceil b/B \\rceil$ inversions of shrinking matrices (the paper's $O(b^4/B)$ per layer). Our port (B = 512) does 8 inversions of up to $4096^2$ for q/k/v/o/gate/up and 22 of up to $11008^2$ for down_proj per decoder block of LLaMA-7B; the paper's unstructured B = 128 would do 32 and 86. On top of that, at every column block each row $i$ solves an $s_i \\times s_i$ system $\\hat R \\lambda = u$ with $\\hat R$ = the rows/columns $q_1..q_s$ of the current inverse (padded to $s_{max}$ with the identity, batched torch.linalg.solve over 256 rows at a time) and applies $W_{i,j_1:b} \\leftarrow W_{i,j_1:b} - \\lambda R$ to the whole remaining suffix (a $256 \\times (b-j_1) \\times s_{max}$ bmm). Memory: the gathered $R$ tensor is up to 5.8 GB fp32 for down_proj (row batch 256 x 11008 x $s_{max}$, $s_{max} \\le 512$), hence the vertical row blocks of the paper's GPU-memory section. Compared with SparseGPT's single factorisation per layer, this is 8-86 inversions instead of one; because the suffixes shrink, the summed flops are about $b^4/(4B)$, i.e. 2.5x / 5.9x one full inverse for b = 4096 / 11008 at our B = 512 (8.5x / 22x at the paper's B = 128). The paper names the repeated linear-system solves per block ('solving multiple systems of linear equations to prune each block') as the method's key limitation.",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Compute $H = 2XX^\\top$ in $\\mathcal{O}(ab^2)$ and its inverse for every block of pruning in $\\mathcal{O}\\left(\\frac{b^4}{B}\\right)$"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "$H = \\frac{2}{N}\\sum_{\\text{windows}} X X^\\top$ per linear layer in fp32, accumulated window by window (running mean, $\\sqrt{2/n}$ scaling, same accumulator as our SparseGPT port) over the 128 calibration windows from the pruned-prefix model's inputs, once per layer; dead input channels ($H_{dd} = 0$) get $H_{dd} = 1$ and $W_{:,d} = 0$, then $0.01 \\cdot \\mathrm{mean}(\\mathrm{diag}\\,H)$ is added to the diagonal (code only; Alg. 1 writes the undamped $2XX^\\top$). The matrix is kept for the whole layer because every column block re-reads its suffix $H_{j_2:b,\\,j_2:b}$ for re-inversion; memory $b^2$ fp32 (485 MB for the 11008-wide down projection), all linears of one decoder block accumulated at once. The formulation's objective $\\|(\\hat W - W)X\\|_F^2$ is a quadratic in the same $H$. Our port keeps one accumulator per linear (7 per LLaMA block), although q/k/v share one input and gate/up another, so a harness needs only 4 distinct Hessians per block.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "where $H = 2XX^\\top \\in \\mathbb{R}^{b \\times b}$ is the Hessian matrix of the function"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Per input channel $j$, $\\frac{1}{N}\\sum \\|X_{j,:}\\|_2^2$ (Wanda's scaler_row, bit-identical accumulation) collected by the same forward hooks as $H$. At each of the $\\lceil b/B \\rceil$ column blocks the Wanda score $|W_{ij}|\\,\\|X_{j:}\\|_2$ is recomputed on the already-updated suffix $W_{:,j_1:b}$ and one flattened topk picks the $r$ smallest over all $c(b - j_1)$ remaining entries (global residual mask, $O(\\frac{cb^2}{B}\\log(cb))$ per layer); only the entries inside the current block are pruned and $r$ is decreased. The N:M path (ported) uses the same score per group of $m$ columns. The paper's outlier-row option ($\\alpha = 0.1$ by default in the paper; our port, like the official main.py for non-structured runs, uses $\\alpha = 0$) additionally ranks rows by $h_i = \\|W_i X\\|_2^2$ (a Gram quantity; the official code approximates it by $\\sum_j W_{ij}^2 \\|X_j\\|_2^2$), and the structured whole-column variant (not ported) ranks columns by $v_j = \\|W_{:,j}\\|_2^2 \\|X_j\\|_2^2$.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "For each element $W_{ij}$, this mapping calculates the pruning metric $|W_{ij}|\\|X_{j:}\\|_2$"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are pruned in order $b = 1..L$; the 128 calibration windows are captured at block 0 and pushed through the already-pruned blocks so that block $b$'s linears see pruned-model inputs. Each block runs twice (once with hooks to accumulate $H$ and the channel norms, once after pruning to produce the next block's inputs), about two forward passes of the model over the calibration set in total; blocks cannot be pruned in parallel.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "As soon as all linear layers of the block are pruned, we make a second forward pass through the pruned block to compute the modified input for the next block"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward pass per decoder block over 128 x 2048-token C4 windows; forward hooks on every nn.Linear deliver the (tokens x $b$) input $X$ of that layer, consumed one window at a time by the Hessian and channel-norm accumulators and never stored whole. The formulation states its objective $\\|(\\hat W - W)X\\|_F^2$ on the same inputs $X$.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "For every block, we perform a forward pass to compute the input for all linear layers inside the block"
+    }
+  ],
+  "data": {
+    "calibration": "128 sequences sampled from the C4 training set (paper; the text omits the sequence length, the official loader uses 2048 tokens); our chain: 128 random 2048-token C4 train windows, seed 0, captured at decoder block 0",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness must run a block-by-block sequential calibration pass (128 x 2048-token windows pushed through already-pruned blocks), accumulate per linear layer both a damped fp32 Gram Hessian $H = 2XX^\\top$ and Wanda per-channel input norms, and then, per layer, invert the Hessian suffix once per column block (8-86 fp32 inversions of up to $11008^2$ per layer, $O(b^4/B)$) while solving a padded batched $s_{max} \\times s_{max}$ linear system per row and applying the resulting update to the whole remaining column suffix; no gradients, no training, no search.",
+  "review": {
+    "dropped": [
+      "search — skeptic right: the paper names the $\\binom{b}{s}$ mask search only to rule it out ('This makes the approach impractical for LLMs', line 248) and fixes the mask by the Wanda / $S^{OBD}$ metric instead (line 250); neither the paper's method nor code.py runs it. chain_uses = false is for un-ported stages of the paper's method, not for an exact solver nobody runs, and Eq. 2's objective needs only $X$ / $H$, which forward-activations and gram-hessian already cover."
+    ],
+    "added": [],
+    "changed": [
+      "hessian-inverse — detail only (skeptic right): the last sentence now says 8-86 inversions instead of SparseGPT's one, with summed flops about $b^4/(4B)$ = 2.5x / 5.9x one full inverse at our B = 512 and 8.5x / 22x at the paper's B = 128 (recomputed from the suffix sizes in thanos_snap), and the named limitation is the repeated per-block linear-system solves (line 571). Also added 'except the last' block and $s_{max} \\le 512$. Tag, cost, scope, where, chain_uses and evidence (line 2346) kept.",
+      "gram-hessian — kept; detail adds the skeptic's nit that q/k/v and gate/up share inputs, so 4 distinct Hessians per LLaMA block suffice although our port accumulates 7.",
+      "activation-norms — kept; optional detail fix accepted after checking the paper: $h_i = \\|W_i X\\|_2^2$ (Eq. row_outlier_loss) is a Gram quantity, which the official code approximates by $\\sum_j W_{ij}^2\\|X_j\\|_2^2$, and the paper defaults to $\\alpha = 0.1$ (line 521) while our port runs $\\alpha = 0$."
+    ]
+  }
+}

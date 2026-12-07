@@ -1,0 +1,15 @@
+{
+ "problem": "find $M$ with $\\|M\\|_0 = (1-s)\\,|W|$ such that $f_{\\hat\\theta}(x) \\approx f_\\theta(x)$ (no distance named)",
+ "inputs": "$W$; $\\|X_j\\|_2$; $s$",
+ "output": "$M$",
+ "assembly": "$\\hat W = M\\odot W$",
+ "kind": "mask only",
+ "base_pruner": null,
+ "same_problem_as": null,
+ "score": "none: no distance named",
+ "score_variables": "--",
+ "score_constraints": "--",
+ "removed": "states no optimisation problem: it asks for a mask with $f_{\\hat\\theta}(x) \\approx f_\\theta(x)$ and names no distance to minimise, so its equation defines no score",
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

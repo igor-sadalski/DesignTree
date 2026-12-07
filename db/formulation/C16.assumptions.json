@@ -1,0 +1,150 @@
+{
+  "id": "C16",
+  "short": "3BASiL",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Layer output error tracks loss",
+      "text": "Minimising the squared error between the dense and the decomposed outputs of each linear layer on calibration activations (Eq. 1) is taken as an adequate stand-in for the model's next-token loss: the authors credit 3BASiL's lower one-shot perplexity to better layer-wise reconstruction, while also calling these objectives imperfect proxies for the end-to-end loss.",
+      "kind": "explicit",
+      "evidence": "reduces perplexity by up to 8\\% compared to previous SOTA (due to better layer-wise reconstruction",
+      "consequence": "A decomposition with the lowest per-layer output error can still raise perplexity, because the output directions that matter for the next-token loss are not the ones with the largest Frobenius error."
+    },
+    {
+      "label": "Sparse plus rank-r sum fits the weight",
+      "text": "Every linear layer is well approximated by a sparse matrix $S$ plus a rank-$r$ matrix $L$ whose stored parameters together fit the layer budget, so the residual left after sparsification has a useful low-rank part.",
+      "kind": "explicit",
+      "evidence": "aiming to decompose pre-trained model weights into a sum of sparse and low-rank matrices",
+      "consequence": "If a layer's residual after pruning has a flat spectrum, the parameters spent on $L$ buy little and the layer error stays above what pure sparsity at the same budget would give.",
+      "tree_id": "Q125"
+    },
+    {
+      "label": "Stored parameters measure the compression",
+      "text": "Each low-rank entry counts as one retained weight, so a layer with $\\|S\\|_0+r(d_{in}+d_{out})\\le(1-s)n_k$ is treated as compressed as much as a layer pruned to sparsity $s$, and S+LR is compared with pure pruning at the same count, although the weight the chain writes, $S+\\tfrac{\\alpha}{r}BA$, is dense.",
+      "kind": "explicit",
+      "evidence": "The compression ratio (percentage of non-zero parameters retained) is fixed to be $\\rho=0.5$.",
+      "consequence": "If parameter count is not what deployment pays for, '50 %' S+LR and 50 % pruning are not like-for-like: the merged weight the chain writes keeps no zeros, and keeping $S$ and the factors apart costs an unstructured sparse kernel plus a second dense matmul per layer, so the perplexity edge over pruning designs need not come with equal memory or speed savings."
+    },
+    {
+      "label": "Same sparsity and rank every layer",
+      "text": "Every layer takes the same sparsity level and the same rank budget (in the chain a fixed share $\\gamma$ of the retained budget goes to the low-rank factors); the paper names per-layer allocation of sparsity and rank as open.",
+      "kind": "explicit",
+      "evidence": "it remains to explore dedicated methods that can algorithmically allocate different sparsity/rank configurations to different layers",
+      "consequence": "Sensitive layers are over-pruned and robust ones under-pruned, as the OWL rows show, and a fixed $\\gamma$ gives some layers more rank than their residual needs and others less.",
+      "tree_id": "Q126"
+    },
+    {
+      "label": "Block output error is a better proxy",
+      "text": "Matching the output of a whole decoder block on calibration inputs is assumed to track the end-to-end loss more closely than per-layer matching, because it sees the block's non-linearities and the interactions between its layers.",
+      "kind": "explicit",
+      "evidence": "First, it creates a more accurate proxy of the original loss function by directly minimizing the discrepancy between the original and compressed transformer outputs",
+      "consequence": "If block-output mismatch does not track the end-to-end loss, TM moves the weights toward matching the wrong signal and the calibration gains do not reach held-out perplexity.",
+      "tree_id": "Q128"
+    },
+    {
+      "label": "Blocks matched in isolation, errors unweighted",
+      "text": "TM minimises the plain Frobenius error of one decoder block's output at a time, in order, which presumes that every block's and every hidden channel's squared error costs the end-to-end loss about the same, with no look-ahead to how later blocks amplify or damp it.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. (transformer-matching) is solved for each $T_i$ separately with $\\|T_i(X_i;W)-T_i(X_i;S+L)\\|_F^2$ as the only loss and forward/backward passes limited to one block; nothing weights blocks or hidden channels by their effect on the final logits.",
+      "consequence": "Errors in directions that later blocks amplify count no more than harmless ones, so TM can lower every block's loss while perplexity barely improves."
+    },
+    {
+      "label": "Calibration set stands for test text",
+      "text": "The 128 C4 windows of 2,048 tokens are assumed to produce activations whose second moments $X^\\top X$ and block outputs match those of the text the compressed model is evaluated on.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. (original) and the transformer-matching loss measure error only on the activations $X$ of the 128 C4 calibration windows, which presumes their Gram matrix $X^\\top X$ and block outputs are those of the evaluation text (WikiText2, PTB, zero-shot prompts).",
+      "consequence": "The decomposition fits C4 activation statistics; on text with a different activation covariance the chosen $S+L$ reconstructs the wrong outputs and the perplexity and zero-shot gaps to dense widen."
+    },
+    {
+      "label": "Layer-wise support needs no revision",
+      "text": "The transformer-matching problem keeps the support of every $S$ fixed to what the layer-wise ADMM found, so block-level information is assumed to require only new kept values and low-rank factors, not a different mask.",
+      "kind": "implicit",
+      "evidence": "implicit: Eq. (transformer-matching) constrains $\\operatorname{Supp}(S^{(i,\\ell)})\\subset\\mathcal S^{(i,\\ell)}$ to the support found by the layer-wise ADMM, which presumes that support is already right once layer interactions are visible.",
+      "consequence": "Weights that matter jointly across the block but not in their own layer's objective stay pruned, and TM cannot recover them whatever the values of the kept entries."
+    }
+  ],
+  "solution": [
+    {
+      "label": "ADMM limit is a good decomposition",
+      "text": "The decomposition the 3-block ADMM returns, after $\\bar S$ is hard-projected onto its top-$k$ entries, is taken as a near-optimal solution of the nonconvex Eq. 1; the only support is a loss comparison with other S+LR heuristics on the first block of Llama3-8B at 2:4+64LR, and Theorem 1 certifies convergence, not optimality. The chain's run is outside Theorem 1 anyway: the code divides $\\rho$ by 5 (and restarts) until the support first moves, so $\\rho_t$ is not non-decreasing, and it stops once the support settles or after 2,000 iterations.",
+      "kind": "explicit",
+      "evidence": "It provides high-quality solutions to the layer-wise decomposition problem presented in",
+      "consequence": "ADMM can settle on a poor support or rank-$r$ subspace, and nothing in the pipeline measures the gap to the best attainable layer error, so TM may start from a layer decomposition far worse than the best $S+L$ at this budget.",
+      "tree_id": "Q127"
+    },
+    {
+      "label": "Support flips tell when to raise rho",
+      "text": "Raising $\\rho$ every 10 iterations by 1.1, 1.05 or 1.02 depending on how many support entries of $D$ flipped, from $\\rho_0=0.1$, is assumed to explore supports first and then stabilise them; the authors note the decomposition is more sensitive to aggressive increases than pure pruning.",
+      "kind": "explicit",
+      "evidence": "The $\\rho$-update for ADMM depends on the support change similar to what was proposed by \\cite{meng2024alps}.",
+      "consequence": "Too aggressive steps lock the support before $L$ has absorbed the residual (the authors report lower quality with the ALPS schedule); too timid ones leave $S\\neq D$ when $T_{\\max}$ is reached.",
+      "tree_id": "Q11"
+    },
+    {
+      "label": "Rank-r projection is non-expansive",
+      "text": "Theorem 1's proof carries the shrinking $S$-steps over to $L$ by taking $P_r$ as non-expansive, $\\|P_r(A)-P_r(B)\\|_F\\le\\|A-B\\|_F$. The best rank-$r$ map is only locally Lipschitz, with a constant near $\\sigma_r/(\\sigma_r-\\sigma_{r+1})$ of $H^{1/2}(\\widehat W-S)$ that exceeds 1 whenever $\\sigma_{r+1}>0$ and is unbounded at a tie ($\\operatorname{diag}(1,1-\\epsilon)$ and $\\operatorname{diag}(1-\\epsilon,1)$ are $\\sqrt2\\epsilon$ apart, their $P_1$ images $\\sqrt2$ apart).",
+      "kind": "explicit",
+      "evidence": "non-expansiveness of rank-r projection operator $P_r$ in Frobenius norm",
+      "consequence": "Near a tie $\\sigma_r\\approx\\sigma_{r+1}$ a tiny change of $S$ swaps the kept singular directions, so $L$ jumps between iterations, Theorem 1 no longer controls the $L$ iterates, and the $S$-step chases a residual whose low-rank part keeps switching."
+    },
+    {
+      "label": "Damped Gram matrix is well conditioned",
+      "text": "The damping must make $H$ invertible and conditioned well enough for one cached eigendecomposition to give $(H+\\rho I)^{-1}$, $H^{1/2}$ and $H^{-1/2}$, yet stay small next to $X^\\top X$ so that Eq. 1 still measures output error; it is the only $\\lambda$ the chain has. The paper writes $0.005\\operatorname{diag}(X^\\top X)+0.005\\operatorname{Tr}(X^\\top X)I$, about $20\\times$ the mean diagonal at $d_{in}=4096$ ($55\\times$ for down_proj), whereas the official code and the chain add $0.005\\operatorname{diag}$ plus $0.005$ times the mean diagonal.",
+      "kind": "explicit",
+      "evidence": "We use $\\mathbf{H}^\\prime = \\mathbf{H}+0.005\\text{diag}(\\mathbf{X}^\\top\\mathbf{X})+0.005\\operatorname{Tr}(\\mathbf{X}^\\top\\mathbf{X})\\mathbf{I}$. ... When $\\mathbf{H}$ is full-rank (satisfied for any $\\lambda > 0$)",
+      "consequence": "Too little damping inflates $\\|H^{-1/2}\\|_2$, which bounds the proof's constant $C_F$ from below, and lets the $L$-step's $H^{-1/2}$ blow up near-null directions of $X$; damping at the paper's written $0.005\\operatorname{Tr}(X^\\top X)$ would instead turn Eq. 1 mostly into weight matching.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "Isotropic penalty after column rescaling",
+      "text": "The released code runs the ADMM in the rescaled variable $\\bar S=SD$ with $D=\\operatorname{diag}(\\Sigma_k)^{1/2}$ (as in ALPS), so one scalar penalty $\\rho\\|\\bar S-Z\\|_F^2$ is assumed to weigh all input channels fairly once the Gram matrix has unit diagonal; the same rescaling makes the $D$-step keep the top-$k$ of $|S_{ij}|\\sqrt{(\\Sigma_k)_{jj}}$ (Wanda-like) rather than of $|S_{ij}|$ as in the paper.",
+      "kind": "implicit",
+      "evidence": "implicit: the paper states the updates on unscaled weights and its $D$-update sorts $[(S+V/\\rho)_{ij}]^2$, while the chain's step 16.2 runs them in $\\bar S=SD$; the one scalar $\\rho$ in the augmented Lagrangian presumes channel curvatures are equalised after rescaling.",
+      "consequence": "A unit diagonal equalises only the diagonal of the curvature, so with strongly correlated input channels the single $\\rho$ and the scaled top-$k$ still weigh directions wrongly, the support flips for longer and the kept entries are chosen by a scaled magnitude that need not track the reconstruction error.",
+      "tree_id": "Q10"
+    },
+    {
+      "label": "Inputs from already-compressed blocks",
+      "text": "Each block is decomposed on activations from the already compressed earlier blocks, but inside a block every linear's $X$ comes from one forward pass of the not-yet-compressed block, so o_proj and down_proj are fitted on inputs produced by the dense q/k/v and up/gate weights rather than on the inputs they get at test time.",
+      "kind": "explicit",
+      "evidence": "Let $\\mathbf{X}_i$ represent the outputs from the previously compressed transformer block $T_{i-1}$.",
+      "consequence": "No layer is asked to make up for upstream error, because each target $X\\widehat W$ is the dense layer's response to inputs that are already damaged, so the damage carries forward with depth and the intra-block mismatch is left for TM to repair.",
+      "tree_id": "R1"
+    },
+    {
+      "label": "Adam on 128 windows does not overfit",
+      "text": "Adam (lr $2\\times10^{-5}$ cosine-annealed to $4\\times10^{-6}$, batch 8, 20 epochs, of which the official code and the chain update in 19) on the same 128 windows used for compression is assumed to reach a good local minimum of the block-matching problem without fitting calibration noise, although every parameter of the block is trained: about $10^{8}$ kept sparse entries and factors of a LLaMA-7B block plus both RMSNorm vectors.",
+      "kind": "implicit",
+      "evidence": "implicit: App. B trains every block on the 128 calibration data points selected for compression (\"We set all parameters in transformer block $T_i$ to be trainable\") and reports no held-out block error; the targets are the outputs of the same 262,144 tokens that built $S$ and $L$, about ten target values per free parameter.",
+      "consequence": "TM lowers the calibration block error but the gain fails to carry to held-out perplexity and zero-shot accuracy, or the block overfits and feeds distorted inputs to the blocks after it."
+    },
+    {
+      "label": "Randomized SVD matches exact rank-r step",
+      "text": "The closed-form $L$-update uses the exact best rank-$r$ approximation $P_r$, whereas the implementation computes it with torch.svd_lowrank ($q=r+5$, 2 power iterations; $r=256$ for a $4096\\times4096$ layer), assumed accurate enough to stand in for $P_r$.",
+      "kind": "implicit",
+      "evidence": "implicit: the $L$-update $L=H^{-1/2}P_r(H^{1/2}(\\widehat W-S))$ assumes the exact projection, but the computational-complexity paragraph replaces it by a Randomized-SVD with constant oversampling and power iterations and never checks how close the result is.",
+      "consequence": "An inaccurate rank-$r$ projection leaves the low-rank part suboptimal at every iteration, so the $S$-step chases a moving residual and the layer error stalls above the exact-ADMM value."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Staying near dense weights is safe — the chain has no ridge of its own: the paper's $\\lambda$ enters only through $H=X^\\top X+\\lambda I$, which the code realises as the 0.005 damping, so the item duplicated 'Damped Gram matrix is well conditioned'; its $\\lambda$ fragment ('satisfied for any $\\lambda > 0$') moved there as second evidence.",
+      "Hyper-parameters transfer across models — generic (the brief's stock example) and covered by the rho-schedule, damping and TM items; App. B sets no separate ridge weight and the 0.25 rank share is the harness's config choice."
+    ],
+    "added": [
+      "Stored parameters measure the compression — explicit (compression ratio = 'percentage of non-zero parameters retained', S+LR compared with WandA/SparseGPT/ALPS at the same count) while the written weight is dense. Skeptic's consequence corrected: at 62.5 % sparsity $S$ needs fewer indices than a 50 % pruned matrix, so index storage is not the gap; the dense merged weight and the extra kernel are.",
+      "Blocks matched in isolation, errors unweighted — implicit: Eq. (transformer-matching) is solved one block at a time with an unweighted Frobenius loss and one-block forward/backward passes; distinct from the block-proxy item (Q128), which is about block vs layer outputs.",
+      "Rank-r projection is non-expansive — explicit claim in the proof of Lemma 0 (where only $\\|P_r(A)\\|_F\\le\\|A\\|_F$ is needed, which holds) and reused in the main proof for $\\|L^{(t+1)}-L^{(t)}\\|_F$ (where it fails); a numerical check gives local Lipschitz constant $1/(1-\\sigma)$ for $P_1$ at $\\operatorname{diag}(1,\\sigma)$, so the claim fails whenever $\\sigma_{r+1}>0$, not only at ties."
+    ],
+    "relabelled": [
+      "Layer output error tracks loss — evidence replaced by the grep-verified Sec. 4.2 fragment crediting 'better layer-wise reconstruction' for lower perplexity; the 'imperfect proxies' caveat stays in the text.",
+      "ADMM limit is a good decomposition — evidence is now the 'high-quality solutions' claim (backed only by the first-block Llama3-8B 2:4+64LR loss figure); text notes the run is outside Theorem 1 (rho/5 restarts, settle-or-2000 stop, final hard projection); consequence no longer duplicates the rho item. Skeptic NOT followed on update order: running D,V before L leaves the iterates unchanged, since the L-step depends only on $S^{(t+1)}$ and the D,V-steps not on $L^{(t+1)}$ (the paper itself notes L and D are separable), so it does not take the run outside Theorem 1.",
+      "Inputs from already-compressed blocks — text now says inside a block every linear's $X$ comes from one pass of the uncompressed block (chain code docstring); consequence fixed, since targets are $X\\widehat W$ on the drifted $X$.",
+      "Damped Gram matrix is well conditioned — now covers both halves (invertible yet small next to $X^\\top X$), records the paper's $0.005\\operatorname{Tr}$ (about 20x/55x the mean diagonal) vs the code's 0.005 x mean diagonal (code.py line 66), adds the '$\\lambda > 0$' fragment and the $C_F\\ge\\|H^{-1/2}\\|_2$ constant.",
+      "Isotropic penalty after column rescaling — consequence restated; the chain's D-step ranks $|S_{ij}|\\sqrt{(\\Sigma_k)_{jj}}$ (code topk_keep on the scaled variable) vs $|S_{ij}|$ in the paper.",
+      "Randomized SVD matches exact rank-r step — actual settings added (torch.svd_lowrank, q=r+5, default 2 power iterations, r=256); proof clause removed, non-expansiveness is now its own item.",
+      "Adam on 128 windows does not overfit — scale fixed (about $10^8$ kept entries and factors plus both RMSNorm vectors per LLaMA-7B block, 19 updating epochs); also noted that the 262,144 tokens give about $1.1\\times10^9$ target values, so the skeptic's framing of the overfit risk is moderated, not amplified."
+    ]
+  }
+}

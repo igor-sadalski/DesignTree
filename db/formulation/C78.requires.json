@@ -1,0 +1,102 @@
+{
+ "id": "C78",
+ "short": "RobOP",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: RobOP-ALPS is one-shot; for each of 16 values of $\\gamma$ the dense weights are restored and every linear layer is solved by the unchanged ALPS loop (closed-form ridge W-steps on the trace-regularised Gram, whole-matrix top-k projections, dual updates, 10 support-masked CG steps), and the only selection is a validation perplexity; nothing is retrained afterwards.",
+  "evidence": "network in one-shot, i.e. without any retraining. | can robustify existing pruning algorithms by changing only | the computation of H, requiring minimal implementation"
+ },
+ "quantities": [
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "A 16-point grid search over the uncertainty scale $\\gamma \\in \\{10^{-7}, 5\\cdot10^{-7}, \\dots, 5\\cdot10^{-1}, 1, 5\\}$: for every $\\gamma$ the whole model is reset to the dense weights and pruned from scratch (all 32 blocks, 224 linears, sequential ALPS), then one full-model forward over the 1024 validation windows gives the validation perplexity (fp32 logits, mean token NLL); the $\\gamma$ with the lowest perplexity is kept (ties: first in grid order). To restore and keep weights, the loop holds two host-memory copies of all 224 linear weights (the dense ones and the best so far). So the entire ALPS pipeline and a 1024 x 2048-token perplexity run 16 times in one job: about 16 x (6 min prune + 1 min perplexity) on an H100 for LLaMA-7B, i.e. roughly 2-2.5 h and a 6 h timeout, against 6 min for plain ALPS. The paper's Table 3 times (e.g. 53.97 vs 54.04 for Llama-3.1-8B at 60 %) are for a single $\\gamma$; the released script runs one $\\gamma$ per process and selects afterwards.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "Tuningofuncertainty size. We tune γ over the grid: | Toselect the best value of γ, we use an additional validation | C4 samples for the LLMs, and choose γ to minimize the | corresponding validation loss or validation perplexity. | tainty set, which we currently select via grid search."
+  },
+  {
+   "tag": "iterative-solver",
+   "where": "solution",
+   "detail": "Per linear layer and per $\\gamma$, the ALPS ADMM loop of up to $T_{\\max}=300$ iterations on the regularised, diagonally rescaled Gram $\\bar\\Sigma_k$: W-step $B \\leftarrow (\\bar\\Sigma_k+\\rho I)^{-1}(G_k - V + \\rho D)$ (one $N_{in}\\times N_{in}$ by $N_{in}\\times N_{out}$ fp32 matmul), whole-matrix top-$k$ projection ($k_s = \\mathrm{round}((1-s)\\,n_k)$), dual step, and every 3 iterations a support-flip count driving the $\\rho$ schedule (1.3 / 1.2 / 1.1 up, /5 down with iterate reset, cap $10^6$, early stop after 30 iterations when flips fall below $3\\cdot10^{-4}$); then up to 10 support-masked conjugate-gradient steps on $\\bar\\Sigma_k B = G_k$ for all output columns at once (rtol $10^{-4}$). Unchanged from ALPS (only $H$ changes), but repeated for all 16 $\\gamma$ values: 224 layers x 16 solves for LLaMA-7B.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Meng et al. (2024a) introduce ALPS which | uses ADMM (and preconditioned conjugate gradient) to | simultaneously find the support and update the weights us- | ing a layer-wise loss function. | pruning times at 60% sparsity."
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Full symmetric eigendecomposition $\\bar\\Sigma_k = Q\\Lambda Q^\\top$ of the trace-regularised, rescaled $N_{in}\\times N_{in}$ Gram in fp64 (cast to fp32), once per linear layer per $\\gamma$ ($N_{in}$ up to 11008; 224 x 16 = 3584 decompositions for LLaMA-7B), and the resolvent $(\\bar\\Sigma_k+\\rho I)^{-1} = Q(\\Lambda+\\rho I)^{-1}Q^\\top$ re-formed as one $N_{in}^3$ matmul every time $\\rho$ changes (every 3 ADMM iterations, up to about 100 times per solve); the $N_{in}\\times N_{in}$ inverse stays resident through the loop. The paper's eigenvalue-wise uncertainty set (Eq. 15-16, not ported; code switch UNCERTAINTY_SET = \"eigh\") would need a separate eigh of the raw $XX^\\top$ before the ridge (code: _damp(\"eigh\"); ALPS decomposes only the regularised, rescaled Gram), i.e. one more $N_{in}\\times N_{in}$ eigendecomposition per layer per $\\gamma$, but no new kind of quantity.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "code: robop_alps_solve (torch.linalg.eigh + inv(rho)) | the OBS update requires | inverting H, which can be rank deficient, and a dampening | term γI can be added to make H positive definite. | requires an SVD decomposition of H. For layer-wise re- | so this reduces to an SVD of a single block XX⊤."
+  },
+  {
+   "tag": "fisher-kfac",
+   "where": "both",
+   "detail": "Paper only, vision branch (RobOP-CAP on DeiT, not ported): the empirical Fisher $H_F = \\tfrac1N\\sum_{i=1}^N \\nabla\\ell_i(\\bar w)\\nabla\\ell_i(\\bar w)^\\top$ is the $H$ of the Fisher-loss formulation (Eq. 5, 7-9, 17) and is also built and inverted by CAP's OBS updates. It needs per-sample loss gradients $\\nabla\\ell_i(\\bar w)$ with respect to all weights, i.e. one backward pass through the whole ViT per sample on 4096 labelled ImageNet-1K samples, computed once on the dense network and then reused; Thm. 3.3's per-sample radius $\\epsilon_i = \\gamma\\|\\nabla\\ell_i(\\bar w)\\|_2$ turns them into the ridge $\\gamma^2\\mathrm{Tr}(H)$. $H_F$ is kept as per-layer block-diagonal sub-blocks, robustified by the same trace-scaled or constant ridge, and all computations with $H_F$ and its inverse run in 64-bit precision. This entry also stands for that backward-pass (gradients) requirement. The LLM branch and our port (robop_alps_solve on the layer Gram) run no backward pass and compute no Fisher, so a harness for the C78 chain does not need gradients.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "In practice, the Hessian ∇2L(w¯) is approximated by the | empirical Fisher matrix: H | where ∇ℓi(w¯) is the gradient of the loss with respect to | the weights w¯ on the i-th training sample. | hand, Fisher-based approaches typically compute gradients | onceusingthedensenetwork,andthenreusetheseestimates | to consider uncertainty in the per-sample gradients: | The DeiT Vision Transformers (Touvron et al., 2021) | using CAP (Kuznedelev et al., 2023) | perform all computations involving H and its inverse in | 64-bit precision."
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "$\\Sigma_k = XX^\\top$ per linear layer, summed over all $M = 128\\times2048 = 262{,}144$ calibration tokens in fp32 (TF32 off; the 7 linears of a block share one forward), plus its trace: the formulation's uncertainty radius is $\\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N$ and the solution adds the ridge $r_k(\\gamma) = \\gamma\\,\\mathrm{Tr}(\\Sigma_k)/\\sqrt M\\,I$ (code: $N$ = token count, so $\\sqrt M = 512$) to $\\Sigma_k$ before everything else; the diagonal of $\\Sigma_k + r_k I$ then gives ALPS's rescaling $D_k = \\mathrm{diag}(\\tilde\\Sigma_k)^{1/2} + 10^{-8}$ (so the initial top-k projection ranks weights by $|W_{ij}|\\sqrt{\\|X_j\\|^2 + r_k}$; later projections rank $(V+\\rho B)/\\rho$) and the target $G_k = (W_k D_k)\\bar\\Sigma_k$. Because the inputs of block $b$ depend on the prefix pruned with the current $\\gamma$, the Gram is re-accumulated for every $\\gamma$: 16 passes over the calibration set, not one.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "PSDmatrix H = Diag(XX⊤,...,XX⊤)whereXX⊤ | Corollary 3.5. Problem (11) is equivalent to solving | the PSD regularizer is γI or | γ √N I,whichiscomputable at essentially no extra cost | (at most a trace)."
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "An additional validation set of 1024 C4 samples (8x the 128-window calibration set) used only to score each $\\gamma$: the paper's 1024 C4 samples for the LLMs; our port draws windows 128..1151 of the same seed-0 C4-train shard-00000 stream as the calibration windows (1024 x 2048 tokens, checked disjoint from the 128 calibration windows). No WikiText-2 or C4-validation text is read, and no labelled data; cheap to obtain (about 30 s of loading), its cost is the 16 perplexity passes counted under model-evaluation-loop. Paper only (not ported): RobOP-CAP needs 4096 labelled ImageNet-1K training samples (random stratified split) for the empirical Fisher, plus a further 4096 ImageNet-1K samples as the validation set for $\\gamma$.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "set of 4096 ImageNet-1K samples for the ViTs and 1024 | C4 samples for the LLMs | ments, and 4096 samples from ImageNet-1K (Deng et al., | 2009) using a random stratified split for the ViTs."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Decoder blocks are pruned in forward order; the inputs $\\tilde X_k$ of block $b$'s layers are the 128 calibration windows pushed through blocks $1..b-1$ already pruned with the current $\\gamma$ (block $b$ still dense when its statistics are collected, then rerun pruned to feed block $b+1$). The formulation relies on this: the paper argues that sequential pruning keeps $H$ \"largely up to date\", so the finite-sample error of $XX^\\top$ is the uncertainty worth modelling. The $128\\times2048\\times d$ hidden states stay resident between blocks and blocks cannot be processed in parallel; the whole sweep repeats for each of the 16 $\\gamma$ values.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "tially, which implies that before pruning a layer, its input X | is obtained from passing the input data through the previous | pruned decoder blocks. H is therefore largely up to date."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One calibration forward per block (per $\\gamma$) to capture the inputs $X \\in \\mathbb{R}^{d_{in}\\times M}$ of each of its 7 linear layers ($N = 128$ random C4 windows of 2048 tokens, seed 0); $X$ is never stored beyond the block, only its Gram and trace. With the trace set no other per-channel or per-token statistic is needed; the 16 full-model validation forwards are counted under model-evaluation-loop.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "given layer is computed using the layer inputs X, obtained | by passing the calibration data through all preceding lay- | For pruning, we use 128 samples selected at random from | the C4 dataset (Raffel et al., 2020) for the LLM experi-"
+  }
+ ],
+ "data": {
+  "calibration": "Paper: 128 samples selected at random from C4, sequences of 2048 tokens (the ALPS convention); our chain: 128 x 2048-token windows of the C4-train shard 00000, seed 0 ($M = 262{,}144$ tokens), Gram summed over tokens in fp32 with TF32 off.",
+  "beyond_calibration": "1024 additional C4 samples as a validation set for $\\gamma$ (paper Sec. 4.2); our chain: windows 128..1151 of the same seed-0 C4-train draw, 1024 x 2048 tokens, used only for the validation perplexity that selects $\\gamma$. Paper only (ViT branch, not ported): 4096 labelled ImageNet-1K samples for the empirical Fisher and 4096 more ImageNet-1K samples to select $\\gamma$."
+ },
+ "harness_summary": "A harness must be able to run the complete ALPS pipeline 16 times from the same dense weights (per gamma: push the 128 x 2048 calibration windows block by block through the already pruned prefix, accumulate each linear's fp32 Gram $XX^\\top$ and its trace, add the ridge $\\gamma\\,\\mathrm{Tr}(XX^\\top)/\\sqrt N\\,I$, eigendecompose the rescaled Gram in fp64 and re-form $(H+\\rho I)^{-1}$ at every rho change, then the 300-iteration ADMM loop with whole-matrix top-k projections and 10 masked CG steps per layer), draw 1024 extra C4-train windows and evaluate the full model's perplexity on them after each of the 16 prunes to pick gamma; the chain needs no gradients, no Fisher, no training and no search beyond that 1-D grid (only the paper's unported ViT/CAP branch adds per-sample backward passes and an empirical Fisher).",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "hessian-inverse — detail corrected: the eigh uncertainty set needs a separate eigh of the raw $XX^\\top$ (_damp(\"eigh\")); robop_alps_solve decomposes only the regularised, rescaled Gram, so the draft's 'which ALPS computes anyway' was wrong. Evidence now starts with 'code: robop_alps_solve (torch.linalg.eigh + inv(rho))' because the paper fragments describe OBS/CAP inversion and the eigenvalue-set SVD, not what the chain runs.",
+   "fisher-kfac — where 'formulation' -> 'both' ($H_F$ is the $H$ of Eq. 5/7-9 and CAP builds and inverts it) and scope 'per block' -> 'whole model' ('block' in the paper means the Fisher's per-layer sub-blocks, while the per-sample gradients need a backward pass through the whole ViT), as in C44. The skeptic's missing 'gradients' entry is correct on the paper (Sec. 1, Thm. 3.3), but it is folded into this entry's detail and evidence instead of being added as a ninth quantity: the brief caps a design at 8, those gradients serve only to build $H_F$ and its trace radius, and chain_uses would be false. Added evidence 'onceusingthedensenetwork,andthenreusetheseestimates', 'hand, Fisher-based approaches typically compute gradients' and 'to consider uncertainty in the per-sample gradients:'.",
+   "extra-data — detail and evidence now also list the paper-only ViT data: 4096 labelled ImageNet-1K training samples (random stratified split) for the Fisher plus 4096 ImageNet-1K samples for selecting $\\gamma$. The skeptic called the latter 'ImageNet-1K validation samples', but the paper says only 'an additional validation set of 4096 ImageNet-1K samples', so the split is not named. data.beyond_calibration updated to match.",
+   "model-evaluation-loop — kept; detail now notes the two host-memory copies of all 224 linear weights (dense and best so far) that prune_model keeps in order to restore and select the weights.",
+   "gram-hessian — kept; wording nit: $|W_{ij}|\\sqrt{\\|X_j\\|^2 + r_k}$ is the ranking only of the initial projection, and later projections rank $(V+\\rho B)/\\rho$.",
+   "iterative-solver, sequential-propagation, forward-activations — kept unchanged (the skeptic agrees; checked against robop_alps_solve, _cg_batch, _prune_once and seq_loop)."
+  ]
+ }
+}

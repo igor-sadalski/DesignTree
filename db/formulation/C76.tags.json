@@ -1,0 +1,19 @@
+{
+ "id": "C76",
+ "short": "JSQ",
+ "competes": [
+  "per row"
+ ],
+ "optimiser": [
+  "score + top-k",
+  "black-box search"
+ ],
+ "output": "extra parameters",
+ "how": "Every output row loses the same fraction: in each row its lowest-ranked weights are zeroed. It also quantises the kept weights (8 bit).",
+ "notes": {
+  "competes": "",
+  "solver_class": "closed-form score + top-k + quantisation (paper: inside simulated annealing)"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}

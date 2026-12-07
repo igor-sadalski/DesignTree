@@ -1,0 +1,48 @@
+{
+  "id": "C13",
+  "short": "RI",
+  "author": "claude-harness",
+  "source": "removed/RIA/paper_text.txt, Sec. 3.1 (Eq. 1), Sec. 3.2 (Eq. 2), App. E",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "RIA states the standard layer-wise post-training pruning goal: find a mask with at most k kept weights minimising the output error between dense and pruned layer; it then argues prior metrics for this goal cause channel corruption.",
+    "quote": "that minimizes the ℓ2 distance error between the original and pruned layer. Therefore, the objective can be formally expressed as follows:",
+    "problem": "$\\min_{M} \\|WX - (M\\odot W)X\\|_2^2 \\;\\text{s.t.}\\; \\|M\\|_0 \\le k$",
+    "variables": "binary mask $M$ of each linear layer (weights are not updated)",
+    "objective": "squared output error between the dense and pruned layer on calibration inputs",
+    "constraints": "at most $k$ kept weights per layer from the pruning ratio (unstructured); the paper also targets N:M",
+    "scope": "per layer",
+    "problem_class": "layer-wise L0-constrained least squares",
+    "symbols": "$W \\in \\mathbb R^{r\\times c}$: layer weight ($r$ outputs, $c$ inputs); $X$: layer input; $M$: mask; $k$: kept weights; $\\mathrm{RI}_{ij}$: relative importance",
+    "problem_source": {
+      "status": "copied",
+      "equation": "Eq. 1 (Sec. 3.1; PDF text lines 147-151)",
+      "paper_latex": "                                                                                                                                                                                                                                        2\r\n                                                                                                                                    argmin||W X −(M ⊙W)·X|| , s.t.. ||M || ≤k,                                                                                                                                                                          (1)\r\n                                                                                                                                                                      l      l                   l                 l              l     2                                       l     0\r\n                                                                                                                                            M\r\n                                                                                                                                                l\r",
+      "renamed": "argmin_{M_l} -> min_{M}; W_l -> W, X_l -> X, M_l -> M (layer index l dropped); the explicit product dot in (M_l ⊙ W_l)·X_l dropped",
+      "differences": null,
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "The paper does not solve Eq. 1; it proposes a metric that scores each weight by its magnitude relative to the L1 sums of its row and column, so no channel is pruned away, then drops the lowest scores.",
+    "quote": "the proposed relative importance (RI) aims to re-evaluate the importance of each weight element Wij based on all connections that originate from the input neuron i or lead to the output neuron j.",
+    "solver_class": "closed-form score + top-k",
+    "steps": [
+      "Column sums $c_j = \\sum_p |W_{pj}|$ and row sums $r_i = \\sum_q |W_{iq}|$.",
+      "Score $\\mathrm{RI}_{ij} = |W_{ij}|/c_j + |W_{ij}|/r_i$.",
+      "Zero the fraction $s$ of lowest-scored weights with one layer-wide threshold (code; the paper does not fix the unstructured comparison group); no weight update."
+    ],
+    "exactness": "heuristic",
+    "gap": "The score is motivated by avoiding channel corruption, not derived from Eq. 1; it uses no calibration data, so the mask does not optimise the stated output error."
+  },
+  "note": "Chain C13 ports only the relative-importance score (Eq. 2) of RIA; the activation factor $\\|X_j\\|_2^{a}$ and channel permutation for N:M are dropped. Uses a single layer-wide threshold as in the official code.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "formulation.quote: old quote was not verbatim (the PDF text drops the spaces in 'Our primary goal is to find the pruning mask'); replaced by the verbatim continuation that introduces Eq. 1",
+      "steps[2]: the layer-wide threshold is the official code's choice, not stated in the paper; marked (code)"
+    ]
+  }
+}

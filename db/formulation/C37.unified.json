@@ -1,0 +1,15 @@
+{
+ "problem": "$\\min_{\\{M_\\ell,\\hat W_\\ell,a_\\ell,z_\\ell\\}} \\mathcal L(z_{n_\\ell}, f_\\theta(x))$ s.t. $z_\\ell = (M_\\ell\\odot\\hat W_\\ell)a_{\\ell-1}$, $a_\\ell = \\phi_\\ell(z_\\ell)$",
+ "inputs": "$W$; dense activations of every layer; $\\alpha$, $\\beta$",
+ "output": "$M_\\ell$; $\\hat W_\\ell$ ($a_\\ell$, $z_\\ell$ discarded)",
+ "assembly": "$\\hat W_\\ell \\leftarrow M_\\ell\\odot\\hat W_\\ell$",
+ "kind": "mask + updated kept weights",
+ "base_pruner": "SparseGPT (inner step)",
+ "same_problem_as": null,
+ "score": "$\\|f_\\theta(x) - f_{\\hat\\theta}(x)\\|_2^2$ at the last hidden state",
+ "score_variables": "$M_\\ell$, $\\hat W_\\ell$ (all layers jointly); auxiliary $z_\\ell$, $a_\\ell$",
+ "score_constraints": "$\\|M_\\ell\\|_0 = (1-s)\\,|W_\\ell|$; $z_\\ell = (M_\\ell\\odot\\hat W_\\ell)a_{\\ell-1}$, $a_\\ell = \\phi_\\ell(z_\\ell)$",
+ "removed": null,
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

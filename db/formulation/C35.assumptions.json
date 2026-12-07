@@ -1,0 +1,131 @@
+{
+ "id": "C35",
+ "short": "SAFE",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Flat sparse minima generalise better",
+   "text": "The problem replaces plain reconstruction by the worst case over an $\\ell_2$ ball of radius $\\rho$ around the block weights, taking a flat minimiser of the block reconstruction error to give a pruned LLM that generalises better to held-out text than a sharper minimiser with the same error.",
+   "kind": "explicit",
+   "evidence": "the generalization performance of a model is closely linked to the flatness of the solution landscape",
+   "consequence": "If flatness of a block's calibration MSE does not track held-out perplexity, the min-max only biases the solution away from the lowest reconstruction error and the gain over a non-flat ADMM pruner disappears.",
+   "tree_id": "Q695"
+  },
+  {
+   "label": "Block output MSE stands in for loss",
+   "text": "For LLMs the objective $f$ is the squared error between the dense and the sparse decoder block's outputs on the calibration inputs, and the block's parameters (linear weights and, in the code, the RMSNorm scales) are free to move; matching the dense block's output is taken to preserve its contribution to the language-model loss.",
+   "kind": "explicit",
+   "evidence": "which ensures that the pruned model maintains accuracy by preserving layer-wise output approximations",
+   "consequence": "If the block's MSE is dominated by a few large output channels while perplexity depends on other directions, the solver lowers the calibration MSE yet the pruned model's perplexity rises.",
+   "tree_id": "P221"
+  },
+  {
+   "label": "Blocks separate, solved one after another",
+   "text": "The model-level problem is split into $L$ independent block problems solved in forward order, each block fitted to its own dense output given the already pruned earlier blocks; later blocks are assumed not to compensate for earlier ones and block errors are assumed not to compound.",
+   "kind": "explicit",
+   "evidence": "This approach enables efficient pruning of large models by solving smaller subproblems independently for each layer, reducing computational overhead while preserving the signal in model representations.",
+   "consequence": "Errors of early blocks reshape later blocks' inputs and accumulate over 32 blocks, so the final perplexity can be far worse than the per-block MSEs suggest and a jointly tuned model would do better.",
+   "tree_id": "P220"
+  },
+  {
+   "label": "C4 windows represent held-out text",
+   "text": "$f$ is defined on 128 random 2048-token windows of the C4 training set, so the sparse-flat minimiser of the MSE on those windows must also be a good minimiser on WikiText-2 and the C4 validation split.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 4.3 defines the LLM objective as the block REM on 128 C4 training samples and evaluates perplexity on WikiText-2 and C4 validation; the paper never argues that these windows stand for the held-out distribution",
+   "consequence": "If the calibration windows miss the domain or token statistics of the evaluation text, the block weights are fitted to the wrong inputs and the reported perplexity gaps to SparseGPT and Wanda shift with the calibration draw.",
+   "tree_id": "P1"
+  },
+  {
+   "label": "One Euclidean ball over all block parameters",
+   "text": "Flatness is measured by the worst case over one isotropic $\\ell_2$ ball of radius $\\rho$ in the raw coordinates of every parameter of the block at once (attention and MLP matrices plus the RMSNorm scales), so the parameters are assumed to live on comparable scales and Euclidean sharpness is taken as the relevant one.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 3 takes $\\max_{\\|\\epsilon\\|_2\\le\\rho}f(x+\\epsilon)$ with a single radius; in the LLM setting $x$ holds every weight of the block (the code also perturbs the RMSNorm scales) and the paper never discusses parameter scale or an adaptive radius",
+   "consequence": "Euclidean sharpness changes under a rescaling of a layer (RMSNorm scale times the next matrix), so the min-max can favour a reparameterised copy instead of a genuinely flatter block, and with $\\rho=2\\times10^{-4}$ spread over about $2\\times10^{8}$ coordinates the perturbation may be too small to bias anything."
+  },
+  {
+   "label": "Same sparsity for every linear layer",
+   "text": "Eq. 3 has a single budget $d$, but the design applies it as the same sparsity $s$ to each linear matrix of the block (unstructured, 2:4 or 4:8), with no allocation of sparsity across layers or blocks.",
+   "kind": "implicit",
+   "evidence": "implicit: the paper's problem $\\min_{\\|x\\|_0\\le d}$ names one budget, while Sec. 4.3 reports 50 %, 60 %, 4:8 and 2:4 settings and the projection in the code thresholds each nn.Linear at the same $s$; no layer-wise allocation is discussed",
+   "consequence": "Attention and MLP matrices of very different sensitivity receive the same ratio, so budget is wasted in insensitive layers and sensitive ones are over-pruned, forfeiting the gains of non-uniform allocation at 60 % and above.",
+   "tree_id": "Q1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "First-order step finds worst-case perturbation",
+   "text": "The inner maximisation is replaced by one normalised gradient ascent step $\\epsilon^\\star=\\rho\\nabla f/\\|\\nabla f\\|_2$ from a first-order Taylor expansion, and the Jacobian $\\nabla\\epsilon^\\star(x)$ is dropped from the outer gradient, as in SAM.",
+   "kind": "explicit",
+   "evidence": "we first approximately solve the $\\epsilon$-maximization via first-order approximation of $f$",
+   "consequence": "If $f$ curves within radius $\\rho$ or the dropped term matters, the step is not the worst case and the computed gradient is not a descent direction of the min-max objective, so the flatness bias is wrong or absent.",
+   "tree_id": "Q697"
+  },
+  {
+   "label": "SAM step survives bf16 autocast",
+   "text": "The ascent step $\\epsilon^\\star=\\rho\\nabla f/\\|\\nabla f\\|_2$ has total norm $\\rho=2\\times10^{-4}$ over about $2\\times10^{8}$ block parameters (average shift near $10^{-8}$), yet both the clean and the perturbed forward passes multiply bf16 copies of the weights, whose spacing at a weight of 0.02 is about $10^{-4}$; the solver assumes the bf16 copy of $w+\\epsilon^\\star$ still carries the ascent direction.",
+   "kind": "implicit",
+   "evidence": "implicit: the released language/lib/prune.py (lines 378, 395, 403) and the port's backward() compute both SAM losses inside autocast(dtype=torch.bfloat16), so every nn.Linear sees bf16 copies of $w+\\epsilon$ and most coordinates of $\\epsilon$ fall far below one bf16 ulp; the paper reports $\\rho$ only as a searched value (App. B.1 table) and never discusses precision",
+   "consequence": "If rounding erases or scrambles the perturbation, the perturbed gradient differs from the clean one mainly by rounding noise, SAFE reduces to ADMM with Adam on the block MSE, and its perplexity gains cannot be credited to flatness."
+  },
+  {
+   "label": "Block MSE is smooth and weakly convex",
+   "text": "The convergence guarantee needs $f$ lower bounded, $\\beta$-smooth and $\\mu$-weakly convex with $\\lambda>\\mu$ (so the augmented Lagrangian is strongly convex in $x$), and Lemma 3.4 also needs $\\sum_t\\eta^{(t)}=\\infty$ with $\\sum_t\\eta^{(t)}\\rho^{(t)}<\\infty$, which the run's constant $\\rho=2\\times10^{-4}$ violates; the LLM run applies this with $\\lambda=10^{-3}$ to a transformer block's MSE.",
+   "kind": "explicit",
+   "evidence": "Then $\\hat{\\mathcal{L}}(x) = f(x) + \\frac{\\lambda}{2}\\|x-z+u\\|^2$ is also $(\\beta+\\lambda)$-smooth and $(\\lambda-\\mu)$-strongly convex for $\\lambda>\\mu$.",
+   "consequence": "If the block MSE has negative curvature larger than $10^{-3}$, or the constant radius keeps the SAM bias from vanishing, the stationarity guarantee of Corollary 3.5 is void and the iterate can stall or oscillate far from the sparsity set before the final projection."
+  },
+  {
+   "label": "32 Adam steps replace exact x-minimisation",
+   "text": "Instead of running the $x$-step to a stationary point of the augmented Lagrangian, the LLM solver takes $K=32$ mini-batch Adam steps (lr $2\\times10^{-4}$, linear warm-up and decay) between dual updates; these inexact, preconditioned steps are assumed to track the primal subproblem well enough for ADMM to behave.",
+   "kind": "implicit",
+   "evidence": "implicit: Lemma 3.4 analyses the plain gradient update of Eq. (6) and the proof of Corollary 3.5 takes every $x_{k+1}$ as found by running Eq. (6) until convergence, whereas Algorithm 1 and the LLM run make 32 Adam steps per dual update (App. B.1 Table, base optimizer Adam)",
+   "consequence": "If 32 Adam steps leave the $x$-subproblem far from stationary, the dual variable $u$ accumulates stale residuals and the splitting drifts, so the final iterate is neither close to the constraint nor a good minimiser of the reconstruction error.",
+   "tree_id": "Q699"
+  },
+  {
+   "label": "Penalty pulls x onto sparsity set",
+   "text": "With constant $\\lambda=10^{-3}$ and dual updates every 32 steps over 480 steps per block, the proximal term is assumed to bring $x$ close enough to the current sparse estimate $z$ that the final hard projection $\\mathrm{proj}_{\\|\\cdot\\|_0\\le d}(x^{(T)})$, which is never re-optimised, changes the block error only slightly.",
+   "kind": "explicit",
+   "evidence": "This gradually moves the dynamics of $x$ towards sparsity without incurring a sudden change of loss, all while performing flatness induction, yielding a sparse and flat minima.",
+   "consequence": "If $x$ ends far from the constraint (small $\\lambda$, large $K$, too few steps), the final projection removes weights that still carry signal and the loss jumps, the failure the paper's $\\lambda$ and $K$ ablations show at high sparsity.",
+   "tree_id": "Q700"
+  },
+  {
+   "label": "Euclidean projection is good enough",
+   "text": "Plain SAFE ($\\mathbf P=\\mathbf I$) projects by hard thresholding on $|x+u|$, so the support is chosen by trained-weight magnitude alone; the solver relies on the concurrent weight training to make magnitude a fair proxy for importance, rather than on an activation- or Hessian-weighted metric as in SAFE+.",
+   "kind": "implicit",
+   "evidence": "implicit: plain SAFE thresholds $|x+u|$ in every z-step and $|x^{(T)}|$ at the end, while the paper itself says Euclidean projection often yields subpar performance, and Table 1 shows SAFE behind SAFE+ (e.g. 6.78 vs 6.56 WikiText ppl, LLaMA-2-7B 50 %)",
+   "consequence": "Weights on input channels with large activations are pruned as readily as others, so plain SAFE trails SAFE+ and the ADMM training has to recover the mask quality that a Wanda-weighted projection would give for free."
+  },
+  {
+   "label": "Hyperparameters tuned once transfer",
+   "text": "$\\rho=2\\times10^{-4}$, $K=32$ and $\\lambda=10^{-3}$ were searched on LLaMA-2-7B (and ResNet-20/CIFAR-10) and reused for 50 %, 60 %, 2:4, 4:8, LLaMA-2-13B and LLaMA-3-8B, and here for LLaMA-1-7B, which the paper never ran; the solver assumes the balance between objective descent and constraint pull does not move with sparsity or model.",
+   "kind": "explicit",
+   "evidence": "values were optimized on ResNet-20/CIFAR-10, LLaMa-2-7b and applied universally across all settings",
+   "consequence": "The paper retuned $\\lambda$ per sparsity for vision ($10^{-4}$ to $10^{-2}$) and its ResNet-20 ablation finds $\\lambda$ sensitivity growing with sparsity, so the fixed LLM $\\lambda$ can be too weak at 60 % or 2:4, leaving $x$ off the constraint and inflating the final projection loss."
+  },
+  {
+   "label": "480 steps on 128 windows don't overfit",
+   "text": "Each block's roughly $2\\times10^{8}$ parameters are trained for 30 epochs (480 Adam steps) on the 128 calibration windows; the solver assumes the small learning rate, the proximal term and the SAM perturbation keep this regression from memorising the windows.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 4.3 and App. B.4 train each block for 30 epochs of Adam on 128 C4 samples with no held-out block error or early stopping; the paper never checks for overfitting of the block to its calibration set",
+   "consequence": "If the block fits the windows' idiosyncrasies, the calibration MSE keeps falling while the pruned model's perplexity on held-out text stops improving or worsens, especially for larger blocks or longer schedules."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Proximal term at perturbed weights is harmless — the shift is at most $\\lambda\\rho=2\\times10^{-7}$ in gradient norm against a proximal term of order $10^{-1}$, so it cannot change the pruning result; it stays as the chain's Q698 and in the record's note"
+  ],
+  "added": [
+   "SAM step survives bf16 autocast — verified in the released prune.py (lines 378, 395, 403) and the port's backward(): both SAM passes run under bf16 autocast while $\\rho=2\\times10^{-4}$ is spread over about $2\\times10^{8}$ parameters, far below bf16 spacing near $10^{-4}$; the paper never discusses precision"
+  ],
+  "relabelled": [
+   "Euclidean projection is good enough — explicit to implicit: the quoted line 183 says Euclidean projection 'often yields subpar performance in practice', the opposite of the assumption; plain SAFE still relies on it and Table 1 shows SAFE 6.78 vs SAFE+ 6.56 WikiText ppl (LLaMA-2-7B, 50 %)",
+   "Block output MSE stands in for loss — reworded evidence only: line 73 'which ensures that the pruned model maintains accuracy by preserving layer-wise output approximations' asserts the stand-in, line 486 only described the procedure",
+   "Hyperparameters tuned once transfer — reworded: 'at 50 %' was unsupported (line 1017 names only the model) and the $\\lambda$ ablation is on ResNet-20/CIFAR-10 (line 1375); the consequence now cites the paper's per-sparsity vision $\\lambda$ (Table best_lambda) and the never-run LLaMA-1-7B",
+   "Block MSE is smooth and weakly convex — reworded text to add that constant $\\rho$ violates Lemma 3.4's $\\sum_t\\eta^{(t)}\\rho^{(t)}<\\infty$; evidence kept: the skeptic was wrong, line 778 writes $\\|x-z+u\\|^2$ exactly as the draft quotes it (grep -F match)",
+   "Flat sparse minima generalise better — wording only: 'than a sharper minimiser with the same error' instead of 'the sharpest minimiser'"
+  ]
+ }
+}

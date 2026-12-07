@@ -1,0 +1,15 @@
+{
+ "problem": "$\\min_{m}\\min_{\\delta} g^\\top\\delta + \\tfrac12\\delta^\\top \\nabla^2\\mathcal L\\,\\delta$ s.t. $\\theta_m + \\delta_m = 0$ (one weight $m$ at a time)",
+ "inputs": "$W$; $\\|X_j\\|_2$; per-weight gradient norms",
+ "output": "$M$ per row",
+ "assembly": "$\\hat W = M\\odot W$ ($\\delta$ not applied)",
+ "kind": "mask only",
+ "base_pruner": null,
+ "same_problem_as": null,
+ "score": "$g^\\top\\delta + \\tfrac12\\delta^\\top\\mathrm{diag}(F)\\,\\delta$, $\\delta = \\hat\\theta - \\theta$",
+ "score_variables": "$M_\\ell$; $\\delta = -(1-M)\\odot\\theta$ ($\\hat\\theta = M\\odot\\theta$)",
+ "score_constraints": "$\\|M_{\\ell,i,:}\\|_0 = (1-s)\\,d_{in}$ for every row $i$",
+ "removed": null,
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

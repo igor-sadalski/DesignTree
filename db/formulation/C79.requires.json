@@ -1,0 +1,102 @@
+{
+ "id": "C79",
+ "short": "Free-Lunch",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "local",
+  "what": "Per decoder block, with the rest of the model frozen, 5 epochs of AdamW (lr $5\\times10^{-5}$ with a 10 % linear warmup then linear decay to 0, weight decay 0, betas 0.9/0.999, batch 2 x 2048 tokens, 2,560 steps per block) on every weight of the block's 7 masked linear layers (202.4 M parameters on LLaMA-7B, Wanda mask fixed) and its 2 RMSNorm gains, minimising the MSE between the pruned block's output on pruned-prefix inputs and the dense block's output on dense-prefix inputs over 1024 C4 windows; the paper grid-searches lr in {1e-6, 5e-6, 1e-5, 5e-5, 1e-4} and epochs in {1, 5, 10} per setting; nothing is trained end to end (its MaskLoRA and full-retraining rows are baselines, not the method).",
+  "evidence": "we adapt one subset of the model parameters at a time on a calibration set, training it to match the corresponding intermediate activations of the dense model."
+ },
+ "quantities": [
+  {
+   "tag": "local-training",
+   "where": "solution",
+   "detail": "Per block: EPOCHS 5 x 512 mini-batches (1024 windows / BATCH 2) = 2,560 AdamW steps (lr 5e-5, linear warmup over the first 256 steps then linear decay to 0, weight decay 0, betas (0.9, 0.999), eps 1e-8, no gradient clipping) on every parameter of the block: the 7 linear weights (q, k, v, o: 4 x 4096 x 4096; gate, up, down: 3 x 11008 x 4096; 202.4 M weights on LLaMA-7B) and the 2 RMSNorm gain vectors, the block cast to fp32 (fp32 weights + gradients + two AdamW moments + fp32 masks = about 4 GB) with fp16 autocast forwards of the masked linears F.linear(x, W * M) and a fresh per-block GradScaler (init 65536, growth 2 every 2,000 finite steps, backoff 0.5 and skipped step on inf/nan). Each step is a block forward + backward on 2 x 2048 = 4,096 tokens, so 32 blocks x 2,560 = 81,920 block forward+backward passes per LLaMA-7B run, 5 passes over 1024 windows (10.5 M tokens) per block, 8x the steps of the parent EBFT chain C51; batches are visited in fixed order. Our H100 run (LLaMA-7B, 50 % unstructured): 4,210 s pruning time (about 70 min, about 49x our 85.3 s Wanda run C2 and 3.9x the 1,091.8 s EBFT run C51) at 19.1 GB recorded peak GPU; code reserves 30 GB VRAM and a 5 h timeout. Paper (Table 1): LLaMA-3-8B block size 1 with 2048 samples 1.4 hours on one H200 versus 3 minutes for prune-only and 19 hours for MaskLoRA; a 32B model fits one 80 GB H100. The heaviest item of the design.",
+   "cost": "expensive",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "using AdamW with a linear learning rate schedule, a warmup period of 10\\% of the total optimization steps, and a batch size of 2."
+  },
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "Paper only: the learning rate and the number of epochs are chosen per model and sparsity setting by a grid search over lr in {1e-6, 5e-6, 1e-5, 5e-5, 1e-4} x epochs in {1, 5, 10} (Table 22), i.e. up to 15 complete prune-and-reconstruct runs of the whole model, each followed by a WikiText-2 perplexity evaluation of the full pruned model, with the best one kept (the selection metric is stated only in the official README: \"The model with the best WikiText-2 perplexity is saved\"; the paper text gives the grid but neither the metric nor the selected values). Our port fixes lr 5e-5 (the best block-size-1 value of the paper's Qwen-2.5-7B lr ablation, Fig. 4, which reports zero-shot accuracy and is an ablation, not the selection rule) and 5 epochs without any evaluation inside the run, because PORTING rule 3 forbids selecting on WikiText-2 or C4 validation.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "assume the practitioner can afford a modest hyperparameter sweep over learning rate and number of epochs per submodel."
+  },
+  {
+   "tag": "gradients",
+   "where": "solution",
+   "detail": "Live autograd through one decoder block (attention + MLP, 4,096 tokens per step) of the fp32 MSE $f_b^{(t)}=\\frac{1}{dM_u}\\sum_n\\|F_b(\\tilde X^{(n)};\\{\\tilde W_k\\odot M_k\\},\\hat g_b)-Y^{(n)}\\|_F^2$ with respect to all 7 linear weights and the 2 RMSNorm gains, 2,560 times per block and 81,920 times per LLaMA-7B run (backward about 2x the forward FLOPs; the fp16 autocast forward saves the block's activations for it). The mask multiplies the weight inside the forward, so pruned entries receive zero gradient and stay zero (weight decay 0) until the final W <- W * M write-back. These are optimisation gradients, not a saliency: no gradient enters the Wanda mask, and the harness's cached dense C4 weight gradients are of no use because every backward runs on the block's current fine-tuned weights under the masked forward. Non-finite scaled gradients halve the loss scale and skip the step; the gradient is never clipped (Table 22: max. gradient norm '-'). Cost: 2,560 backward passes per block (about 10x the 'few hundred Adam steps' of the moderate class) on 4,096 tokens each; the backward is about 2/3 of each step's FLOPs and the training steps dominate the 4,210 s run (about 49x Wanda), so this is expensive like the local-training it serves.",
+   "cost": "expensive",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "coarser granularity should improve final model quality but demand more resources for backpropagation"
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "1024 calibration windows instead of the usual 128: the paper's main tables use 1024 C4 samples of $L=\\min(L_{\\text{model}},4096)$ tokens (4096 for LLaMA-2/3, 2048 for OPT), Table 1 uses 2048 and several appendix tables 256, with a calibration-size sweep from 16 to 8192 (tab:llama-3-8B-cal-set-size); the same samples feed the Wanda statistics and the reconstruction. Our port reads the harness's 128 seed-0 C4-train windows plus the first 896 rows of c4_data/llama-7b_elsa_windows.npy (random 2048-token crops of C4-train shard-0 documents, uint16 token ids, 32,768 x 2048 on disk) = 1024 x 2048 tokens (code: _windows). This multiplies every pass of the design by 8: the dense-stream forward over 1024 windows alone equals 8 Wanda calibration passes, each block's epoch covers 2.1 M tokens, and each activation buffer grows to 1024 x 2048 x 4096 fp16 = 17.2 GB. No labelled data; the paper's MiniPile / HumanEval / GSM8K / OpenCode calibration variants are not ported.",
+   "cost": "moderate",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "The number of calibration samples for pruning is 1024 and the pruning method is Wanda."
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "The target $Y_b=f_b(X;\\theta_b)$ of Eq. 2 under mixed propagation: the still-dense block $b$ applied to the DENSE model's inputs $X$ (not to the pruned stream, unlike EBFT's sparse propagation), one no-grad block forward over all 1024 windows per block, stored as 1024 x 2048 x 4096 fp16 = 17.2 GB (harness L['dense_outs'], pinned CPU memory, filled by seq_loop's dense_stream=True; official use_dense_targets=True) and read in mini-batches of 2 for all 2,560 steps of the block. Afterwards it becomes the dense stream's next input. Paper: for Qwen-2.5-32B the stored targets take 20 GB of CPU memory. The formulation's reference output is the same quantity.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "The overhead of storing target activations is small compared to the overall memory savings of local reconstruction and does not depend on the reconstruction granularity."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Blocks $b=1,\\dots,L$ in forward order with TWO activation streams (mixed propagation): the pruned stream $\\tilde X\\leftarrow f_b(\\tilde X;M_b\\odot\\hat\\theta_b)$ recomputed through the reconstructed block after its 2,560 steps, and the dense stream $X\\leftarrow Y_b$ advanced by the dense block (harness seq_loop, dense_stream=True: inps/outs for the pruned stream, pinned-CPU dinps/dense_outs for the dense one, four 17.2 GB fp16 buffers on LLaMA-7B at 1024 windows). Block $b+1$ cannot start before block $b$'s training has ended, and only one fp32 block with its optimiser state lives on the GPU. Per run: 2L pruned-stream block forwards (a statistics pass with the dense weights, then propagation through the reconstructed block) + L dense-stream block forwards over 1024 windows, plus one embedding pass (core.capture_inputs) (the dense stream is a full dense-model forward over the calibration set), never an L-fold full-model forward. The paper's dense-propagation and sparse-propagation variants (App. D) need only one stream and are not ported.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "Pruning a model locally involves splitting it into submodels and sequentially pruning each submodel."
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Per block, the pruned-stream inputs $\\tilde X$ of all 1024 windows (harness L['inps'], 17.2 GB fp16 on the activation device, moved to the GPU 2 windows at a time) are stored and re-used as the 512 training mini-batches of every epoch, and forward hooks on the 7 linear layers hand each layer's input to the Wanda accumulator during one dense-weight block forward on the pruned stream (never stored per token). The dense-stream inputs $X$ (harness L['dense_inps']) are kept only to produce the targets. The formulation's $X$ and $\\hat X$ are these two block inputs; the layer-0 inputs come from one embedding pass over the 1024 windows (core.capture_inputs).",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "We use MSE as the loss function with activations from the pruned prefix as inputs and activations from the dense model as targets"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "solution",
+   "detail": "Wanda's per-input-channel statistic per linear layer on the PRUNED stream with the still-dense weights of block $b$: scaler_row$_j=\\frac1N\\sum_n\\|\\tilde X_{n,j}\\|_2^2$ accumulated in fp32 (harness stats['sqnorm'], the seq_loop needs; official WandaWrapper.add_batch with propagate_sparse_activations_prune=True), score $S_{ij}=|W_{ij}|\\sqrt{\\text{scaler\\_row}_j}$, per output row the int($d_{in}\\,s$) smallest pruned by a stable sort (N:M: the $n$ smallest of every $m$ inputs); 7 sorts of 4096- or 11008-wide rows per block, once, before the block's training, and the mask is frozen for the whole run (code: wanda_prune_mask). The paper's full study also runs the method after magnitude pruning (no statistic) and after SparseGPT (per-layer Gram $H=XX^\\top$, its damped Cholesky inverse and the OBS column sweep), tab:mag_scale_competitive and fig:acc_vs_scale; the design D79 fixes Wanda, so no Hessian is ever formed in our port.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "scores weights by scaling their magnitudes with activation statistics, and does not perform any weight updates"
+  }
+ ],
+ "data": {
+  "calibration": "paper: C4 samples truncated to $L=\\min(L_{\\text{model}},4096)$ tokens, 1024 of them in the main granularity tables (2048 in Table 1 = tab:mask_lora_vs_local_rec; 256 in tab:per_matrix_underperforms, tab:mag_scale_competitive, tab:all_llama2_per_matrix and the reasoning tables), the same samples for Wanda and for reconstruction / our chain: 1024 x 2048-token C4-train windows = the harness's 128 random seed-0 windows + the first 896 rows of c4_data/llama-7b_elsa_windows.npy (PORTING rule 3 exception, listed in DEVIATIONS 1), in fixed-order mini-batches of 2 windows for the Wanda statistics, the dense targets and all 5 epochs of every block",
+  "beyond_calibration": "Paper only: WikiText-2 perplexity (selection metric per the official README; the paper text does not name it) of up to 15 fully reconstructed models to pick lr and epochs from the Table 22 grid, which our port replaces by fixed lr 5e-5 / 5 epochs; MiniPile, HumanEval, GSM8K and OpenCode calibration subsets in App. 'Additional experiments with different calibration sets and benchmarks' (not ported); the MaskLoRA and full-retraining baselines train on 131,072 C4 samples, which Free-Lunch itself does not need"
+ },
+ "harness_summary": "To run our port a harness needs 1024 C4-train windows (8x the usual 128), a strictly serial block loop that carries two activation streams (pruned-prefix inputs on the activation device, dense-prefix inputs and the dense block's outputs on them in pinned CPU memory, four 17.2 GB fp16 buffers on LLaMA-7B), accumulates Wanda's per-channel squared input norms with hooks for a frozen per-row top-k mask, and then runs 2,560 mini-batch AdamW steps per block (5 epochs, lr 5e-5, 10 % warmup then linear decay, no clipping, GradScaler loss scaling) with a live forward + backward through the whole fp32-cast block (202 M masked linear weights plus 2 RMSNorm gains under fp16 autocast) before writing the masked weights back and propagating both streams to the next block, about 70 min (about 49x Wanda) and 19 GB on one H100; no Gram, inverse Hessian, SVD, cached gradients or end-to-end training, and the paper's 15-run lr/epoch grid search (scored on WikiText-2 perplexity per the official README), its SparseGPT and magnitude initialisers and its alternative calibration corpora are not ported.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "gradients — cost moderate -> expensive and moved to third: code reconstruct_block runs (loss*scale).backward() 2,560 times per block (81,920 per LLaMA-7B run, about 10x the brief's 'few hundred Adam steps' for moderate), and these backward passes make up most of the 4,209.6 s run (49x Wanda); evidence replaced because the old sentence (line 380) is about loading the submodel and its optimiser state, not gradients; new verbatim fragment from Sec. 1 (line 341) names backpropagation as the reconstruction cost. Other records (C23/C35/C43) rate gradients moderate, but their per-block step counts are lower; here the brief's step rule decides.",
+   "model-evaluation-loop — removed '(or zero-shot accuracy, Fig. 4)': the paper gives only the Table 22 grid (App. H, 'hyperparameter grids used for grid search for local reconstruction') and never names the selection metric; the official README (papers/Free-Lunch/code/README.md line 9) says 'The model with the best WikiText-2 perplexity is saved'; Fig. 4 (fig:qwen_lrs) is a zero-shot-accuracy lr ablation, not a selection rule. Tag, cost, scope and chain_uses false kept; data.beyond_calibration and harness_summary updated to match.",
+   "sequential-propagation — detail undercounted forwards: harness seq_loop (ext_bench.py) runs the pruned stream through each block twice (core.run_layer with dense weights for the Wanda statistics, then again after layer_fn through the reconstructed block) plus once on the dense stream, so a run is 2L pruned-stream + L dense-stream block forwards plus one embedding pass.",
+   "forward-activations — evidence replaced: the old fragment (line 156) defines per-matrix inputs from the DENSE model, whereas this design trains on and takes statistics from pruned-prefix inputs; new verbatim fragment from Sec. 3 (line 612): 'activations from the pruned prefix as inputs and activations from the dense model as targets'.",
+   "local-training — kept (skeptic agrees); only the run-time ratio wording tightened from 'roughly 50x' to 'about 49x' (4,209.6 s / 85.3 s) using the run JSON in chains/C79/results.",
+   "extra-data, dense-targets, activation-norms — kept unchanged; skeptic's keep verdicts confirmed (verbatim evidence at lines 599, 1001, 163)."
+  ]
+ }
+}

@@ -1,0 +1,107 @@
+{
+ "id": "C30",
+ "short": "MaskPro",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "global",
+  "what": "End-to-end mask learning through the whole frozen model, forward-only: one fp32 logit per weight of every decoder linear is updated for 10,000 policy-gradient steps (minibatch 32 x 128 C4 tokens, lr 50, C = 10, alpha = 0.99) against the full fp16 model's language-model loss. Our port and the official README cycle 512 chunks (about 625 epochs); the paper's headline LLaMA-2-7B masks were trained on 320k samples, i.e. one pass. The weights are never updated, no backward pass is run, and the only optimiser state is the logits plus one scalar tracker.",
+  "evidence": "we propose to adopt the backpropagation-free policy gradient for training"
+ },
+ "quantities": [
+  {
+   "tag": "global-training",
+   "where": "solution",
+   "detail": "Whole-model mask learning without backpropagation: every step draws a 2:4 mask for all $d/4$ groups from $\\mathrm{softmax}(\\pi_g)$, runs the masked fp16 model forward on one 32 x 128-token minibatch, and moves all logits by $\\pi_g\\leftarrow\\pi_g-\\eta\\,(r_t-\\delta_t)\\,p_g\\odot(g_g-\\langle g_g,p_g\\rangle)$ with the closed-form score function of 2-way sampling without replacement ($r_t$ = loss residual against the initial mask, $\\delta_t$ = its moving average); $T_s$ = 10,000 steps, 16 fixed unshuffled minibatches cycled (625 epochs) in our port, lr 50, $C$ = 10, $\\alpha$ = 0.99, fp32 logits. The whole loop runs under torch.no_grad: no autograd, no stored activations, no Adam state. The paper's profile gives 2.709 s per step on LLaMA-7B (2.328 s sampling + 0.062 s forward + 0.319 s logit update), about 7.5 GPU-hours; our port allows 10 h on one 54 GB card. The result is the top-2 logits per group applied to the original weights.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "In the training, we use batchsize as 32 and training for $\\sim$10k iterations."
+  },
+  {
+   "tag": "other",
+   "where": "solution",
+   "detail": "Linear-space per-weight policy state and its per-step resampling. LLaMA-7B's decoder linears hold $32\\times(4\\cdot4096^2+3\\cdot4096\\cdot11008)\\approx6.48\\times10^9$ weights. Each gets one fp32 logit (about 26 GB) and one torch.bool mask entry (1 byte, about 6.5 GB), all kept on the GPU next to the 13.5 GB fp16 model: about 46 GB resident before per-linear temporaries. The paper reports 35.90 GB for LLaMA-2-7B 2:4, and our port reserves 54 GB. At every one of the 10,000 steps, each of the $d/4\\approx1.6\\times10^9$ groups gets a softmax over its 4 logits, the elementwise score-function gradient, the logit update and a fresh 2-of-4 draw without replacement. The paper uses torch.multinomial, 2.328 s of a 2.709 s step (85.94 %); our port uses an exponential-race arg-top-2 (code: sample_mask / top2). A final top-2 per group reads off the mask. This elementwise work over all weights, repeated 10,000 times, dominates wall-clock time.",
+   "cost": "expensive",
+   "scope": "per weight",
+   "chain_uses": true,
+   "evidence": "the main source of time consumption comes from the sampling process"
+  },
+  {
+   "tag": "model-evaluation-loop",
+   "where": "both",
+   "detail": "The formulation's objective is the expected full-model LM loss $\\mathbb E_\\xi[f(m\\odot w,\\xi)]$ of the masked model, and the solver evaluates it once per step. That is 10,000 forward passes of the whole masked fp16 model: next-token cross-entropy, labels = inputs, 32 x 128 tokens (4,096 tokens) per step, masks multiplied into the weights inside a wrapped F.linear. In total about 41M tokens, about 156x the tokens of a Wanda calibration forward. Our port adds 16 baseline forwards $f(m_0\\odot w,\\xi_b)$ of the initial-mask model, cached once per fixed minibatch (code: vanilla). With the paper's 320k-sample setting, every minibatch is new, so the baseline needs one extra forward per step (about 20,000 forwards in total). In the paper's profile the forward is only 0.062 s (2.29 %) of a 2.709 s step on LLaMA-7B. The paper also suggests, but does not use, sampling several final masks and ranking them by calibration loss.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "perform inference and calculate the loss residual $f(\\mathbf{m}_t\\odot \\mathbf{w},\\xi) - f(\\mathbf{m}_0\\odot \\mathbf{w},\\xi)$"
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "solution",
+   "detail": "Used only for the initial mask $m_0$: a SparseGPT 2:4 pass per decoder linear in fp32 (code: sparsegpt_24). It takes the Cholesky of the damped $H$, then cholesky_inverse, then the upper Cholesky factor $U$ of $H^{-1}$ ($H^{-1}=U^\\top U$). Column by column, in 128-column blocks with error propagation, it zeroes the 2 lowest $w_{ij}^2/U_{jj}^2$ of each 4-group. Here $w_{ij}$ is the current, already-updated weight, and $U_{jj}^2=[H_F^{-1}]_{jj}$ of the remaining subproblem. The updated weights $Q$ give $m_0=\\mathbf 1(Q\\neq0)$ and are then discarded: the dense weights are restored. The paper takes $m_0$ from a saved SparseGPT model and equally recommends a Top-$N$ magnitude init, which needs no Hessian. With Top-K init, training needs about 20k steps; random init needs an estimated 300k or more. Wanda and GBLM inits appear only in the initialisation ablation (LLaMA-2-7B avg: SparseGPT 49.62, GBLM 49.45, Wanda 49.33, Top-K 48.35 (49.35 in the 1-vs-128-sample table), random 36.35).",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "We recommend directly using the results from the Sparsegpt method or selecting the Top-$N$ positions over $M$ elements per group."
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "solution",
+   "detail": "Per decoder linear, once, for the SparseGPT initial mask: $H = 2\\,XX^\\top/N$ over the 128 x 2048-token calibration windows (harness stats[\"gram\"] = $XX^\\top$ / number of windows, doubled in code). Inputs come from the already-pruned stream, dead columns get a unit diagonal, and damping is 1 % of the mean diagonal (percdamp 0.01). The policy-gradient stage never looks at activations, so it does not need $H$.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "code: sparsegpt_24 (W, H = W.float().clone(), 2 * gram; H.diagonal().add_(percdamp * torch.mean(torch.diag(H))))"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "The SparseGPT initialisation runs block by block (T[\"seq_loop\"], needs=(\"gram\",)). Block $b$ sees the calibration windows pushed through blocks $1..b-1$, whose linears already hold the SparseGPT-updated weights $Q$. After the pass all dense weights are restored, so only the masks survive. The 10,000-step policy-gradient stage is a whole-model loop with no block ordering. The paper does not describe this stage, since it loads a SparseGPT-pruned checkpoint.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "code: initial_masks (T[\"seq_loop\"](model, windows, layer_fn, needs=(\"gram\",)); lin.weight.data.copy_(Q) then dense weights restored)"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "solution",
+   "detail": "For the SparseGPT init, one calibration forward per decoder block over the 128 random 2048-token C4 train windows (seed 0) captures the inputs $X$ of every nn.Linear in the block. Forward hooks fold each linear's $X$ into its Gram matrix on the fly, so per-linear activations are not stored. seq_loop keeps only the block-level hidden-state stream (128 x 2048 x 4096). The policy-gradient training sequences feed only full-model loss evaluations, not activation statistics.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "For other methods, we follow their setups to adopt 128 C4-en samples as calibration dataset."
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "The paper's headline LLaMA-2-7B 2:4 masks (main table: avg 49.62, Wiki PPL 17.17) are its '320k samples' run. In 10,000 steps of batch 32, each C4-en training sample is seen once: about 41M tokens at the official 128-token length, versus the 262k tokens of the 128 x 2048 calibration windows. This is optional: with 128, 32 or 1 samples the average is 49.25, 49.38 or 49.18. The official README uses 512 samples. Our port cuts its 512 x 128-token chunks from the 128 calibration windows, so it needs no extra data. Getting this data is cheap; its forward cost is counted under model-evaluation-loop.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "For the MaskPro, we evaluate a wide range of dataset sizes, ranging from 1 to 320k."
+  }
+ ],
+ "data": {
+  "calibration": "paper: C4-en training samples for the policy gradient (batch 32, 10k iterations; headline LLaMA-2-7B masks from 320k samples, stable down to 1 sample; official README: 512 samples of 128 tokens, 625 epochs), plus the 128 C4-en samples behind the SparseGPT initial mask / our chain: the 128 random 2048-token C4 train windows (seed 0) serve both, whole for the SparseGPT 2:4 init and as 512 non-overlapping 128-token chunks for the 10,000 steps. These are the first 4 chunks of each window (65,536 tokens), split into 16 fixed, unshuffled minibatches of 32.",
+  "beyond_calibration": "optional, paper headline only: about 320k C4-en training samples (one fresh 32-sample minibatch per step, about 41M tokens); the method works with 1-512 samples at 0.24-0.44 lower avg accuracy, and our port uses none"
+ },
+ "harness_summary": "A harness must first get the initial mask, either by running SparseGPT 2:4 once (sequential per-block calibration forward, per-layer Gram $H=2XX^\\top$, Cholesky of $H^{-1}$ and column-wise OBS updates) or from a free Top-N magnitude init. It must then hold one fp32 logit and one bool mask byte per weight of every decoder linear (about 32 GB of policy state for LLaMA-7B, about 46 GB with the fp16 model). Finally it drives a 10,000-step whole-model loop. Each step does a fresh 2-of-4 draw without replacement for all about 1.6e9 groups, plus a closed-form score-function update of all logits; this is the dominant cost, about 2.3 s of a 2.7 s step in the paper. Each step also runs one forward pass of the masked fp16 model on 32 x 128 tokens (loss only, no backward, no optimiser state) against cached baseline losses of the initial mask. The loop needs no Hessian, activation or gradient statistics. Optionally, to match the paper's headline numbers, it needs a stream of about 320k C4 training samples instead of the calibration windows.",
+ "review": {
+  "dropped": [
+   "activation-norms — accepted: Wanda (and GBLM) appear only as columns of the initial-mask ablation; the hyperparameter table lists 'Top-$N$ / Sparsegpt' as the initial mask for every model and code.py never computes channel norms, so the solution does not require it (the brief has no explicit default-to-drop rule; the drop rests on what the solution requires). The ablation numbers are kept in the hessian-inverse detail."
+  ],
+  "added": [
+   "extra-data (chain_uses false) — added against the critique's 'not extra-data': the critique judged from the README/port setting (512 x 128 tokens), but the paper's main-table LLaMA-2-7B MaskPro row (46.18 / 37.13 / 73.07 / 65.82 / 66.12 / 32.85 / 26.20, avg 49.62) is identical to its '320k samples' row in the dataset-size table, i.e. the headline masks used about 320k C4 training samples, far beyond 128 x 2048 tokens. Flagged optional because 1-128 samples lose only 0.24-0.44 avg."
+  ],
+  "changed": [
+   "other — accepted: 6.48e9 decoder-linear weights (not 6.7e9, which counts embeddings and lm_head), about 26 GB fp32 logits, about 6.5 GB of torch.bool masks (1 byte, not 1 bit), d/4 about 1.6e9 groups, about 46 GB resident with the 13.5 GB fp16 model; moved ahead of model-evaluation-loop because sampling is 85.94 % of a step against 2.29 % for the forward.",
+   "hessian-inverse — accepted: code scores W1[:, i:i+4]**2 / diag(Hi)**2 with Hi a block of the upper Cholesky factor of $H^{-1}$, so the score is $w_{ij}^2/U_{jj}^2$, not $w_{ij}^2/[H^{-1}]_{jj}^2$; init remark split into Top-K about 20k steps (verified at the 'With TopK initialization, extending the training over 20000 steps' sentence) and random at least 300k steps ('at least 300000 steps'); Wanda/GBLM ablation numbers folded in from the dropped activation-norms entry.",
+   "model-evaluation-loop — reordered after 'other' as the critique asks; added the 41M-token total (about 156x a Wanda calibration forward) and that the 320k-sample setting needs one baseline forward per step instead of 16 cached ones.",
+   "forward-activations — wording: per-linear $X$ is folded into the Gram on the fly, but seq_loop does keep the block-level hidden-state stream (128 x 2048 x 4096), so 'nothing is stored' was too strong.",
+   "global-training — kept; detail now states the 2.328 + 0.062 + 0.319 s step split, the torch.no_grad loop, and that 625 epochs is the port/README setting.",
+   "harness_summary — about 32 GB of policy state (46 GB with the fp16 model) instead of 34 GB; 'one mask bit' corrected to one bool byte; optional 320k-sample stream added.",
+   "training.what / data — 625 epochs attributed to the README/port; the paper's headline masks come from a single pass over 320k samples."
+  ]
+ }
+}

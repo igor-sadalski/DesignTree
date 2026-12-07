@@ -1,0 +1,106 @@
+{
+  "id": "C77",
+  "short": "PERP",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "global",
+    "what": "Whole-model AdamW retraining of a small parameter subset after one-shot magnitude pruning: rank-16 MaskLoRA adapters (alpha 32) on the 7 decoder linears of every block, a plain LoRA on lm_head and all RMSNorm weights (about 40.8M fp32 parameters, 0.6 % of the model) are trained on the C4 causal-LM loss for 1,000 steps of 4 x 2 sequences with a linear schedule, 10 % warmup, weight decay 0 and gradient checkpointing (paper: context-length C4 sequences and an initial lr tuned over five values; our port: packed 2048-token windows, 8,000 windows or about 16.4M tokens, lr 5e-4, global clip 1.0, fp16 autocast with dynamic loss scaling), base weights and the magnitude mask stay frozen and the adapters are merged as $W_k \\leftarrow W_k + \\tfrac{\\alpha}{r} M_k \\odot B_k A_k$; our LLaMA-7B run took 4,482 s at 17.1 GB peak (WikiText-2 6.80).",
+    "evidence": "We tune the initial learning rate for each variant, with iterations fixed at 1000, \\gls{lora} rank $r$ at 16, and rescaling $\\alpha$ at 32"
+  },
+  "quantities": [
+    {
+      "tag": "global-training",
+      "where": "both",
+      "detail": "The formulation minimises the whole-model LM loss $\\mathcal L$ over the adapters and normalisation parameters, and the solver is end-to-end AdamW through all 32 blocks: $T_s$ = 1,000 optimiser steps, each 4 accumulated micro-batches of 2 sequences; trainable set $\\psi$ = MaskLoRA $A_k,B_k$ (rank 16, alpha 32, $A\\sim\\mathcal U(\\pm d_{in}^{-1/2})$, $B=0$) on q/k/v/o/gate/up/down of every block, LoRA on lm_head, RMSNorm weights (biases: none in LLaMA), about 40.8M parameters, all cast to fp32 with two AdamW moments; betas (0.9, 0.999), eps 1e-8, weight decay 0, linear schedule with $T_w$ = 100 warmup steps. Backward: 4,000 forward + backward passes of the whole model (1,000 steps x 4 accumulation), each loss scaled by scale/4 (loss scale 65,536, growth 2 every 2,000 finite steps, backoff 0.5, step skipped on inf/nan), gradients unscaled, then global $\\ell_2$ clipping to 1.0 before the AdamW step; gradients are taken only w.r.t. $\\psi$, but because adapters sit in block 1 the activation gradient crosses all 32 blocks, recomputed under non-reentrant gradient checkpointing (the paper: 'if parameters early in the network require gradients, then almost all activations need to be stored for backpropagation'). No dense-model gradient is needed before pruning (the mask is magnitude) and nothing is cached after training. Memory = fp16 frozen model (13.5 GB) + checkpointed activations + 40.8M x (param + grad + 2 moments) fp32, 17.1 GB peak measured; the mask never changes, so the merged model keeps exactly 50 % zeros. Sequence format: the paper says only 'context-length sequence sizes'; the official runner.py feeds one C4 document per sample, padded/truncated to model.seqlen = 4,096 for LLaMA-2, and the paper tunes the lr; our port uses packed 2048-token windows and the code default lr 5e-4 (code: prune_model, AUTOGRAD_SCOPE = \"global\").",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "Retraining is done on the \\emph{C4} dataset \\citep{Raffel2020a} with context-length sequence sizes using AdamW \\citep{Loshchilov2017} using a linear schedule and a 10\\% warmup."
+    },
+    {
+      "tag": "model-evaluation-loop",
+      "where": "solution",
+      "detail": "Paper only: the initial learning rate is tuned per model and per retraining variant over five values, each candidate being a complete 1,000-step retraining run followed by perplexity on 100 random C4-validation sequences (several random seeds per setting in the appendix tables), i.e. about five full runs plus five validation evaluations of the whole model per reported number; the paper does not print the chosen rate for LLaMA-2-7B. Our chain runs once at the code default 5e-4, the largest grid value, and evaluates nothing inside the method (DEVIATIONS 3).",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "We experiment with starting values 5e-6, 1e-5, 5e-5, 1e-4 and 5e-4."
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "MaskLoRA's masked dense low-rank product at every forward: for each of the 224 decoder linears (32 blocks x 7) the full $d_{out}\\times d_{in}$ matrix $B_kA_k$ is materialised, masked by $M_k=\\mathbf 1(W_k\\ne0)$ re-derived from the fp16 weight (the mask is not cached), scaled by $\\alpha/r$ = 2 and added to $W_k$ before the single matmul $(W_k+2\\,M_k\\odot B_kA_k)x$; this happens 8,000 times per linear per run (4,000 forwards + 4,000 checkpointed recomputes in the backward), and once more in fp32 at the final merge (code: Adapter.forward, Adapter.merge). FLOPs are negligible next to the matmul but a weight-sized temporary per linear is allocated each time; the paper measures 3,000 tokens/s unoptimised vs 5,300 for plain LoRA on OPT-2.7B, 4,700 with a TorchScript-compiled function. The lm_head adapter is the classical unmasked $B(Ax)$.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Since $M$ is applied in every iteration, it must be either inferred during the forward pass or cached, the latter being impractical for large models due to memory constraints."
+    },
+    {
+      "tag": "local-training",
+      "where": "solution",
+      "detail": "Paper's layer-wise reconstruction variant (Sec. 3.3, not ported): after the mask $M_l$ is fixed by magnitude, Wanda or SparseGPT, each layer-block is reparameterised with MaskLoRA and optimised with AdamW on the reconstruction loss $\\|W_lX_l-(M_l\\odot\\hat W_l)X_l\\|_2^2$ over 128 random C4 samples, the rest of the model frozen; the official reconstruct_weights runs n_iterations AdamW steps per block (10 % warmup, linear decay, MSE between the block's output and the stored dense block output, fp16 autocast + GradScaler), holding only one block's activations, graph and optimiser state (about 0.35 % of a single layer for OPT-30B). The block order and the per-block target buffers are tagged under sequential-propagation and dense-targets. With Wanda or SparseGPT masks the harness would additionally need the per-channel input norms or the layer Gram and its inverse that those criteria compute. Our chain runs only the global retraining mode.",
+      "cost": "moderate",
+      "scope": "per block",
+      "chain_uses": false,
+      "evidence": "We optimize each layer-block sequentially using AdamW on 128 random samples from C4, with \\autoref{eq:reconstruction} as the loss function."
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Paper's layer-wise reconstruction variant only (not ported): the 128 C4 calibration samples are captured once at the input of block 1 (the calibration forward; forward-activations is folded in here), then blocks are processed strictly in order: forward the dense block for its targets, prune the block, fit its MaskLoRA, then forward the pruned and reconstructed block again to produce the next block's inputs, so every block sees the already-pruned stream (official prune_methods.py: 'performing another forward through the pruned (!) layer', then 'inps, outs = outs, inps'); two 128-sample buffers (inputs and outputs) are swapped block by block. Our global retraining chain needs none of this.",
+      "cost": "moderate",
+      "scope": "per block",
+      "chain_uses": false,
+      "evidence": "We optimize each layer-block sequentially"
+    },
+    {
+      "tag": "dense-targets",
+      "where": "solution",
+      "detail": "Paper's reconstruction variant only (not ported): per layer-block, the dense block's output on the 128 calibration samples, computed by one forward of the still-dense block on its pruned-stream inputs $X_l$ before the block is pruned (official prune_methods.py: get_outputs into outs, then MSE(layer(inputs), outps) in reconstruct_weights), i.e. a 128 x seqlen x hidden tensor (about 4.3 GB fp16 at 4,096 x 4,096) held next to the input buffer while that block's MaskLoRA is fitted, then overwritten and swapped; never for the whole model at once. The paper's Eq. 1 writes the target per layer as $W_lX_l$, but the code fits whole blocks. Not needed by the global retraining mode, whose only target is the next token.",
+      "cost": "moderate",
+      "scope": "per block",
+      "chain_uses": false,
+      "evidence": "\\min_{\\hat W_l}\\Vert W_l X_l - (M_l \\odot \\hat W_l) X_l\\Vert_2^2"
+    },
+    {
+      "tag": "extra-data",
+      "where": "solution",
+      "detail": "8,000 C4-train sequences for retraining (1,000 iterations x batch 2 x 4 accumulation), 62.5x the usual 128 calibration windows: the paper says only 'context-length sequence sizes', the official runner.py feeds one document per sample padded/truncated to the context length (4,096 for LLaMA-2, pad labels -100); our port reads the first 8,000 windows of c4_data/llama-7b_packed_windows.npy (C4-train shards 0-1, bos + document + eos packed into 2048-token windows, shuffled seed 0, memory-mapped, about 16.4M tokens with bos/eos labels masked), so the 128 harness calibration windows are unused by the real run (code: _c4_data, DEVIATIONS 1). Unlabelled text, next-token loss; the paper additionally draws 100 C4-validation sequences for validation, which also serve its learning-rate selection.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "We use a batch size of 2 and gradient accumulation for 4 steps for all models with less than 30 billion parameters."
+    },
+    {
+      "tag": "other",
+      "where": "both",
+      "detail": "Magnitude scores for the mask the formulation fixes in advance: per decoder linear, $|W_{ij}|$ in fp16, one sort of the flattened matrix and the threshold at index $\\lfloor s\\,n_k\\rfloor$ (unstructured), or the $n$ smallest $|W|$ of every $m$ consecutive inputs per row for N:M (topk); weights at or below the threshold are zeroed in place and $M_k=\\mathbf 1(W_k\\ne0)$ is read off the weight afterwards. No calibration data, forward pass, activation statistic, Hessian or gradient is needed for the mask (code: magnitude_prune, seconds for all 224 linears).",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "Arguably the simplest and most popular pruning criterion is \\emph{magnitude pruning}, which removes the fraction of weights with smallest magnitude."
+    }
+  ],
+  "data": {
+    "calibration": "paper: no calibration data for the magnitude mask; retraining on C4 train with context-length sequences (1,000 iterations x batch 2 x accumulation 4; official runner.py: one document per sample, padded/truncated to 4,096, Trainer shuffle) and 100 random C4-validation sequences for validation and learning-rate selection; the reconstruction variant uses 128 random C4 samples / our chain: the harness's 128 x 2048-token C4 windows (seed 0) are unused by the real run (the CPU smoke test trains 3 steps on them), retraining reads the first 8,000 windows of llama-7b_packed_windows.npy (C4-train shards 0-1, 2048-token packed windows, shuffled seed 0)",
+    "beyond_calibration": "8,000 C4-train windows of 2048 tokens (about 16.4M tokens, 62.5x the calibration set) for the retraining itself, prepared once by c4_data/prepare_c4.py; the paper additionally needs 100 C4-validation sequences per learning-rate candidate (five candidates, skipped by our chain)"
+  },
+  "harness_summary": "A harness must be able to run gradient-based retraining through the whole model: wrap every decoder linear with a rank-16 low-rank adapter whose dense product $B_kA_k$ is masked by $\\mathbf 1(W_k\\ne0)$ and added to the frozen fp16 weight at every forward, add a LoRA on the head and unfreeze the norm weights (about 40.8M fp32 trainable parameters with AdamW moments), stream 8,000 C4-train windows beyond the calibration set, drive 1,000 clipped AdamW steps (4,000 forward + backward passes under gradient checkpointing and fp16 loss scaling, about 75 min and 17 GB on LLaMA-7B) and merge the adapters; the magnitude mask itself needs no calibration data, Hessian, activation statistic or gradient, and only the paper's learning-rate grid (five full runs validated on 100 sequences) and its layer-wise reconstruction variant (blocks in order on the already-pruned stream, per-block AdamW against the stored dense block outputs) go beyond our port.",
+  "review": {
+    "dropped": [
+      "gradients — duplicate of global-training: the same 4,000 whole-model backward passes w.r.t. the adapters and norm weights that make up the AdamW retraining; the design computes no other gradient (no dense-model gradient before the magnitude mask, nothing cached after; code: prune_model), and the brief tags each quantity once at its most expensive use (the final C3 record, also global retraining after magnitude pruning, has no gradients entry). Its specifics (scale/4, unscale, clip 1.0, non-reentrant checkpointing, the early-layer evidence sentence) moved into global-training."
+    ],
+    "added": [
+      "sequential-propagation — paper-only reconstruction variant: 'We optimize each layer-block sequentially' (Sec. 3.3, line 278), and the official prune_methods.py forwards each pruned block again and swaps 'inps, outs = outs, inps', so every block sees the already-pruned stream; chain_uses false, moderate, per block; the variant's calibration forward is folded in to stay at 8 entries."
+    ],
+    "changed": [
+      "global-training — the per-document padding/truncation to 4,096 is credited to the official runner.py (padding=True, truncation=True, max_length=model.seqlen); the paper only says 'context-length sequence sizes' (line 85); the detail now carries the backward-pass facts of the dropped gradients entry. Tag, cost, scope, where, chain_uses and evidence unchanged.",
+      "dense-targets — the official code stores the dense BLOCK output (get_outputs into outs before the block is pruned, MSE(layer(inputs), outps) in reconstruct_weights), a 128 x seqlen x hidden buffer, not one $W_lX_l$ tensor per linear; detail rewritten, Eq. 1 evidence, cost and scope kept.",
+      "extra-data — same attribution fix as global-training (one document per sample, padded/truncated, is the official runner.py, not the paper); the skeptic kept this entry, and its tag, cost, scope and evidence are unchanged.",
+      "local-training — detail now defers the block order and target buffers to the new sequential-propagation and dense-targets entries and states the official reconstruct_weights loop (n_iterations AdamW steps per block, MSE against the dense block output); verdict was keep, tag, cost, scope and evidence unchanged.",
+      "other (MaskLoRA masked product) — count stated exactly as 8,000 per linear (4,000 forwards + 4,000 checkpointed recomputes) instead of '8,000+'; otherwise kept as the skeptic verified.",
+      "training.what — now separates the paper's setting (context-length sequences, tuned lr) from our port's (packed 2048-token windows, lr 5e-4) and gives 40.8M trainable parameters; level global and evidence unchanged."
+    ]
+  }
+}

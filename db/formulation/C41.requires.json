@@ -1,0 +1,101 @@
+{
+ "id": "C41",
+ "short": "D2Prune",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: closed-form dual-Taylor scores, SparseGPT-style OBS mask selection and weight updates per linear layer, and a three-candidate configuration search; the paper's LoRA fine-tuning (r=8, one epoch on 30k C4 samples, 15 h on one 40 GB GPU) is a post-hoc evaluation of the already-pruned models, not part of the design, and our chain never runs it.",
+  "evidence": "have emerged as a more efficient schema for compressing LLMs as they require no additional training resources ... We evaluated the impact of fine-tuning on the pruned models."
+ },
+ "quantities": [
+  {
+   "tag": "search",
+   "where": "both",
+   "detail": "The q/k/v update-state problem (Eq. 12). Formulation: per attention layer the binary update / non-update state of $W_q, W_k, W_v$ under $\\mathcal L_{qkv}+\\rho\\,\\mathrm{KL}(\\mathrm{MHA}(\\tilde w)\\,\\|\\,\\mathrm{MHA}(w))$. The KL term needs the DENSE model's attention distributions as its reference (softmax maps per head on the calibration tokens, heads x $T^2$ per window, too large to store for 128 x 2048-token windows, so recomputed on the fly from the still-dense q/k weights of the layer next to the pruned ones); the KL is never computed during pruning or the search (the paper measures attention KL/RMSE only post hoc, for its analysis: Fig. 1 and the 61 % / 43 % reductions), and perplexity stands in for it. Solution: the $2^3=8$ uniform configurations are reduced to three candidates ({q}, {k} or {v} not updated, every other linear updated), and EACH candidate is a complete pruning pass of the whole model from the dense weights (its own Hessians, Cholesky inverses, norms and sequential propagation over all 32 blocks) followed by one full-model evaluation; the lowest-perplexity model is kept. The paper's 'only three full forward passes' understates this: per Alg. 1 and our code each candidate is a full pruning pass plus an evaluation, so the entire SparseGPT-type pipeline runs three times (code: prune_model calls run_config once per CANDIDATE from a CPU copy of the dense weights and keeps the best weights on CPU; 24 GB VRAM, 6 h timeout; TARGET_SEARCH = False with a fixed target skips the search). Measured in our harness on LLaMA-7B at 50 % unstructured: prune_s = 886 s for the three-candidate search (chains/C41 results), about 3.7x the 237.9 s recorded for SparseGPT (C1). Not ported: the paper's non-uniform per-layer variant, which avoids the $3^N$ search with a cheap weight statistic (per layer the projection with the highest outlier ratio $r=|\\{w_{ij}:|w_{ij}|>\\mu\\}|/(mn)$ stays un-updated), and the per-task grid over $(\\lambda_1,\\lambda_2)\\in\\{0,0.2,0.5,0.8,1\\}^2$, each cell again a full pruning run plus evaluation.",
+   "cost": "expensive",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "we formulate Q/K/V update states as a combinatorial optimization problem and propose a perplexity-guided lightweight adaptive search method that dynamically identifies update configurations ... only three full forward passes are needed to identify the optimal update strategy"
+  },
+  {
+   "tag": "hessian-inverse",
+   "where": "both",
+   "detail": "For every linear layer NOT in the un-updated set (all MLP projections, $W_o$ and two of $W_q, W_k, W_v$: 6 of the 7 linears per block), once per candidate pass: Cholesky of the damped fp32 $H_{11}$, cholesky_inverse, then the upper Cholesky factor $U$ of $H_{11}^{-1}$ ($O(d_{in}^3)$, TF32 off). The SparseGPT sweep reads $U_{jj}$ for the OBS term $w_{ij}^2/U_{jj}^2$ of the score (the paper's $\\tfrac12 w_q^2/(H_{11}^{-1})_{qq}$) and applies the rank-1 compensation $W_{:,j:}\\leftarrow W_{:,j:}-\\frac{w_{ij}}{U_{jj}}U_{j,j:}$ for every masked weight, lazily batched per 128-column block ($O(d_{out}d_{in}^2)$ per layer, sequential over all 4096-11008 columns): the brief's per-column inverse-Hessian sequence, rated expensive as in SparseGPT's own record (C1). The un-updated projection skips the inverse entirely (Wanda term $w_{ij}^2\\|x_j\\|_2^2$ instead). Per pass the cost equals SparseGPT's (paper's pruning-efficiency table: 952 s vs 964 s on LLaMA-2-7B, A40); three passes under the search. Formulation: Eq. 12 restricts the q/k/v update to $\\delta w\\in\\{0,-\\alpha w^m\\}$ with $\\alpha_i=(H^{-1})_{qi}/(H^{-1})_{qq}$, the OBS coefficient, so the formulation itself is stated through $H^{-1}$.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Update weights: $W_l \\gets W_l - \\frac{w_q}{(H_{11}^{-1})_{qq}} \\cdot (H_{11}^{-1})_{:,q}$ ... $\\alpha_i = (H^{-1})_{qi}/{(H^{-1})_{qq}}$"
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "$H_{11}=XX^\\top$ per updated linear layer ($d_{in}\\times d_{in}$ fp32, 485 MB for down_proj), accumulated window by window over the 128 calibration windows with SparseGPT's $\\sqrt{2/n}$ rescaling ($H\\leftarrow\\frac{n-1}{n}H+\\frac2n xx^\\top$), dead-channel guard $H_{dd}=1$, $W_{:,d}=0$, then damping $0.01\\cdot\\mathrm{mean}(\\mathrm{diag}\\,H)$; all 6 updated linears of a block accumulate at once, and everything is recomputed in each of the three candidate passes (the un-updated projection keeps only the diagonal $\\|x_j\\|_2^2$, code: D2Stats.add). Formulation: the dual Taylor expansion's weight block $H_{11}=\\partial^2E/\\partial w^2=xx^\\top$; its activation block $H_{22}=ww^\\top$ is never formed because the $\\lambda_2$ term is collapsed entrywise to $w_{ij}^2\\|x_j\\|_2^2$ (and $\\lambda_2=0$ by default).",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Note that $H_{22} = WW^T$ and $H_{11} = XX^T$."
+  },
+  {
+   "tag": "model-evaluation-loop",
+   "where": "solution",
+   "detail": "One full-model evaluation per candidate configuration, three in total. Paper (Alg. 1): apply the pruned $\\{W_q,W_k,W_v\\}$ and evaluate the WikiText-2 perplexity of the whole pruned model, i.e. one forward pass over the test set per candidate. Our chain: mean fp32 cross-entropy over the 128 C4 calibration windows, computed from the final hidden states the sequential pass has already produced (final norm + lm_head + CE only, no additional forward; code: run_config tail), in-sample. Cheap next to the pruning pass it follows, but it forces the search to materialise three complete pruned models (dense and best weights cached on CPU between passes).",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "Apply pruned $\\{W_q, W_k, W_v\\}$ to MHA module and evaluate model performance (e.g., PPL)."
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Decoder blocks are pruned in forward order $b=1..L$ inside every candidate pass: the 128 windows are captured at block 0 and pushed through the already-pruned blocks, each block run twice (hooked accumulation on pruned-prefix inputs, then the propagation forward after its 7 linears are pruned). The paper never states the order; its official prune_llama.py and our port inherit SparseGPT's loop. About two model forwards over the calibration set per pass, six over the search; forbids pruning blocks in parallel.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: run_config"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per linear layer and per candidate pass, three vectors: output-row norms $y_i=\\|Y_{i,:}\\|_2/s$ over the fp16 layer OUTPUT ($d_{out}$ entries), input-channel norms $d_{x,j}=\\|X_{j,:}\\|_2/s$ ($d_{in}$ entries), both accumulated per window as $a\\leftarrow\\frac{n-1}{n}a+z^{(n)}$ (no $1/n$ on $z$, so they grow with $n$; $s=1500$). The code divides the norm itself by $s$, whereas the paper's Alg. 1 scales as $(\\|X\\|_2^2/s)^{1/2}=\\|X\\|_2/\\sqrt s$; for the 6 updated linears $d_x$ is taken on the $\\sqrt{2/n}$-rescaled inputs (the same ones that feed $H$), for the un-updated projection on the raw inputs. That projection also gets Wanda's scaler $\\frac1N\\sum_n\\|x_j^{(n)}\\|_2^2$. The norms form the activation-shift term $S_X=r_1y_i|w_{ij}|d_{x,j}-r_2w_{ij}^2d_{x,j}^2$ ($r_1=1$, $r_2=0$) added to every score, and the Wanda term of the un-updated projection; masks come from one stable sort per row (un-updated) or a threshold per 128-column block (updated). Only the norms are kept, no dense outputs are stored as reconstruction targets. Formulation: the same norms stand in for $\\lambda_1 y\\,w^\\top x+\\lambda_2 x^\\top H_{22}x$ of the dual expansion.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Apply scaling: $\\|X\\|_2 \\gets \\left( \\|X\\|_2^2 / s \\right)^{1/2}$, $\\|Y\\|_2 \\gets \\left( \\|Y\\|_2^2 / s \\right)^{1/2}$"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One hooked forward per decoder block over the 128 x 2048-token windows, per candidate pass; forward hooks on all 7 nn.Linear capture BOTH the input $X$ (tokens x $d_{in}$) and, unlike SparseGPT and Wanda, the output $Y$ (tokens x $d_{out}$) of the layer, consumed one window at a time by the Hessian and norm accumulators and never stored whole (code: D2Stats.add via register_forward_hook). The formulation's objective $\\|WX-(M\\odot\\hat W)X\\|_2^2$ and its output $y$ are defined on the same activations.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "our pruning metric $S$ explicitly incorporates the output activation (i.e., $y$, the input activation of the next layer), demonstrating its ability to model cross-layer dependency"
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "Paper only: the configuration search ranks the three candidates by WikiText-2 perplexity, so the test set of the reported metric is read during pruning (the reported D2Prune numbers equal the best of the three candidates in the dynamic-update ablation table), and the task-specific $(\\lambda_1,\\lambda_2)$ tuning likewise uses downstream evaluation data. Our chain needs no data beyond the 128 C4 calibration windows: the candidates are ranked by their mean loss on those same windows (in-sample).",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "evaluate the corresponding perplexities. Under the constraint of model simplification, selecting the configuration that yields the lowest perplexity"
+  }
+ ],
+ "data": {
+  "calibration": "128 C4-train samples segmented at the model's maximum embedding length (2048 for LLaMA-2; paper), scaling factor $s=1500$; our chain: the harness's 128 random 2048-token C4-train windows, seed 0, captured at decoder block 0 and reused for all three candidate passes and for their selection",
+  "beyond_calibration": "paper: WikiText-2 test perplexity of the three candidate q/k/v configurations (and downstream task data for the per-task lambda grid); our chain: none"
+ },
+ "harness_summary": "A harness must run the full SparseGPT-type pipeline three times from the dense weights (per candidate: a block-by-block sequential calibration pass with forward hooks that capture each linear's input AND output, a damped fp32 Gram Hessian $H=XX^\\top$ plus the Cholesky factor of its inverse for 6 of the 7 linears per block with the 128-column OBS sweep, per-row output norms and per-channel input norms for the activation-shift score, and Wanda-style mask-only pruning of the one un-updated q/k/v projection), then one full-model loss or perplexity evaluation per candidate and keep the best; no gradients, no training, no SVD.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "search — skeptic right: the draft wrongly said the attention KL is never computed by the paper; the paper measures attention KL/RMSE post hoc (line 83: 'reduces the KL divergence of the attention distribution ... by 61\\% and 43\\%'; Fig. 1 caption 'lowest KL/RMSE'), never during pruning or the search. Detail corrected; also notes that the paper's 'only three full forward passes are needed' (line 1026, now in the evidence) understates the cost (each candidate is a full pruning pass plus an evaluation, Alg. 1 and prune_model), and adds our measured prune_s = 886 s (chains/C41 results, same code sha as code.py). The skeptic's 'missing' dense-targets entry is correct in substance (Eq. 12's KL needs the dense attention distributions, line 305 'enforcing the pruned attention distribution to mimic the original long-tail pattern'), but it is formulation-only, computed by neither solver, and a 9th entry would break the brief's 2–8 cap; every other entry is something the solution or the paper actually computes, so following the skeptic's fallback it is folded into this entry's formulation clause rather than added as a tag. Tag, where, cost, scope, chain_uses unchanged.",
+   "hessian-inverse — where solution -> both (skeptic right): Eq. 12's feasible set $\\delta w\\in\\{0,-\\alpha w^m\\}$ uses $\\alpha_i=(H^{-1})_{qi}/(H^{-1})_{qq}$ (line 271, now in the evidence), so the formulation needs $H^{-1}$. Cost moderate -> expensive (skeptic wrong on this point): it said moderate is 'consistent with C1', but C1 (SparseGPT, final) rates the same Cholesky + per-column OBS sweep expensive (its review moved it from moderate to expensive as the brief's per-column inverse-Hessian sequence), as do C6, C9, C18 and C26; D2Prune runs that sweep at SparseGPT's cost per pass (952 s vs 964 s, tab:prune_efficiency) and three times under the search.",
+   "activation-norms — kept (skeptic agrees); detail adds the two precision points the skeptic raised, both checked in code.py D2Stats.add: the code divides the norm by $s$ while Alg. 1 scales by $\\sqrt s$, and for the updated linears $d_x$ is taken on the $\\sqrt{2/n}$-rescaled inputs (raw inputs for the un-updated projection). Mask wording: per-128-column-block threshold for the updated linears.",
+   "training — level none kept (skeptic agrees); evidence adds the sharper verbatim line 475 'We evaluated the impact of fine-tuning on the pruned models.', which shows the LoRA run evaluates already-pruned models.",
+   "gram-hessian, model-evaluation-loop, sequential-propagation, forward-activations, extra-data — re-checked against arxiv_text.tex (lines 258, 469, 548, 583, 607, 1023 and tab:hybrid pruning, where 'Dynamic Update' equals the 'w/o v' row, the best WikiText-2 test perplexity) and code.py (D2Stats, prune_sparsegpt, run_config, prune_model); kept unchanged as the skeptic recommended."
+  ]
+ }
+}

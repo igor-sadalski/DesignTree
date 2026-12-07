@@ -1,0 +1,138 @@
+{
+  "id": "C23",
+  "short": "DenoiseRotator",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Pruned-score sum tracks output error",
+      "text": "Eq. 3 replaces the exactly quadratic layer error $\\|WX-\\hat WX\\|^2$ by the sum of single-weight scores of the removed weights. It drops the cross terms $\\sum_{j\\neq k}\\Delta W_{ij}\\Delta W_{ik}H_{jk}$ between removed weights in a row and, for the chain's OBS score $W_{ij}^2/[H^{-1}]_{jj}$, the shared use of the same compensating weights. The whole rotation objective is built on this sum.",
+      "kind": "explicit",
+      "evidence": "optimizing the change caused by pruning could be approximated by minimizing the sum of importance scores over the pruned parameters",
+      "consequence": "If interactions between pruned weights (off-diagonal Hessian terms) dominate the layer error, lowering the pruned-score sum does not lower the real error and the rotation optimises the wrong target."
+    },
+    {
+      "label": "Entropy surrogate concentrates pruned importance",
+      "text": "Minimising the Shannon entropy of the row- or column-normalised scores is taken to reduce the mass of the lowest-scored half that SparseGPT later removes. Entropy measures how peaked $p_{ij}$ is overall, not the bottom-$s$ tail at the target sparsity.",
+      "kind": "explicit",
+      "evidence": "we propose optimizing a learnable transformation to minimize the information entropy of the normalized importance distribution prior to pruning as a surrogate objective for concentrating parameter importance.",
+      "consequence": "A rotation can lower entropy by inflating a few scores and barely change the mass of the bottom 50 %, so pruning gains little. The paper's own Table 3 shows entropy falling from step 100 to step 2000 while zero-shot accuracy drops from 70.54 to 69.58.",
+      "tree_id": "Q335"
+    },
+    {
+      "label": "Layer output error tracks model loss",
+      "text": "The formulation scores a rotation and a mask by each linear layer's own output change $\\|W'X'-\\hat W'X'\\|^2$, summed over the block through the entropies, and presumes that keeping this small layer by layer preserves the model's loss. Nothing in Eq. 4, 6 or 9 looks at the block output, the residual stream or the LM loss.",
+      "kind": "explicit",
+      "evidence": "By decreasing the total importance of pruned weights, the deviation in the linear layer's output is minimized, thus preserving model performance",
+      "consequence": "Layers whose small reconstruction errors grow downstream (through the attention softmax or across 32 residual blocks) get no extra protection, so equal concentration gains can buy very different perplexity."
+    },
+    {
+      "label": "Rotation only redistributes total importance",
+      "text": "The invariance proof uses $\\sum S \\approx \\|WX\\|^2$. That holds for the OBD score only when $H$ is diagonal ($\\sum_{ij}W_{ij}^2H_{jj}=\\mathrm{tr}(W\\,\\mathrm{diag}(H)W^\\top)$), and it fails for the chain's SparseGPT score: a right rotation keeps each row's $\\sum_j (WR)_{ij}^2$ but changes the denominators $(R^\\top H^{-1}R)_{jj}$, a shift the per-row normalisation hides from the objective.",
+      "kind": "explicit",
+      "evidence": "Formally, this implies \\( \\sum \\mathcal{T}_S(S) = \\sum S \\), where \\( \\mathcal{T}_S \\) denotes the orthogonal transformation applied to the importance scores.",
+      "consequence": "If the total of the rotated SparseGPT scores shifts with the rotation, a lower entropy can come with a larger absolute pruned error, and the objective no longer just redistributes importance."
+    },
+    {
+      "label": "Concentration is agnostic to mask grouping",
+      "text": "Because $R_1$ is shared by every row of q, k, up and gate, and its column denominators $(R^\\top H^{-1}R)_{jj}$ are common to all rows, lowering the row entropies tends to pile the rows' mass onto the same few input directions (columns) of $W'$. SparseGPT then removes exactly 50 % of every 128-column block with one threshold over all its rows, and the objective sees only the row and column groups set by where $R$ sits, never these column blocks.",
+      "kind": "explicit",
+      "evidence": "This strategy independently addresses importance redistribution, separate from the pruning process itself, allowing enhanced flexibility across various pruning metrics and sparsity patterns.",
+      "consequence": "Concentration creates a column imbalance that the uniform 50 % per block cannot follow, so blocks holding the concentrated columns still lose half their entries and part of the concentrated mass is pruned anyway."
+    },
+    {
+      "label": "Unweighted entropy sum across block layers",
+      "text": "One $R_1$ (and $R_2$) per decoder block is chosen by the plain sum of all row and column entropies over q, k, v, o, up, gate and down. Each layer therefore counts by its number of normalisation groups, not by its effect on the block output: on LLaMA-7B, 11 008 each for up, gate and down, so 33 024 MLP groups against 24 576 attention groups (about 57 % MLP). Inside a layer, a row with negligible total importance pulls as hard as a dominant one.",
+      "kind": "explicit",
+      "evidence": "Note that we do not apply any additional weighting to the entropy of each group.",
+      "consequence": "The block rotation is pulled toward concentrating the MLP's importance and the importance of unimportant rows, so the attention projections, whose errors may matter more downstream, get a worse basis."
+    },
+    {
+      "label": "Rotation leaves model function unchanged",
+      "text": "Treating $R_1, R_2$ as free variables at no accuracy cost requires computational invariance. That means RMSNorm scales fused into q, k, v, up and gate with the norm weight set to 1, no biases, a residual stream rotated and un-rotated at the block boundary, and $R_2$ block-diagonal per head. For LLaMA-7B this is exact in exact arithmetic, so only the rounding of the rotations and of the back-rotated weights $L\\hat W'R^\\top$ can break it.",
+      "kind": "explicit",
+      "evidence": "Since orthogonal transformations preserve vector norms and inner products, the inputs to non-linear functions remain consistent. Thus, the model's output remains invariant.",
+      "consequence": "The official run rounds $R_1$ to fp16 and the learned $R_2$ to bf16 (about 0.2 % non-orthogonality), and our port rounds the back-rotated weights to fp16. The rotated dense model therefore already drifts slightly from the original, and that drift adds to the pruning error."
+    },
+    {
+      "label": "Extra rotation parameters outside sparsity budget",
+      "text": "Sparsity is counted over the merged linear weights only. The dense $d\\times d$ rotation left at each block boundary and its extra matmul are treated as outside the compression target, so the LLaMA-7B port stores 50 % plus $32\\cdot4096^2$ parameters, about 58.3 % of the linear weights (effective sparsity about 41.7 %).",
+      "kind": "explicit",
+      "evidence": "This overhead is relatively small, accounting for only about 6.7\\% of the original model size.",
+      "consequence": "At an equal parameter or latency budget the comparison with plain 50 % SparseGPT is tilted, so part of the measured gain is bought with capacity rather than better pruning."
+    }
+  ],
+  "solution": [
+    {
+      "label": "2000 Adam steps reach a good rotation",
+      "text": "The entropy over $O(d)\\times\\prod_h O(d_h)$ is nonconvex. Adam from $A=I$ with lr 0.01 is assumed to reach, within 2000 steps, a rotation whose entropy is low enough to matter, and the lowest-loss iterate is kept.",
+      "kind": "explicit",
+      "evidence": "With a learning rate of 0.01, training converges around 2000 steps, and excessive steps increase training costs.",
+      "consequence": "A poor local minimum or a non-converged run gives little concentration and leaves the pruned model near the SparseGPT baseline. The ablation shows most of the gain by step 100 and perplexity only creeping down afterwards."
+    },
+    {
+      "label": "Static-score concentration survives SparseGPT's selection",
+      "text": "The rotation lowers the entropy of $(W'_k)_{ij}^2/(R_k^\\top H_k^{-1}R_k)_{jj}$ on frozen dense weights with the dense-block Gram matrices. SparseGPT instead ranks each 128-column block by $w'^2_{ij}/U_{jj}^2$ (the suffix inverse from the Cholesky factor), on weights already moved by earlier OBS compensation, and with Gram matrices re-collected after the groups (k, v, q), (o) and (up, gate) are pruned. The concentration is assumed to carry over to what SparseGPT actually selects.",
+      "kind": "explicit",
+      "evidence": "DenoiseRotator decouples the importance concentration process from the actual pruning step. The learnable transformations are optimized independently prior to pruning, and can be plugged into any existing pruning pipeline.",
+      "consequence": "Compensation updates and the different denominators reshuffle the concentrated profile, so the mask removes more important mass than the entropy drop promises."
+    },
+    {
+      "label": "QR reparameterisation gives usable gradients",
+      "text": "$R=\\operatorname{qf}(A)$ with Adam on the unconstrained $A$ replaces Stiefel-manifold optimisation. Since $\\operatorname{qf}(cA)=\\operatorname{qf}(A)$, the gradient on $A$ scales like $1/\\sigma(A)$ while Adam steps about lr on $A$, so as $A$ drifts from $I$ its norm and conditioning silently change the effective step on $Q$; the backward's triangular solve with the factor $T^\\top$ of $A=QT$ is also assumed to stay stable.",
+      "kind": "explicit",
+      "evidence": "These are mathematically smooth operations, meaning they can be differentiated, which is key for gradient-based optimization.",
+      "consequence": "An inflated or ill-conditioned $A$ shrinks the effective step on $Q$ or blows up the QR gradient, the loss turns non-finite (the code replaces NaN/inf, clips gradients at 1.0 and skips non-finite steps), and training stalls at a weak rotation."
+    },
+    {
+      "label": "bf16 entropy and scores are accurate enough",
+      "text": "The rotated weights, the stored $H^{-1}$, the rotated diagonal $(R^\\top H^{-1}R)_{jj}$, the scores $S'$, their normalisation over 4096-entry rows or columns, and $p\\log p$ are all computed in bf16. bf16 keeps fp32's exponent range, so small $p_{ij}$ do not underflow, but each quantity carries only about $2^{-8}\\approx0.4\\,\\%$ relative precision. That rounding is also the only way the denominator can become tiny or negative (the code takes its absolute value).",
+      "kind": "explicit",
+      "evidence": "All computations, except for QR decomposition, were performed in \\text{torch.bfloat16} precision to enhance efficiency.",
+      "consequence": "Rounding noise in the small-probability tail, exactly where pruning happens, can misdirect Adam or let the recorded entropy fall without a matching fall in true pruned importance."
+    },
+    {
+      "label": "Double damping keeps the SparseGPT score",
+      "text": "The chain forms $H_k^{-1}=(\\Sigma_k+\\lambda_k I)^{-1}+\\lambda_k I$ with $\\lambda_k$ 1 % of the mean diagonal of $\\Sigma_k$. The rotation therefore concentrates $W'^2_{ij}/((R^\\top(\\Sigma+\\lambda I)^{-1}R)_{jj}+\\lambda)$, not SparseGPT's damped OBS score, which presumes $\\lambda$ (in units of $\\Sigma$) stays small against the rotated inverse diagonal (in units of $1/\\Sigma$).",
+      "kind": "implicit",
+      "evidence": "implicit: the paper never mentions damping, yet the scores of Sec. 3.3 and App. A divide by the rotated inverse Gram diagonal. The chain damps it before and again after inversion ('H_k^inv = (Sigma_k + lambda_k I)^-1 + lambda_k I' in the pseudocode; code.py DEVIATIONS 5).",
+      "consequence": "In layers with large input activations $\\lambda$ dominates the denominator, the score flattens toward plain $W'^2$, and the rotation concentrates magnitude instead of the OBS error that SparseGPT then uses.",
+      "tree_id": "R2"
+    },
+    {
+      "label": "128 C4 windows suffice to fit R",
+      "text": "A rotation with $d(d-1)/2\\approx8.4$M free angles ($d$ = 4096), plus the per-head $R_2$, is fit only to the block Gram matrices of 128 C4 windows of 2048 tokens. It is assumed to concentrate importance on test text too.",
+      "kind": "implicit",
+      "evidence": "implicit: Sec. 3.3.3 fits $R_1, R_2$ only to the block Gram matrices of the 128-window C4 calibration set of Sec. 4 and never checks entropy or the mask on held-out text.",
+      "consequence": "With $d$ = 4096 the Gram estimate is noisy in low-variance directions. A rotation that exploits them concentrates calibration-specific importance, and the gain shrinks on WikiText-2 and the zero-shot tasks."
+    },
+    {
+      "label": "Hyper-parameters transfer across models and pruners",
+      "text": "lr 0.01 and 2000 Adam steps, whose sensitivity is studied only on LLaMA-3-8B with SparseGPT at 50 %, are applied unchanged to Mistral-7B, the LLaMA-1, 2 and 3 families (including this chain's LLaMA-1-7B), Qwen2.5 7B to 72B, 2:4 sparsity and all three base pruners.",
+      "kind": "explicit",
+      "evidence": "In the main paper, we relied on a fixed set of hyperparameters, such as using 2000 steps in the rotation training process.",
+      "consequence": "A model whose entropy landscape converges more slowly or diverges at lr 0.01 ends up under- or over-rotated. The sensitivity table shows up to 0.82 perplexity between learning rates at a fixed step count (8.52 vs 7.70 at 100 steps)."
+    },
+    {
+      "label": "Block rotation fit on pruned-block inputs",
+      "text": "Because the rotation reuses the pruning Hessian, block $b$'s rotation is learned on activations propagated through the already pruned blocks $1,\\dots,b-1$. Those drifting inputs are assumed to be the right statistics both for choosing $R$ and for the later SparseGPT updates.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 reuses $H=XX^\\top$, which the SparseGPT pipeline collects block by block from the outputs of blocks it has already pruned; the paper never says whether dense or pruned inputs feed the rotation training.",
+      "consequence": "Upstream pruning error shifts the Gram matrix, so each block's rotation and mask are chosen for a moving target and reproduce the dense block on already degraded inputs. Upstream error is never corrected and compounds through depth.",
+      "tree_id": "R1"
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Layer output error tracks model loss — accepted from the skeptic. Sec. 3.1 states verbatim that a smaller deviation in the linear layer's output preserves model performance, and Eq. 4, 6 and 9 never look past each layer's output. It is distinct from the score-sum item, which links the score sum to the layer error."
+    ],
+    "relabelled": [
+      "Concentration is pattern- and pruner-agnostic -> Concentration is agnostic to mask grouping — accepted the skeptic's recast for the chain's 50 % unstructured run: row and column entropies set by where R sits vs SparseGPT's uniform 50 % per 128-column block (Q4 shape in D23). I dropped the 2:4 and Limitations wording. I softened 'pushes all rows onto the same columns' to 'tends to', with the shared column denominators as the reason, because the claim is only a tendency. I relabelled to keep the pruner part out of the solution item.",
+      "Concentration helps SparseGPT's greedy OBS -> Static-score concentration survives SparseGPT's selection — accepted. The paper never mentions 'randomly arranged features', and greedy OBS is the generic Q2, so I dropped tree_id Q2. The real gap is between the static score the rotation concentrates and SparseGPT's suffix-inverse score $w^2/U_{jj}^2$ on compensated weights with re-collected group Gram matrices (pseudocode, D23). New verbatim evidence comes from line 24 ('decouples the importance concentration process from the actual pruning step').",
+      "Rotated damped inverse stays well conditioned -> Double damping keeps the SparseGPT score — accepted. In exact arithmetic $r_j^\\top H^{-1}r_j\\ge1/\\lambda_{max}>0$, and the rounding concern moved to the bf16 item. The real issue is the pseudocode's $(\\Sigma+\\lambda I)^{-1}+\\lambda I$ (code.py DEVIATIONS 5). It stays implicit because grep finds no 'damp' in the paper, and it keeps tree_id R2.",
+      "One Gram matrix serves rotation and pruning -> 128 C4 windows suffice to fit R — accepted. The old label is false for the chain, because SparseGPT re-collects group Gram matrices per (k,v,q), (o), (up,gate) and (down) (pseudocode; code.py true-sequential). The quoted sentence only says H is reused, so the item is now implicit, about fitting about 8.4M free angles to 128 windows with no held-out check. The within-block Gram mismatch moved to the SparseGPT-selection item.",
+      "Reworded without relabel (skeptic confirmed against paper and code): Pruned-score sum (the layer error is exactly quadratic, so only cross terms and shared compensation are dropped, with no Taylor remainder); Rotation leaves model function unchanged (exact for LLaMA-7B, so the consequence is now fp16/bf16 rounding drift, code.py DEVIATIONS 1); QR (the loss ignores column signs, per code.py DEVIATIONS 2, so the real issue is that qf is scale-invariant); bf16 (groups have 4096 entries, not 14 336, and bf16 has fp32's exponent range, so the limit is the 2^-8 relative precision; code stores H^-1 in bf16); Hyper-parameters (the spread is 0.82 = 8.52-7.70 at 100 steps; I removed identity init and damping and added the LLaMA-1 family, App. 'Pruning Llama-1-7B'); Unweighted sum (LLaMA-7B counts 33 024 MLP vs 24 576 attention groups); Extra parameters (58.3 % stored, per code.py param_ratio); Entropy surrogate (dropped 2:4 and added the Table 3 entropy-vs-accuracy evidence); Pruned-block inputs (sharper consequence)."
+    ]
+  }
+}

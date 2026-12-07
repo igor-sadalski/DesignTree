@@ -1,0 +1,103 @@
+{
+  "id": "C6",
+  "short": "OWL",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: closed-form block outlier ratios, an affine allocation of block sparsities and a Wanda top-k per row. The paper's LoRA recovery (30,000 C4 training tokens on 'OWL + SparseGPT' models, Sec. 4.1 'Fine-tuning Performance') is a separate post-pruning experiment, not part of the method and not ported.",
+    "evidence": "We also explore the impact of fine-tuning on the performance recovery of OWL. In alignment with Wanda, we utilize LoRA as our fine-tuning method and refrain from merging the adapter back to preserve the sparse pattern. We fine-tune models pruned by \"OWL + SparseGPT\" using only a minimal 30,000 tokens from the C4 training dataset. ... Since we utilize the pruning metric of Wanda to determine our layerwise sparsity, the computational complexity of OWL is comparable to that of Wanda."
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "OWL w. SparseGPT variant only: SparseGPT's OBS column-wise prune-and-update with the inverse of each linear layer's Hessian, one layer at a time at the OWL block sparsity $s_b$ (paper timing: 268 s vs 0.3 s for OWL w. Wanda on LLaMA-7B); our chain pairs OWL with Wanda and never forms or inverts $H$.",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "SparseGPT utilizes the Hessian inverse for pruning and with subsequent weight updates to reduce reconstruction error of dense and sparse weights ... We incorporate OWL directly into Wanda and SparseGPT, resulting in two variants: \"OWL w. Wanda\" and \"OWL w. SparseGPT\"."
+    },
+    {
+      "tag": "search",
+      "where": "solution",
+      "detail": "Paper's hyperparameter selection: a grid over $M \\in \\{3,5,7,10\\}$ and $\\lambda \\in \\{0.02,0.05,0.08,0.1,0.2\\}$, 20 configurations per model, each a full OWL prune of the model. Chosen values (App. D, Table 17): LLaMA-7B $M=5,\\lambda=0.08$; LLaMA-13B $7/0.08$; LLaMA-30B $5/0.08$; LLaMA-65B $5/0.20$; OPT-6.7B $10/0.08$. Our chain runs no sweep: it uses fixed values keyed by decoder-block count ($5/0.08$ for 32 blocks; $7/0.08$ for 40; $5/0.08$ for 60; $5/0.20$ for 80), overridable by env OWL_M / OWL_LAMBDA. Caveat: OPT-6.7B also has 32 blocks, so the lookup would give it $M=5$ instead of the paper's $M=10$ unless OWL_M is set.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "To obtain a favorable number for $\\lambda$ and $M$, we conduct a small hyperparameter sweep within the range of $\\lambda \\in$ [0.02, 0.05, 0.08, 0.1, 0.2] and for $M \\in$ [3, 5, 7, 10]."
+    },
+    {
+      "tag": "model-evaluation-loop",
+      "where": "solution",
+      "detail": "One full-model evaluation per sweep point (20 per model) to pick $M$ and $\\lambda$. The paper does not state the selection metric; the only language-modelling metric it names is WikiText validation perplexity, the same set it reports, so the sweep most likely selected on its test numbers (our inference). Absent from our chain, which takes the published values.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "implicit: the sweep is run 'To obtain a favorable number for $\\lambda$ and $M$'; the only stated language-modelling metric is 'we measure the Perplexity metric on the WikiText validation dataset for language modeling performance'; no evaluation metric for the sweep is written, and the chosen values per model are tabulated in Appendix D ('Hyperparameters used to obtain the results in this paper.')"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "solution",
+      "detail": "OWL w. SparseGPT variant only: $H = XX^\\top$ per linear layer accumulated over the 128 calibration windows, the input to SparseGPT's layerwise reconstruction; not computed by our Wanda-based chain.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "implicit: 'SparseGPT addresses the challenge of LLM pruning from the perspective of layerwise reconstruction problem' and Wanda 'achieves performance on par with SparseGPT without relying on computationally expensive second-order information'; the paper never writes $H$ itself."
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Two calibration forward passes over 128 x 2048-token C4 windows: (a) a dense pre-pass through all $L$ decoder blocks capturing the inputs $X$ of every linear of every block (7 per LLaMA block) for the LOD / outlier ratios, (b) the pruning pass capturing each block's inputs from the already-pruned prefix for the final Wanda scores; about twice one Wanda run.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "This computation is performed across all $N\\times L$ tokens. ... we have employed the identical set of calibration data as utilized by SparseGPT and Wanda for model pruning, i.e., comprising 128 sequences with 2048 tokens for each, randomly sampled from the first shard of the C4 dataset"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "Per-input-channel $\\ell_2$ norms $\\|X_j\\|_2$ for every linear layer (code: squared norms 'sqnorm' accumulated in fp32 as the mean over windows of the sum of squared token activations), computed twice: on the dense model for $A_{ij}=|W_{ij}|\\,\\|X_j\\|_2$ in the outlier ratios, and on the pruned prefix for the row-wise pruning scores.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "The outlier score of weight $W_{ij}$ is computed as $A_{ij} = \\|X_j\\|_2 \\cdot |W_{ij}|$, which is the aggregation of all input features connected to weight $W_{ij}$, multiplied by its magnitude $|W_{ij}|$. Here, $\\|X_j\\|_2$ is the $\\ell_2$ norm of input feature connected to the weight."
+    },
+    {
+      "tag": "other",
+      "where": "both",
+      "detail": "Block outlier ratio and allocation: $D_b$ = fraction of the pooled Wanda scores of all linears of decoder block $b$ (7 in LLaMA; dense model, concatenated on CPU in fp32) above $M$ times the block mean, then the closed-form map $\\tilde r_b = 2\\lambda(D_b-\\min_l D_l)/(\\max_l D_l-\\min_l D_l)$, $s_b = s-\\tilde r_b+\\frac1L\\sum_l \\tilde r_l$, with any $s_b \\le 0$ set to 0.01 (values in $(0, 0.01)$ are kept; not a max clamp), in numpy fp64. The allocation needs min, max and mean of $D$ over all $L$ blocks, so the whole dense pre-pass must finish before the first block is pruned (code: layer_summary / allocate).",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "we proceed to calculate the \"outlier ratio\" of $A$ by identifying elements whose magnitude is $M$ times greater than the averaged value in each layer ... we set $S_i \\propto 1-D_i$. Additionally, we introduce a hyperparameter $\\lambda$ which constrains the layerwise sparsity to fall within a small range, specifically, $S_i \\in [S-\\lambda, S+\\lambda]$, while maintaining an average sparsity of $S$ across all layers ... Note that we assign a distinct pruning ratio for each Transformer block instead of each layer"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "The pruning pass handles decoder blocks in forward order: block $b$'s layer inputs come from the calibration windows pushed through the already-pruned blocks $1..b-1$ (block $b$ still dense), with fresh channel norms per block; the dense pre-pass for $D_b$ runs on the unpruned model.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "code: layer-by-layer loop supplied by the harness (prune_bench.py); code.py docstring: 'Pruning pass (982-1113): ordinary sequential Wanda (inputs of block l come from the already-pruned blocks < l, fresh WrappedGPT statistics)'; the paper only says 'We incorporate OWL directly into Wanda and SparseGPT'"
+    }
+  ],
+  "data": {
+    "calibration": "128 x 2048-token C4 windows, 'the identical set of calibration data as utilized by SparseGPT and Wanda' (paper); our chain: N = 128 random 2048-token C4 train windows (seed 0), the same windows reused for the dense pre-pass and the pruning pass",
+    "beyond_calibration": null
+  },
+  "harness_summary": "OWL w. Wanda needs nothing beyond Wanda's machinery run twice: a dense calibration pre-pass with per-channel input norms to form one outlier ratio per decoder block and the closed-form block sparsities, then a sequential Wanda pruning pass at those sparsities; the Hessian entries belong only to the unported OWL w. SparseGPT variant, and the search / evaluation loop only to the paper's one-off M, lambda sweep.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "search — detail now lists the paper's App. D values including OPT-6.7B ($M=10$, $\\lambda=8\\%$), checked in arxiv_text.tex Table 17, and the caveat that code.py keys HPARAMS by decoder-block count, so a 32-block OPT-6.7B gets $M=5$; tag, cost, scope, chain_uses and evidence kept",
+      "other — scope per block -> whole model: $D_b$ is per block, but allocate() needs min/max/mean of $D$ over all blocks before any pruning; 'clamped to $s_{\\min}=0.01$' reworded to 'any $s_b \\le 0$ set to 0.01', matching code.py allocate() and official prune_all.py 1054-1058; evidence math restored to $A$ / $M$",
+      "model-evaluation-loop — detail and implicit evidence now say that the only stated LM metric is WikiText validation perplexity (line 354), so the sweep most likely selected on the reported set (marked as our inference); kept as a separate tag from search",
+      "hessian-inverse — evidence replaced by the line-81 sentence that names the Hessian inverse directly, quoted in paper order before the line-356 variant sentence; everything else kept",
+      "training — evidence fragments reordered to paper order (fine-tuning paragraph, line 418, before pruning-efficiency, line 420); the 'what' sentence cited Sec. 4.3, but the fine-tuning paragraph sits in Sec. 4.1 Main Experiments, so it now says Sec. 4.1; level 'none' kept",
+      "forward-activations — evidence fragments reordered to paper order (line 105 before line 356); detail now says 'every linear (7 per LLaMA block)', because OPT blocks have 6; skeptic's keep otherwise accepted",
+      "gram-hessian, activation-norms, sequential-propagation — kept unchanged as the skeptic recommended; each was re-checked against the paper and code.py (NEEDS = ('sqnorm',), official prune_all.py 1095-1104 swaps inps/outs after pruning each block)"
+    ]
+  }
+}

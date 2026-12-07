@@ -1,0 +1,46 @@
+{
+  "id": "C45",
+  "short": "NeuronAl",
+  "author": "claude-harness",
+  "source": "papers/NeuronAl/arxiv_text.tex, Sec. 4 (Eq. 1-6), Alg. in Fig. 'alg:cap'",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "NeuronAl keeps a base pruner's saliency and poses sparsity reallocation as choosing, from a small family of linear block-wise and then row-wise sparsity schedules, the one whose sparse model best aligns normalised input activations with the dense model.",
+    "quote": "Both steps aim to minimize the discrepancy between the dense and sparse models' internal input activations",
+    "problem": "$\\min_{\\lambda \\in \\Lambda} \\mathrm{NeuronAL}\\big(D,\\ D \\odot \\mathrm{top}_{s_\\lambda}(\\Psi, W),\\ C_\\lambda\\big)$",
+    "variables": "block-wise sparsity vector $s^{\\mathcal B}_\\lambda$, then row-wise sparsity vectors $s^r_\\lambda$, each indexed by one window width $\\lambda$; masks follow from the base saliency $\\Psi$",
+    "objective": "neuron-alignment distance $\\sum_x \\sum_\\ell \\| a_D^\\ell(x)/\\sum a_D^\\ell(x) - a_S^\\ell(x)/\\sum a_S^\\ell(x) \\|_2 / |a_D^\\ell(x)|$ between sum-normalised dense and sparse input activations of every projection",
+    "constraints": "average sparsity $s$; schedules linear in block index (block step) or in row alignment (row step) within $[s - \\lambda, s + \\lambda]$; $\\lambda$ from a finite set; no weight update",
+    "scope": "whole model",
+    "problem_class": "sparsity allocation across layers",
+    "symbols": "$D, S$: dense and sparse models; $a^\\ell(x)$: input activations of projection $\\ell$ on calibration sample $x$; $\\Psi$: base saliency (Wanda); $\\mathrm{top}_s$: keep the $(1-s)$ highest-saliency weights; $\\Lambda$: candidate window widths",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 5 (eq:block_selection) plus the where-clause that follows it; Eq. 6 (eq:row_selection) is the same selection for the row stage",
+      "paper_latex": "\\label{eq:block_selection}\n\\mathbf{s}^{\\mathcal{B}}_{\\text{best}} = \n\\mathop{\\arg\\min}_{\\mathbf{s}_\\lambda \\in \\{\\mathbf{s}^{\\mathcal{B}}_{\\lambda} \\,|\\, \\lambda \\in \\lambda^{\\text{set}}\\}} \n\\texttt{NeuronAL}\\left(\\mathcal{D}, \\mathcal{S},\\mathcal{C}_{\\lambda}\\right)\n\n",
+      "renamed": "\\lambda^{\\text{set}} -> \\Lambda; \\mathcal{D} -> D; \\mathcal{C}_{\\lambda} -> C_\\lambda; \\texttt{NeuronAL} -> \\mathrm{NeuronAL}; \\mathtt{top}_{\\mathbf{s}_\\lambda}(\\Psi^{\\ell_i^j}, \\mathbf{W}^{\\ell_i^j}) -> \\mathrm{top}_{s_\\lambda}(\\Psi, W)",
+      "differences": "Objective and candidate set from Eq. 5; the sparse model \\mathcal{S} is substituted inline from the where-clause right after Eq. 5 ('where $\\mathcal{S} = \\mathcal{D} \\odot \\bigoplus_{i=1}^{|\\mathcal{B}|}\\ \\bigoplus_{j=1}^{|\\ell_i|} \\mathtt{top}_{\\mathbf{s}_\\lambda}\\!\\big(\\Psi^{\\ell_i^j},\\, \\mathbf{W}^{\\ell_i^j}\\big)$'), dropping the per-block/per-layer mask concatenation \\bigoplus and the layer superscripts \\ell_i^j; the paper's \\arg\\min over the vector set \\{\\mathbf{s}^{\\mathcal{B}}_\\lambda | \\lambda \\in \\lambda^{\\text{set}}\\} is written as \\min over the index \\lambda \\in \\Lambda and the selected value \\mathbf{s}^{\\mathcal{B}}_{\\text{best}} is not named; the one-liner stands for both stages at once: the block stage (Eq. 5, s_\\lambda = \\mathbf{s}^{\\mathcal{B}}_{\\lambda_k} from GetDist, Eq. 4) and the row stage (Eq. 6, \\mathcal{S}' = \\mathcal{S}_{\\mathcal{B}} \\odot \\bigoplus \\bigoplus \\mathtt{top}_{\\mathbf{s}^r_\\lambda}(\\cdot)), whose starting point \\mathcal{S}_{\\mathcal{B}} and row vectors \\mathbf{s}^r_\\lambda do not appear. The alignment objective NeuronAL itself is defined in Eq. 2-3 (eq:align, eq:align_total).",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Two sequential one-dimensional grid searches: try each window width for the linear block-wise schedule and keep the best alignment, then, on that model, try each width for alignment-driven row-wise schedules and keep the best; masks come from the base saliency.",
+    "quote": "Importantly, the method requires no weight updates, gradients, or retraining. It simply reuses the scoring function $\\Psi$ from the selected pruning method $\\mathcal{P}$ and adjusts accordingly the sparsity ratios.",
+    "solver_class": "grid search + closed-form score + top-k",
+    "steps": [
+      "For each $\\lambda$: block sparsities $s_i = s - \\lambda + 2\\lambda (i-1)/(|\\mathcal B| - 1)$; prune with Wanda; score alignment on $C_\\lambda$.",
+      "Keep the block schedule with the lowest alignment distance; record per-row alignment vectors $v^{row}$ of that sparse model.",
+      "For each $\\lambda$: row sparsities $\\mathrm{GetDist}(s_{\\mathcal B_i}, \\lambda; v^{row})$, less sparse for rows that deviate more; prune and score.",
+      "Keep the best row schedule and prune the model with the base saliency at those row sparsities."
+    ],
+    "exactness": "approximate",
+    "gap": "Each stage enumerates its finite candidate set exactly, but block and row schedules are chosen one after the other within linear families, not jointly or over all allocations."
+  },
+  "note": "Our chain uses Wanda as the base pruner and scores candidates block by block on the sparse stream with RMS channel norms; each layer takes its row alignment from the input shift of its downstream consumer layer, and sparsities are clipped to $[0.01, 0.99]$.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": []
+  }
+}

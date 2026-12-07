@@ -1,0 +1,98 @@
+{
+ "id": "C45",
+ "short": "NeuronAl",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: the Wanda saliency is closed-form, both allocation stages are zeroth-order grid searches over a finite set of sparsity windows scored by forward passes only, and the final mask is a per-row top-k with no weight update.",
+  "evidence": "Importantly, the method requires no weight updates, gradients, or retraining. It simply reuses the scoring function $\\Psi$ from the selected pruning method $\\mathcal{P}$ and adjusts accordingly the sparsity ratios."
+ },
+ "quantities": [
+  {
+   "tag": "search",
+   "where": "solution",
+   "detail": "Two sequential one-dimensional grid searches with argmin selection: the block step over $\\Lambda_B$ (code: LAMBDAS, 14 windows 0.01..0.25 for $s<0.8$, 13 without 0.25 for $s\\ge 0.8$; the paper lists 13 values without 0.04), then, on the best block schedule, the row step over $\\Lambda_R$ (code: MUS = [0.0] + the 14-value list, always 15 candidates, so $\\Lambda_R=\\{0\\}\\cup\\Lambda_B$ only for $s<0.8$). Each candidate is a whole-model mask built from the Wanda saliency at the candidate's per-block or per-row sparsities and scored by one alignment evaluation: 29 evaluations in total for $s<0.8$, 28 for $s\\ge 0.8$, no gradient, and the two stages are never searched jointly. Paper runtime on LLaMA-1 7B with Wanda (Table tab:runtime, 65-75 % sparsity): 237.1 s vs 73.3 s for OWL and 1479.4 s for AlphaPruning (code: VRAM 28G). Rated moderate, not expensive, because each candidate is scored on only 8 windows.",
+   "cost": "moderate",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "For each vector $\\mathbf{s}^{\\mathcal{B}}_{\\lambda_k}$, we apply pruning at the block level using the base pruning method $\\mathcal{P}$, and compute the alignment score ... we set $\\lambda^{\\text{set}}$ = [0.01, 0.02, 0.03, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1, 0.12, 0.15, 0.20,0.25] for the \\emph{block} step, while for the \\emph{row} step, we also added $0.0$ (in case of no performance improvement)."
+  },
+  {
+   "tag": "model-evaluation-loop",
+   "where": "both",
+   "detail": "Every candidate schedule is scored by a forward evaluation of the whole pruned model on the 8 search windows $C_\\lambda$; the metric is the neuron-alignment distance $\\sum_k \\frac{1}{d_{in}}\\|a_k/\\|a_k\\|_1-\\hat a_k/\\|\\hat a_k\\|_1\\|_2$ over all 224 linears, not a loss or perplexity, so the harness must return activation statistics from each evaluation. Paper accounting: $(1+2|\\lambda^{\\text{set}}|)|C_\\lambda|$ window forwards, one dense pass reused for all candidates (216 with its 13-value list). Our port (code: _evaluate) runs every block twice per candidate, dense weights then Wanda-pruned, cloning and restoring the block's 7 weight matrices: $29\\times 2\\times 8=464$ whole-model window forwards ($28\\times 2\\times 8=448$ at $s\\ge 0.8$) before the 128-window final pass, about 4.6 Wanda calibration passes in all and about twice the paper's count. The paper's perplexity-at-every-$\\lambda$ study is an analysis, not part of the method.",
+   "cost": "moderate",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "For each input $x \\in C_\\lambda$ and each candidate $\\lambda \\in \\lambda^{\\text{set}}$, we perform one forward pass through the dense model and two forward passes through the sparse model (one for the \\emph{block} step and one for the \\emph{row} step"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Calibration forward passes with hooks on the 7 linears of every decoder block (q/k/v/o, gate/up/down) delivering their inputs $X$ on the fly: (a) the search passes on $C_\\lambda$ = the first 8 of the 128 windows, repeated for every candidate (block-1 inputs captured once, code: core.capture_inputs); (b) the final sequential Wanda pass on all 128 x 2048-token C4 windows (code: T['seq_loop'] with needs=('sqnorm',)). Activations are never stored whole; only per-channel statistics survive each block.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "we firstly perform forward passes over a calibration set $C_\\lambda$ and collect the activations $\\mathcal{A}_{\\mathcal{D}}$ and $\\mathcal{A}_{\\mathcal{S}}$. Then, for each Transformer block $\\mathcal{B}_i$, we extract the input activations to all linear projection layers ... we set $C_{\\lambda} = 8$ (the closest power of 2 w.r.t. $|C| / |\\lambda^{\\text{set}}|$)."
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per-input-channel $\\ell_2$ norms of every linear layer's input (code: _forward returns the sqrt of the harness 'sqnorm', squared norms accumulated in fp32 as the mean over windows of token-summed squares): computed with the dense block weights ($a_k$, which also gives the Wanda score $|w_{ij}|\\,\\|X_{j,:}\\|_2$) and with the pruned block weights ($\\hat a_k$) in every candidate evaluation, and once more on the pruned stream in the final pass. The paper's per-sample activation vectors $\\mathbf{a}^{\\ell_i^j}(x)$ are replaced by these RMS channel norms over the 8 windows.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "To make the comparison consistent across layers, we normalize each input activation vector as $\\mathbf{a}^{\\ell_i^j}  / \\sum \\mathbf{a}^{\\ell_i^j}$. ... It simply reuses the scoring function $\\Psi$ from the selected pruning method $\\mathcal{P}$; code: _forward"
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "The objective (Eq. 2-3) compares each projection's input activations against those of the DENSE model, $\\mathcal{A}_{\\mathcal{D}}$ on $C_\\lambda$, and the paper's complexity $(1+2|\\lambda^{\\text{set}}|)|C_\\lambda|$ counts a single dense pass: the dense per-layer reference (per-channel activation vectors of all 224 linears, about 4.6 MB on LLaMA-7B when aggregated over the windows, 8 times that if kept per sample as in Eq. 2) is computed once and reused for all $2|\\lambda^{\\text{set}}|$ sparse evaluations, which needs a dense stream or a dense weight copy beside the sparse one. Our port stores no dense targets: _evaluate recomputes the 'dense' norms for every candidate by running the block's original weights on the SPARSE-stream inputs (clone and restore), as the official get_neuroal_block / _row does according to code.py's docstring, which is why the port runs about twice the paper's forward count.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": false,
+   "evidence": "we firstly perform forward passes over a calibration set $C_\\lambda$ and collect the activations $\\mathcal{A}_{\\mathcal{D}}$ and $\\mathcal{A}_{\\mathcal{S}}$ ... $\\mathcal{O}\\left((1 + 2|\\lambda^{\\text{set}}|) \\cdot |C_\\lambda| \\cdot B n^2 d \\right)$"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Blocks are processed in forward order on the sparse stream in both the search and the final pass: in a candidate evaluation block $b$ receives the outputs of the already-pruned blocks $1..b-1$ (inps reassigned from the sparse forward), runs with its dense weights (norms $a_k$), is pruned to the candidate sparsities, runs again (norms $\\hat a_k$ and block $b+1$'s inputs) and has its weights restored; the final pass is ordinary sequential Wanda. Contrast: the paper's complexity appendix says it processes 'each block independently and in parallel for the sparse and dense models', i.e. its $\\mathcal{A}_{\\mathcal{D}}$ comes from a separate dense stream while only $\\mathcal{A}_{\\mathcal{S}}$ comes from the sparse model's own forward.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: _evaluate (inps = sparse block outputs fed to the next block), prune_model T[\"seq_loop\"]"
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Closed-form GetDist allocations, per-row variable-k top-k masks and the alignment vectors they read: block sparsities $s_b(\\lambda)=s-\\lambda+2\\lambda\\frac{b-1}{L-1}$ (numpy, clipped to [0.01, 0.99] without re-centring); the dense-minus-sparse channel shift vectors $d_k=a_k-\\hat a_k\\in\\mathbb{R}^{d_{in}}$ kept on CPU in fp32 for all 224 linears (about 4.6 MB per candidate on LLaMA-7B; the code keeps them for every block candidate, about 64 MB, and uses the best one); row sparsities of layer $k$ from the min-max scaled shift $u$ of its consumer layer $c(k)$ ($q,k,v\\to o$; $o\\to$ gate; gate, up $\\to$ down; down $\\to$ next $q$) as $s_{k,i}=s_b-2\\mu(u_i-\\bar u)$, clipped to [0.01, 0.99]: span $2\\mu$ and mean $s_b$, equal to the centred $[s_b-\\mu,s_b+\\mu]$ only when $\\bar u=0.5$; uniform for the last block (code: block_distribution, row_distribution, fp64, _neuron_mask). The paper's $\\mathbf{v}^{\\text{row}}$ is the row-wise alignment of the layer itself.",
+   "cost": "cheap",
+   "scope": "per row",
+   "chain_uses": true,
+   "evidence": "which yields $s^{\\mathcal{B}}_{\\lambda_k}(i) = s - \\lambda_k + 2\\lambda_k \\tfrac{i-1}{\\mathcal{B}-1}$. ... Importantly, each $\\mathbf{s}^r_{\\lambda_k}$ defines a vector of row-wise sparsity values that is inversely proportional to the neuron alignment of each corresponding row, i.e., the rows that deviate more from the dense model are set as less sparse."
+  }
+ ],
+ "data": {
+  "calibration": "Paper: $C$ = 128 sequences of 2048 tokens from C4 (seed 0) for the base pruner, search subset $C_\\lambda$ = the first 8 elements of $C$. Our chain: N = 128 random 2048-token C4 train windows (seed 0), N_search = 8 (first 8 windows) for both grid searches, all 128 for the final sequential Wanda pass.",
+  "beyond_calibration": null
+ },
+ "harness_summary": "To run NeuronAl w. Wanda a harness must be able to evaluate a whole-model candidate mask repeatedly: for each of 29 candidates (14 block widths, then 15 row widths; 28 at $s\\ge 0.8$) push 8 calibration windows block by block through the model running every block twice (dense weights, then Wanda-pruned at per-block or per-row sparsities, with weights cloned and restored) while accumulating the per-input-channel l2 norms of all 224 linears, reduce them to one alignment distance and keep the dense-minus-sparse shift vectors of the best block candidate for the closed-form row allocation, then run one ordinary sequential Wanda pass over 128 windows with a per-row variable top-k; no Hessian, gradients, SVD or training.",
+ "review": {
+  "dropped": [
+   "hessian-inverse — accepted: the inverse Hessian belongs to SparseGPT as a base pruner in the appendix block-only variant ('NeuronAL on SparseGPT'), not to NeuronAl itself, which 'requires no weight updates, gradients, or retraining' and 'simply reuses the scoring function $\\Psi$'; code.py never forms H, and the draft's per-candidate re-run count was not stated in the paper.",
+   "gram-hessian — accepted: same appendix variant and prerequisite of the dropped inverse; code.py keeps only 'sqnorm' (NEEDS = ('sqnorm',)), and the only evidence was an implicit Related Work sentence about SparseGPT."
+  ],
+  "added": [
+   "dense-targets — Eq. 2-3 compare against the dense model's activations $\\mathcal{A}_{\\mathcal{D}}$, and the complexity $(1+2|\\lambda^{\\text{set}}|)|C_\\lambda|$ counts one dense pass reused across candidates; chain_uses false because our port (like the official code, per code.py's docstring) recomputes dense-weight norms on the sparse stream for every candidate."
+  ],
+  "changed": [
+   "sequential-propagation — evidence replaced by 'code: _evaluate / T[\"seq_loop\"]': the paper sentence 'processing each block independently and in parallel for the sparse and dense models' does not support the tag and now appears only as a contrast in detail; the draft's claim that the paper takes $\\mathcal{A}_{\\mathcal{S}}$ block by block in parallel was also softened (its sparse activations still come from the sparse model's own forward).",
+   "search — detail: the row list is always 15 values (MUS), so $\\Lambda_R=\\{0\\}\\cup\\Lambda_B$ only for $s<0.8$ and there are 28 evaluations at $s\\ge 0.8$; the 237.1 s runtime is for LLaMA-1 7B with Wanda over the 65-75 % table, not 'at 70 %'. Kept 'moderate' as the critique agreed.",
+   "model-evaluation-loop — detail: paper accounting written as $(1+2|\\lambda^{\\text{set}}|)|C_\\lambda|$ with one reused dense pass (216 window forwards) against the port's 464 (448 at $s\\ge 0.8$).",
+   "activation-norms — evidence: appended 'code: _forward' for the norm computation.",
+   "other — detail: row sparsity written as $s_b-2\\mu(u_i-\\bar u)$ (span $2\\mu$, mean $s_b$, the centred interval only when $\\bar u=0.5$); shift vectors are kept for all block candidates (about 64 MB), not only the best one.",
+   "harness_summary — dropped the trailing parenthetical about the Hessian entries and gave the 28-evaluation count for $s\\ge 0.8$."
+  ]
+ }
+}

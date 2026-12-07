@@ -1,0 +1,15 @@
+{
+ "problem": "$s_b \\propto 1 - o_b$, $s_b\\in[s-\\lambda, s+\\lambda]$, $\\tfrac1{n_b}\\sum_b s_b = s$ (a rule, no objective)",
+ "inputs": "$W$; $\\|X_j\\|_2$; $\\lambda$; $s$",
+ "output": "$s_b$",
+ "assembly": "$M_b$ = Wanda at $s_b$; $\\hat W_b = M_b\\odot W_b$",
+ "kind": "mask only",
+ "base_pruner": null,
+ "same_problem_as": null,
+ "score": "none: a rule",
+ "score_variables": "--",
+ "score_constraints": "--",
+ "removed": "states no objective: its equation is an allocation rule ($s_b \\propto 1-o_b$ within $[s-\\lambda, s+\\lambda]$), so it assigns no score to a pruned model",
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

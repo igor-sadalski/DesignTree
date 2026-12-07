@@ -1,0 +1,93 @@
+{
+  "id": "C9",
+  "short": "RIA",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: closed-form RIA scores and a per-matrix threshold, kept weights unchanged; the paper's optional App. D weight reconstruction (RIA+rec) is a closed-form OBS update that the main text does not use.",
+    "evidence": "does not need end-to-end fine-tuning"
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Optional only (paper App. D, Eq. 7, 'RIA+rec' in Table 8): a SparseGPT-type closed-form OBS reconstruction of the kept weights under the RIA mask, i.e. column-wise solves with the inverse of $H_\\ell = X_\\ell X_\\ell^\\top$ per linear layer. The authors state that the main text does not use it (reconstruction helped only when WikiText2 served for both calibration and evaluation); the official code has it behind a --reconstruction flag that is off by default, and our port never updates weights (code: apply sets W[mask] = 0 only).",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "Hessian Matrix inverse incurs substantial computational complexity at O(N4). [...] Optionally, the weight Wl in Equation 1 can also be reconstructed via closed [...] form updates (Frantar & Alistarh, 2023); see Appendix D for more discussions. [...] idea by permitting partial updates, thereby reducing computational complexity. [...] we have chosen not to employ this weight reconstruction approach in our (code: docstring 'No weight update (--reconstruction off by default; paper App. D says the main text does not use it)')"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "solution",
+      "detail": "Optional App. D variant only (RIA+rec, Table 8): $H_\\ell = X_\\ell X_\\ell^\\top$ per linear layer, accumulated over the 128 calibration windows, as the input to the SparseGPT-type reconstruction of the kept weights. The stated problem (Eq. 1) can be evaluated from the layer inputs $X_\\ell$, which forward-activations already lists. The RIA score never forms $H_\\ell$: it uses only the per-channel norms, i.e. $\\sqrt{\\mathrm{diag}(H_\\ell)/N}$. Our port has NEEDS = (\"sqnorm\",), so the $d_{in} \\times d_{in}$ Gram is never allocated.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "implicit: the paper never writes $H$ for RIA; App. D hands the update to SparseGPT: 'we explore integrating the reconstruction approach with Wanda and RIA in Appendix D.' [...] 'for this is detailed in (Frantar & Alistarh, 2023).'"
+    },
+    {
+      "tag": "search",
+      "where": "solution",
+      "detail": "Paper's N:M channel permutation (Sec. 4.2, '2:4+CP'): per weight matrix, a heuristic channel allocation (sort input channels by their column score sum, deal them to the $c/m$ blocks) followed by $m$ Hungarian linear sum assignments over a $K \\times K$ score matrix ($K = c/m$ blocks, $O(K^3)$ each; the --fast variant splits channels into 4/8/16 communities, code: _lsa_blocks, which the paper's F.2 says its main-text results use). Combinatorial optimisation of Eq. 6 over permutations; it needs only the score matrix $S$, no extra model passes. code.py carries channel_permutation() for the ria_permute stem, but C9's apply runs with cp = None, so the chain does not use it.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "permutation can be efficiently scaled to LLMs with over 70B parameters within 2 hours [...] Step 1: Heuristic Channel Allocation. [...] The refining process can be formulated as a linear sum assignment (LSA) problem, which [...] can be efficiently solved by the Hungarian algorithm (Kuhn, 1955)."
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are pruned in forward order: block $b$ is run dense on $H_{b-1}$ to record its linear layers' inputs, its seven nn.Linear layers are scored and masked, then the pruned block is re-run on $H_{b-1}$ to produce $H_b$ for block $b+1$. The calibration stream therefore passes through the already-pruned blocks $1..b-1$ (Wanda-style sequential pruning); roughly two block forward passes per block over the 128 windows.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "error between the dense and pruned model layer-by-layer recursively. (code: pseudocode 'Update H_b by running the pruned block b on H_{b-1}'; code.py docstring 'sequential layer-by-layer pruning (the inputs of' [...] 'layer i come from the pruned layers < i)')"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "Formulation: Eq. 1 measures the mask error on the layer inputs $X_\\ell$. Solution: one calibration forward pass (128 × 2048-token C4 windows) through each decoder block, with hooks that capture the input $\\tilde X_k$ of every nn.Linear (q/k/v/o, gate/up/down) of the block; only per-channel statistics of $\\tilde X_k$ are kept, the activations themselves are not stored. Done once per block on the pruned stream.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "SparseGPT, Wanda, and RIA all require calibration data for obtaining either [...] input activations or the Hessian matrix. [...] Weemploy128samplesfromtheC4dataset(Raffeletal.,2019)forallmodels, [...] and each sample contains 2048 tokens."
+    },
+    {
+      "tag": "activation-norms",
+      "where": "solution",
+      "detail": "Per input channel $j$ of each linear layer, Wanda's scaler_row: the mean over the $N = 128$ windows of the per-window sum over tokens of $x_j^2$, accumulated in fp32, so $\\mathrm{scaler\\_row}_j = \\|X_j\\|_2^2 / N$. The score uses $(\\sqrt{\\mathrm{scaler\\_row}_j})^{a} \\propto \\|X_j\\|_2^{a}$ with $a = 0.5$; the constant $N^{-a/2}$ does not change the ranking. Computed once per layer; a vector of length $d_{in}$.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "where a power factor a is introduced to control the strength of activations. Our empirical results in [...] Figure 9 show that a = 0.5 works generally well for different LLMs. (code: metric, NEEDS = (\"sqnorm\",))"
+    },
+    {
+      "tag": "other",
+      "where": "solution",
+      "detail": "Weight-only statistics and the mask selection: column sums $\\sum_p |w_{pj}|$ and row sums $\\sum_q |w_{iq}|$ of $|W|$ (fp16, one reduction each per matrix), the relative importance $RI_{ij} = |w_{ij}|/c_j + |w_{ij}|/r_i$, the elementwise product with the tempered channel norm, and one sort of the flattened fp32 score matrix per layer to get the per-matrix threshold $S \\le \\mathrm{sorted}[\\lfloor r c\\, s \\rfloor]$ (per_outneuron = False). No weight update.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "sums over the absolute values of the weights in input channel j, and similarly (code: relative_importance, official_mask)"
+    }
+  ],
+  "data": {
+    "calibration": "128 × 2048-token C4 windows (paper App. B: 'and each sample contains 2048 tokens.'); our chain: N = 128 random 2048-token C4 train windows, seed 0, used only for the input-channel norms",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness needs only one Wanda-style sequential calibration pass (128 × 2048 C4 windows) that records each linear layer's per-input-channel squared l2 norms on the already-pruned stream, plus the row and column L1 sums of |W| and one per-matrix sort; no Hessian, gradients or training (the paper's optional N:M channel permutation adds a Hungarian assignment per matrix, and App. D's optional reconstruction a Gram matrix and a SparseGPT-type inverse-Hessian update; neither is in the chain).",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "hessian-inverse — evidence replaced by single-line fragments in paper order. The draft's 'closed-form' fails because 'closed-' ends line 158 and 'form' starts line 159; the skeptic's 'closed- form' spans the same wrap, so the fragment is cut at '...via closed' [...] 'form updates ...'. Added the line-91 inverse-cost sentence and App. D's 'partial updates' line (696), and kept the 'not to employ' statement (713). The detail now also gives the authors' reason and the official --reconstruction flag (off by default). Tag, where, cost, scope and chain_uses are kept.",
+      "gram-hessian — where formulation -> solution (the skeptic asked for 'both', resting on a misread precedent). The final C2 (Wanda) dropped its formulation-only Gram row because the objective can be evaluated from X; here that is forward-activations, where both. The finalised Wanda-family designs with an optional SparseGPT stage (C6 OWL, C18 AlphaPruning) tag gram-hessian 'solution', chain_uses false. The row survives for C9 only because App. D's RIA+rec has to accumulate H. As the skeptic said, the draft's second evidence sentence was dropped, because its Hessian belongs to SparseGPT. The skeptic's replacement ('weight reconstruction via Hessian Matrix inverse ...') wraps lines 90-91 and concerns the inverse, so its line-91 half moved to hessian-inverse. The evidence is now 'implicit' with verbatim App. D fragments (689, 697), as in C6. Cost, scope and chain_uses are kept.",
+      "other — as the skeptic said, the evidence is trimmed to the verbatim line-193 fragment plus the code references. Line 195 runs the words together ('forthesumoftheweightsinoutputchannelsi') and does not grep as spaced text.",
+      "activation-norms — the skeptic's nit is accepted: scaler_row is a mean over the N windows, so $(\\sqrt{\\mathrm{scaler\\_row}_j})^a \\propto \\|X_j\\|_2^a$ (constant $N^{-a/2}$), not '='. The evidence is split at the line-218/219 wrap, and the NEEDS quote now uses code.py's double quotes.",
+      "search, forward-activations — kept as the skeptic recommended. The evidence is only split at line wraps (300/301; 380/381, 675/676) so that each fragment greps on one line. Search adds line 79 '...within 2 hours' to support the moderate cost, and its detail notes that F.2's --fast communities are what the main text uses. The forward-activations detail now names the formulation-side use of X (Eq. 1), as C13 does.",
+      "sequential-propagation — kept as the skeptic recommended; only the code.py docstring quote is split at its own line wrap (28/29)."
+    ]
+  }
+}

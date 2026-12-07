@@ -1,0 +1,65 @@
+{
+ "id": "C56",
+ "short": "STADE",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "no gradient-based training: closed-form per-weight score $W_{ij}^2\\sigma_j^2$ plus a per-row (or N:M-group) top-k, no weight update (Table 1 marks STADE with no weight update) and, in the official run and our chain, no bias update either; the paper has no fine-tuning or recovery stage and no hyperparameters to tune.",
+  "evidence": "Notice that our theoretical analysis of the pruning problem presented focuses exclusively on cases without weight updates."
+ },
+ "quantities": [
+  {
+   "tag": "sequential-propagation",
+   "where": "solution",
+   "detail": "Decoder blocks are processed in forward order. Each block is run twice on the 128 calibration windows: (1) the dense block with forward hooks, giving the statistics of all of its linears, and (2) the block after its linears are pruned, giving the inputs of block $b+1$. The linears of block $b$ are therefore scored on inputs from the already pruned blocks $1,\\dots,b-1$, with block $b$ itself still dense. This is about two model forwards in total, as in Wanda's loop. The official loop also keeps the dense block outputs, but only for a per-layer MSE/cosine log that does not affect the mask. The paper states no pruning order and says only that the strategy follows a layer-wise approach.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "code: harness prune_core.prune_calibrated block loop (run_layer before and after scorer.prune -> code.py prune); official lib/prune.py prune_process"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "The hooked dense run of each block (the first of its two runs, see sequential-propagation) on 128 random 2048-token C4 train windows (seed 0) delivers each nn.Linear's input $X \\in \\mathbb{R}^{N \\times M}$ as an fp32 (tokens $\\times$ $C_{in}$) stream; the activations are consumed window by window for the running mean and variance and never stored (the paper's Alg. mean_and_std exists because loading the full data gave an out-of-memory error). The formulation's expectation $\\mathbb{E}[\\cdot]$ over the input distribution is estimated from the same pass.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Consider a data matrix $X \\in \\mathbb{R}^{N \\times M}$ and a weight matrix $\\mathbb{W} \\in \\mathbb{R}^{M \\times H}$, where $N$ is the number of instances in the dataset"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per input channel $j$ the token mean $\\mu_j$ and variance $\\sigma_j^2$ over all calibration tokens: two vectors of length $M = C_{in}$ per linear layer (paper: streaming sample variance over $N-1$, Alg. mean_and_std; our harness: one-pass fp64 sums of $x$ and $x^2$ per channel, $\\sigma_j^2 = \\mathbb{E}[x_j^2] - \\mu_j^2$ (prune_core.Stats.finish), population rather than sample variance, so the ranking is the same up to the constant $M/(M-1)$ and rounding). Only $\\sigma_j^2$ enters the score; $\\mu_j$ is used only by the optional bias shift (NEEDS = ('var','mean') makes the harness compute both). The score is the elementwise product $W_{ij}^2 \\sigma_j^2$ (paper form $\\|X_{:,j} - \\mu_j\\|_2 |W_{ij}|$) followed by a stable per-row sort (or per-group topk for N:M). The single-weight formulation's objective $(B-B^*)^2 + 2(B-B^*)\\mu_j W_j + (\\sigma_j^2+\\mu_j^2)W_j^2$ needs exactly these two statistics, so neither the formulation nor the solution needs a Gram matrix or input covariances.",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$\\min_{j} \\sigma_j^2 W_j^2  \\approx \\min_{j} \\frac{||X_{:,j} - \\mu_j||_2^2}{N-1} W_j^2$"
+  },
+  {
+   "tag": "other",
+   "where": "solution",
+   "detail": "Row-bias compensation: after masking, each output row's bias is shifted by $\\sum_{j \\in P_i} \\mu_j W_{ij}$, one matrix-vector product $\\mu^\\top (W \\odot M)^\\top$ per linear layer from the channel means above (a new bias Parameter for Llama/Qwen layers that have none). The formulation leaves $B^*$ free and Eq. 4 solves it in closed form; the official code applies the update after zeroing the masked weights, so the added bias is identically zero, and our port keeps PAPER_BIAS = False (the paper's w/o-bias ablation reports near-identical perplexities).",
+   "cost": "cheap",
+   "scope": "per row",
+   "chain_uses": false,
+   "evidence": "\\textit{STADE} method updates the bias term when pruning the models."
+  }
+ ],
+ "data": {
+  "calibration": "C4 train shard 'en/c4-train.00000-of-01024.json.gz' at sequence length 2048 (paper; the number of windows is not stated in the paper, the official code draws 128 with seed 0) / our chain: 128 random 2048-token C4 train windows, seed 0 (M = 262,144 tokens)",
+  "beyond_calibration": null
+ },
+ "harness_summary": "One sweep over the decoder blocks in forward order, each block run twice (a hooked dense run that accumulates per-channel input mean and variance as streaming fp64 sums, then a pruned re-run to feed the next block), then a per-row (or N:M-group) top-k of W_ij^2 * var_j; no Hessian, inverse, gradient, SVD or training, and the optional paper-only row-bias shift sum_{j in P_i} mu_j W_ij (not in our port) is one mat-vec of the means.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "sequential-propagation — detail fixed: both the official prune_process and our harness prune_calibrated run every block twice (hooked dense run, then pruned re-run that writes the next block's inputs), about two model forwards as in Wanda, so 'one pass, no extra passes' was wrong; cost stays cheap. Evidence now in 'code: <function>' form.",
+   "activation-norms — detail fixed: prune_core.Stats.add/finish compute a one-pass fp64 E[x^2] - mu^2 population variance, not a two-pass one (the code.py docstring's 'two-pass' wording is also inaccurate); added that only sigma_j^2 enters the score and mu_j only the optional bias shift.",
+   "other (row-bias shift) — where 'both' -> 'solution': the formulation only carries B* as a free variable and the mu_j it needs is already under activation-norms; the shift is an output of the solution step (Eq. optimal_bias). Evidence swapped to the verbatim sentence that STADE updates the bias.",
+   "forward-activations — skeptic's 'keep' accepted; wording only aligned with the corrected sequential-propagation detail (the hooked dense run is the first of the two runs per block).",
+   "training.evidence — replaced the Wanda sentence with a STADE-specific verbatim one (line 360: the analysis covers only cases without weight updates); used it rather than the skeptic's Baselines sentence, which is about the Magnitude/Wanda baselines. Level 'none' unchanged."
+  ]
+ }
+}

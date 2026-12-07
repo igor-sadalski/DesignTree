@@ -1,0 +1,149 @@
+{
+ "id": "C76",
+ "short": "JSQ",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Output-channel range proxies quantisation error",
+   "text": "$A_{ij}$ scores the token range of the layer's own output channel $i$, which the paper takes as quantisation-friendly when small and as shrinking the per-token range the quantiser sees ('to a smaller per-token activation range as well'). The chain, however, quantises per token the inputs of the next linear layers (the $o$ and down outputs only after the residual add and RMSNorm, the gate and up outputs only after SiLU and their product), quantises only the $q,k,v$ outputs directly, and quantises weights per row, whose absmax the range term never sees.",
+   "kind": "explicit",
+   "evidence": "quantization prefers the activation with a small",
+   "consequence": "If the per-token absmax is set by tensors the score does not control (residual-stream outliers, normalised inputs, the weight rows' absmax), the range-aware mask buys no quantisation benefit while still costing salience."
+  },
+  {
+   "label": "Wanda salience ranks weight importance",
+   "text": "The information-keeping half of the score is Wanda's $I_{ij}=\\|X_j\\|_2\\,|W_{ij}|$ (on clipped inputs), the root of the layer-output error of removing $W_{ij}$ alone, taken as each weight's importance. That ranking is exact for the layer output only when the input channels are uncorrelated on the calibration tokens.",
+   "kind": "explicit",
+   "evidence": "In this way, we can calculate the importance",
+   "consequence": "With correlated input channels the true output error of the per-row mask has cross terms $I_{ij}$ ignores, so weights whose removal the layer could tolerate are kept and others that matter are pruned.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "Additive score trades salience against range",
+   "text": "The score $S_{ij}=I_{ij}+\\lambda A_{ij}$ (paper $\\lambda=2$, chain $\\rho=2.1$) assumes one scalar strikes the right balance between keeping salient weights and keeping ranges small. With the chain's per-row cut the dense range $R_i=\\max_t y_{it}-\\min_t y_{it}$ is a common offset in every $A_{ij}$ of row $i$, so the scalar must balance the within-row spread of $I_{ij}$ against that of $\\lambda(A_{ij}-R_i)\\approx-\\lambda w_{ij}(\\bar x_{j,t^+}-\\bar x_{j,t^-})$ ($t^\\pm$: the dense extreme tokens), not the totals whose similar magnitude the paper cites for $1<\\lambda<3$.",
+   "kind": "explicit",
+   "evidence": "auxiliary salience λA in Eq. 4 are in similar magnitude",
+   "consequence": "Where the two within-row spreads differ in scale the cut in a row is decided by one term alone, reverting to plain Wanda or to pure range minimisation that discards high-salience weights.",
+   "tree_id": "Q1634"
+  },
+  {
+   "label": "Clipped top outliers are useless for scoring",
+   "text": "The chain computes all statistics on inputs whose largest $r_h=1\\%$ magnitudes per window are clamped, treating the clipped outlier mass as noise for weight ranking; the paper edits activations to remove relatively useless outliers and warns that stronger editing reaches the critical ones.",
+   "kind": "explicit",
+   "evidence": "We first edit the activation to remove relatively useless outliers.",
+   "consequence": "If the clamped entries are the massive activations that carry the model's behaviour, $\\|\\tilde X_j\\|_2$ and $A_{ij}$ under-rate exactly the weights that read them, and those weights are pruned.",
+   "tree_id": "Q1633"
+  },
+  {
+   "label": "Layer errors do not interact",
+   "text": "Each linear layer's mask is chosen from its own input norms and output ranges alone, so the formulation takes keeping every layer's output error and output-channel ranges small, one layer at a time, as keeping the model loss low. This assumes the pruning and 8-bit rounding errors of different layers do not compound.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 2-4 define $I$, $A$ and $S$ for one linear layer from its own $X$ and $W$, and the cut is made per layer (per row in the chain); no term couples layers.",
+   "consequence": "Errors that each look small add up and amplify through the residual stream, so at 50 % sparsity plus W8A8 the loss can rise far more than the per-layer scores suggest.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Same sparsity in every layer and row",
+   "text": "Every linear layer is pruned to the same sparsity $s$ (paper, following Wanda), and the code and chain also force $\\lfloor s\\,d_{in}\\rfloor$ zeros in every output row, so neither layers nor rows can trade sparsity; the bit-width is likewise the same for all layers.",
+   "kind": "explicit",
+   "evidence": "uniform sparsity for all linear layers",
+   "consequence": "Layers or rows whose outputs are fragile, or whose range would blow up, lose as many weights as robust ones, so at the high compression ratios JSQ targets the most sensitive layers dominate the perplexity loss.",
+   "tree_id": "Q7"
+  },
+  {
+   "label": "Mask and rounding only, no compensation",
+   "text": "The compressed weights are the dense weights with pruned entries zeroed, rescaled by the smoothing factors and rounded: no reconstruction update absorbs the removed weights' contribution and no fine-tuning follows (the paper's fine-tuned row is an add-on outside the method).",
+   "kind": "explicit",
+   "evidence": "Although we do not use finetuning",
+   "consequence": "When the best compressed layer needs the kept weights to compensate for pruning and rounding, the mask-only model keeps the full uncompensated error; in the paper fine-tuning alone moves WikiText perplexity from 11.04 to 10.30."
+  },
+  {
+   "label": "C4 calibration ranges match test ranges",
+   "text": "Norms and, above all, the token ranges $A_{ij}$ are measured on 128 C4 training windows of 2048 tokens, yet the mask must keep ranges small and quality high on WikiText and zero-shot tasks. Ranges are extreme-value statistics, so this needs the test-time outlier pattern to match the calibration one.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 3 takes max and min of $\\hat Y_{:i}$ over calibration tokens only and Sec. 4.2 draws them from 128 C4 samples, while the model is judged on WikiText and zero-shot tasks; Table 8 varies the number of samples but never their domain.",
+   "consequence": "If test inputs hit other outlier channels or larger extremes, the ranges the mask was chosen to shrink are not the ones the quantiser meets, and test-time quantisation error exceeds what calibration suggests.",
+   "tree_id": "P1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Single-weight ranges predict the joint range",
+   "text": "$A_{ij}$ is the range of output $i$ when only $W_{ij}$ is zeroed in an otherwise dense row, yet the solver then removes the $\\lfloor s\\,d_{in}\\rfloor$ lowest-scoring weights of the row together. Thresholding this separable score assumes the range after removing many weights follows from the single-removal ranges.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 3 builds $A_{ij}$ from $\\Phi(W;i;j)$, $W$ with one element set to 0, and Alg. 1 then sparsifies by the SAR metric in one cut, which presumes leave-one-out ranges rank weights as the range of the joint mask would.",
+   "consequence": "Removing half a row changes the output by a sum of many terms that can widen or cancel ranges in ways no single removal shows, so the final channel ranges need not be smaller than with plain Wanda."
+  },
+  {
+   "label": "Smoothing after the mask keeps its gains",
+   "text": "After the SAR mask is fixed, the chain rescales the sparse weights and the preceding norm by SmoothQuant-style $d_j=a_j^\\alpha/(\\max_{k,i}|\\tilde w_{k,ij}|)^{1-\\alpha}$ ($\\alpha=0.5$), presuming mask and smoothing need not be chosen together although the mask was scored on unsmoothed tensors. It also sets $a_j=\\max_t|\\tilde X_{j,t}|$ from the clipped copy of the last calibration window only, assuming these maxima stand in for the unclipped maxima the per-token quantiser meets at inference.",
+   "kind": "implicit",
+   "evidence": "implicit: chain step 76.2 rescales the already sparse weights (released code: smooth_ln_fcs) with $a_j$ from the clipped last window (I76: ACT_SCALES_ALL_WINDOWS = False; code.py _update), while the paper's method and Alg. 1 ('Sparsify and quantization by SAR metric.') never mention smoothing, so nothing checks that the ranges the SAR term protected are the ones that matter after rescaling.",
+   "consequence": "Outlier channels whose true maximum exceeds the clip threshold $\\tau$ are capped at $a_j=\\tau$ and under-scaled, so they stay large after smoothing, set each token's absmax and coarsen the 8-bit grid for every other channel, and the quantisation error the SAR term traded salience to avoid returns.",
+   "tree_id": "Q1635"
+  },
+  {
+   "label": "Window-mean input gives the token ranges",
+   "text": "The chain evaluates $A_{ij}$ on $\\bar X=\\frac1N\\sum_n\\tilde X^{(n)}$, the position-wise mean of the 128 clipped windows, instead of on all calibration tokens. This assumes the range of the averaged sequence ranks weights as ranges on real sequences would, although averaging cancels token-specific outliers and keeps only position-locked ones.",
+   "kind": "implicit",
+   "evidence": "implicit: Eq. 3 defines $\\hat Y=X\\cdot\\Phi(W;i;j)^\\top$ on the $N$ calibration tokens, but chain step 76.1 (code: inp_sum / inp_num) forms $\\hat y^{(i,j)}$ from the window mean $\\bar X$.",
+   "consequence": "If extreme tokens fall at different positions in different windows, the averaged input hides them, $A_{ij}$ mostly reflects position-locked outliers such as the first token, and the mask does not shrink the ranges real inputs produce."
+  },
+  {
+   "label": "Preset clip strength replaces the search",
+   "text": "The paper picks a per-layer editing strength $r\\in R=\\{0,4,5,6,7\\}\\times10^{-5}$ by simulated annealing (Eq. 5-6, Alg. 1); the chain, like the released code, skips the search and clamps the top $r_h=1\\%$ of $|x|$ in every window tensor of every layer, assuming one preset clip lands near what the search would find. That clip is also a different rule from Eq. 5 (a magnitude quantile, not a fraction $r$ of the range), typically clamps far more entries, and touches only the statistics, not the deployed forward pass.",
+   "kind": "implicit",
+   "evidence": "implicit: chain step 76.1 / I76 (clip_h = 0.01, as in the released code) clamps the top 1 % of $|x|$ of every window tensor in every layer instead of a per-layer $r\\in R$ chosen by Eq. 6 / Alg. 1; the paper argues against a fixed strength ('It is non-trivial to determine the editing strength r').",
+   "consequence": "If the right strength differs by layer or model, the fixed clip either leaves harmful outliers in the statistics or removes critical ones; the paper's fixed-strength '-Search' run ($r=5\\times10^{-5}$ in every layer) already loses 0.25 WikiText perplexity."
+  },
+  {
+   "label": "One λ tuned on LLaMA-7B transfers",
+   "text": "The trade-off weight was tuned only on LLaMA-7B and scored by WikiText perplexity, the evaluation metric itself (Table 6; paper $\\lambda=2$, chain $\\rho=2.1$), and is reused for every model, sparsity and bit-width. The sweep is steep (11.04 at $\\lambda=2$, 14.22 at 3, 147.83 at 4), so the solver assumes the sweet spot does not move.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 3.2 fixes λ = 2 and Sec. 4.5 tunes it on LLaMA-7B WikiText only (Table 6), yet Table 1 applies it to LLaMA-13B/33B, LLaMA-2 and ChatGLM3, and the chain uses the code's ρ = 2.1 for every model.",
+   "consequence": "On models, layers or sparsities whose $I$ and $A$ scales differ from LLaMA-7B, the fixed weight can put the score past the sweet spot and the compressed model degrades as in the paper's $\\lambda\\ge 3$ runs."
+  },
+  {
+   "label": "Half-precision ranges resolve single-weight effects",
+   "text": "The chain, like the released bf16 code, rounds $\\bar X$ and every $\\hat y^{(i,j)}$ to the model dtype (fp16) before taking $\\max_t-\\min_t$, and maps $\\infty$ to 100. Since $R_i$ is a common offset within a row, the ranking relies on $A_{ij}-R_i\\approx-w_{ij}(\\bar x_{j,t^+}-\\bar x_{j,t^-})$ exceeding the fp16 spacing at the magnitude of the row's extreme outputs.",
+   "kind": "implicit",
+   "evidence": "implicit: I76 specifics 'Xbar and per-column outputs Z rounded to fp16 before amax - amin (SAR_FP32 = False)' and code.py deviation 3 (the official generate_ss subtracts and takes max - min in bf16), while Eq. 3 is written in exact arithmetic.",
+   "consequence": "Where one weight's effect on the extreme tokens is below the rounding step, $\\rho A_{ij}$ adds rounding noise and ties instead of range information, so part of each row's cut is decided by precision rather than by the salience-range trade-off."
+  },
+  {
+   "label": "Round-to-nearest W8A8 suffices after SAR",
+   "text": "The chain quantises the smoothed sparse weights per output row and the activations per token with symmetric absmax round-to-nearest at 8 bits, with no error-correcting quantiser. The paper backs this with JSQ(GPTQ) matching JSQ (11.06 vs 11.04 WikiText perplexity).",
+   "kind": "explicit",
+   "evidence": "achieve comparable performance, demonstrating the gener",
+   "consequence": "If the smoothed sparse rows keep large outliers or the bit-width drops, absmax rounding error grows and a solver that corrects it (GPTQ-style) would deliver a markedly better compressed model.",
+   "tree_id": "Q1636"
+  },
+  {
+   "label": "Pruned, unquantised stream feeds later blocks",
+   "text": "Blocks are compressed in forward order: block $b$ is scored on calibration data pushed through blocks $1,\\dots,b-1$ after their pruning but before their smoothing and quantisation, and earlier masks are never revisited. This assumes those inputs are close to what block $b$ receives in the final W8A8 model.",
+   "kind": "implicit",
+   "evidence": "implicit: I76 recomputes the calibration inputs through earlier blocks that are pruned but not yet smoothed or quantised (released code prune.py:106-113), while the deployed model runs them in W8A8; the paper only says it compresses 'in a layer-by-layer fashion'.",
+   "consequence": "Quantisation error from earlier blocks shifts later blocks' inputs and ranges, so later masks are scored on activations the deployed model never produces.",
+   "tree_id": "R1"
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Channel range governs quantised token range — accepted. It is the second half of the same proxy as the first formulation item (output-channel range -> per-token range -> quantisation error, Sec. 3.2 lines 152-160), so it is merged into 'Output-channel range proxies quantisation error'. The merged item keeps its fragment ('to a smaller per-token activation range as well') and its residual/RMSNorm caveat.",
+   "128 C4 windows fix the statistics — not proposed by the skeptic, whose summary miscounts the solution side: keeping it and adding the fp16 item gives 9 items, over the cap of 8. It is the least consequential solution item (Table 8: 11.14 -> 11.04 WikiText from 8 to 128 windows). Its one sharp point, that the smoothing maxima come from the last window only, now sits in 'Smoothing after the mask keeps its gains'."
+  ],
+  "added": [
+   "Layer errors do not interact (formulation, implicit, P4) — accepted. Eq. 2-4 and the chain's per-row cut use only one layer's $X$ and $W$, and no term couples layers. P4 is the inherited tree assumption on C1 -> C2 -> C76 (C2's final file lists it too). Its consequence covers only compounding errors, so it does not overlap the R1 item.",
+   "Half-precision ranges resolve single-weight effects (solution, implicit) — accepted. I76 specifics and code.py generate_ss (Z.to(dtype) before amax - amin, SAR_FP32 = False, inf -> 100) confirm the fp16 rounding, and the paper says nothing about precision. One correction: each $\\hat y_t$ is rounded at its own magnitude before the subtraction, so the text names the spacing at the row's extreme outputs, not at its range. No tree_id."
+  ],
+  "relabelled": [
+   "Small activation range eases quantization -> Output-channel range proxies quantisation error — merged and reworded (accepted). The evidence is the same verbatim fragment ('quantization prefers the activation with a small', line 152). The text now names what the chain quantises: next-layer inputs per token, the $q,k,v$ outputs and the weight rows (code.py finalize / absmax_quant). It takes the dropped item's consequence and adds the weight-row absmax.",
+   "Additive score trades salience against range — reworded (accepted). With the chain's per-row cut (code.py prune_model: int(cols * s) lowest per row), the dense range $R_i$ is a common offset, so only $A_{ij}-R_i$ competes with $I_{ij}$. The paper's 'similar magnitude' argument (line 502) compares the totals instead. The evidence and Q1634 are kept.",
+   "Smoothing after the mask keeps its gains — reworded (accepted). code.py _update takes st['amax'] from the clipped copy, and with ACT_SCALES_ALL_WINDOWS = False only the last window is kept. The paper's method never mentions smoothing: grep finds SmoothQuant only in related work and the tables. The consequence now names the under-scaled outlier channels. Q1635 is kept.",
+   "Preset clip strength replaces the search — explicit -> implicit (accepted). The quoted limitation (line 546) concerns predefining the candidate set R. The paper argues for the search: 'It is non-trivial to determine the editing strength r' (line 325), and Table 3 has '-Search' at 11.29 vs 11.04. The text now says the chain's top-1 % magnitude clip differs from Eq. 5's range fraction and touches only the statistics.",
+   "One λ tuned on LLaMA-7B transfers — explicit -> implicit (accepted). 'we empirically set λ as 2' (line 285) states the value, not that it transfers. Table 6 is LLaMA-7B on WikiText only (Sec. 4.5), while Table 1 also covers LLaMA-13B/33B, LLaMA-2 and ChatGLM3.",
+   "Pruned, unquantised stream feeds later blocks — explicit -> implicit (accepted). 'a layer-by-layer fashion' (line 160) only orders the layers. The pruned-but-unquantised stream appears only in I76 and in code.py's harness note: block i is smoothed and quantised at the start of layer_fn(i + 1), after its outputs were recomputed. R1 is kept."
+  ]
+ }
+}

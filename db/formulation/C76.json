@@ -1,0 +1,52 @@
+{
+  "id": "C76",
+  "short": "JSQ",
+  "author": "claude-harness",
+  "source": "removed/JSQ/paper_text.txt, Sec. 3.2 (Eq. 2-4), Sec. 3.3 (Eq. 5-6), Alg. 1, Sec. 4.2",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: the pruning rule is a salience score (Wanda's $|W|\\,\\|X\\|$ plus $\\lambda$ times the output-channel range left after removing the weight), motivated in words by minimising activation range for quantisation; the paper's only written problem (Eq. 6) is the clipping-strength search our chain omits.",
+    "quote": "activation range of each output channel in our SAR metric.",
+    "problem": "$S_{ij} = \\|X_j\\|_2\\,|W_{ij}| + \\lambda A_{ij},\\; A_{ij} = \\max(\\hat Y_{:i}) - \\min(\\hat Y_{:i}),\\; \\hat Y = X\\,\\Phi(W;i,j)^\\top$: zero the lowest-$S$ weights at uniform sparsity $s$",
+    "variables": "the pruning mask of each linear layer (via the SAR score), then the quantised weights and activations; in the paper also the editing vector $V$ of per-layer clipping strengths",
+    "objective": "in words: keep salient weights ($|W_{ij}|\\,\\|X_j\\|_2$) while keeping each output channel's activation range small for quantisation; the paper's Eq. 6 maximises the compressed model's calibration performance $P$ over $V$",
+    "constraints": "uniform unstructured sparsity $s$ for all linear layers (per output row in the released code and our chain); fixed bit-widths; in the paper each $v_\\ell$ from a finite set $R$",
+    "scope": "per layer (score and mask); whole model for the paper's clipping search",
+    "problem_class": "joint sparsity + quantization",
+    "symbols": "$\\Phi(W;i,j)$: $W$ with $W_{ij}$ set to 0; $\\hat Y_{:i}$: output channel $i$ on calibration tokens; $\\lambda = 2$: SAR trade-off; $V = [v_1, \\dots, v_L]$: editing vector of clipping strengths $r$ in $F_{edit} = \\mathrm{clamp}(F, LB, HB)$; $\\mathrm{COM}$, $P$: compress and score on calibration data",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 4 (Sec. 3.2, PDF text lines 282-283), with I_{ij} taken from Eq. 2 (lines 139-140) and A_{ij} from Eq. 3 (lines 261-265); the selection rule is text, not an equation",
+      "paper_latex": "               tecture searching by employing a quantization-aware accu-                            I  =∥X ∥ ·|W |,                       (2)\r\n               racy predictor. (Wang et al., 2021) determines the optimal                            ij       j 2      ij\r\n                                            ˆ            ˆ\r\n                              A =max(Y )−min(Y ),                                 Motivation. It is proven that outliers are important in LLMs.\r\n                                ij            :i           :i              (3)\r\n                                     ˆ                       T                    Todeal with outliers, many compression approaches design\r\n                              where Y = X·(Φ(W;i;j)) .                            migration (Wei et al., 2023) or clipping (Shao et al., 2023)\r\n                                     S =I +λA ,                            (4)\r\n                                      ij     ij       ij                          to be edited as well, and thus the drawback of activation\r\n",
+      "renamed": "paper's two-line PDF subscripts written inline: I_{ij}, A_{ij}, S_{ij}, \\hat Y_{:i}; ∥X_j∥_2 -> \\|X_j\\|_2; '·' between factors -> '\\,'; (Φ(W;i;j))^T -> Φ(W;i,j)^\\top (semicolon between i and j -> comma); λ kept symbolic (paper sets λ = 2)",
+      "differences": "Eq. 4 (S_{ij} = I_{ij} + λA_{ij}) with I_{ij} substituted by its definition in Eq. 2 (∥X_j∥_2·|W_{ij}|, Wanda's score) and A_{ij} by Eq. 3 (max(Ŷ_{:i}) − min(Ŷ_{:i}), Ŷ = X·(Φ(W;i;j))^T). The selection rule 'zero the lowest-S weights at uniform sparsity s' is written nowhere as an equation: it comes from the text ('sparsify them based on the importance', Sec. 3.2; 'we follow (Sun et al., 2023) to utilize uniform sparsity for all linear layers', Sec. 4.2; 'Sparsify and quantization by SAR metric', Alg. 1). The paper's only written optimisation problem, Eq. 6 (V* = argmax_V P(COM(LLM;V))), is the clipping-strength search, which our one-liner omits, as it omits the quantisation step.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Rank weights by the SAR score (Eq. 4), prune the lowest at uniform layer sparsity, then quantise weights and activations; in the paper an outer simulated-annealing loop over per-layer activation-clipping strengths wraps this and keeps the best calibration performance.",
+    "quote": "Sparsify and quantization by SAR metric.",
+    "solver_class": "closed-form score + top-k + quantisation (paper: inside simulated annealing)",
+    "steps": [
+      "Paper only: clamp each edited layer's activations to $[r\\max F + (1-r)\\min F,\\ (1-r)\\max F + r\\min F]$ with $r = v_\\ell$ (Eq. 5).",
+      "Score $S_{ij} = \\|X_j\\|_2 |W_{ij}| + \\lambda A_{ij}$, $A_{ij}$ = range of output $i$ with $W_{ij}$ zeroed; prune the lowest at uniform layer sparsity (per row: code).",
+      "Quantise weights and activations (SmoothQuant-style channel scaling and W8A8: code); the paper then scores the compressed model, $P$, on calibration data.",
+      "Paper only: change one element of $V$ at random; accept by the annealing rule while cooling from $T_i = 300$ to $T_f = 10$ (Alg. 1)."
+    ],
+    "exactness": "heuristic",
+    "gap": "The SAR mask is a hand-weighted score, not the minimiser of any stated objective; the paper's annealing over a discrete editing vector has no optimality guarantee either."
+  },
+  "note": "Our chain drops the annealing search over $V$ (Eq. 5-6, Alg. 1): as the released code, it clips the top 1 % of activation magnitudes per window only for the statistics, uses $\\rho = 2.1$ where the paper sets $\\lambda = 2$, prunes per output row, and applies SmoothQuant-style scales ($\\alpha = 0.5$) before W8A8 fake quantisation; smoothing is not described in the paper's method.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "stated: explicit -> implicit; the paper's only written problem (Eq. 6, argmax over the editing vector) is for the annealing search, a stage our chain does not port",
+      "formulation.problem/summary/quote/variables/objective/constraints/scope/symbols: recentred on the ported design (SAR score Eq. 2-4 at uniform layer sparsity); Eq. 6 kept as the paper's search",
+      "solution.summary/quote/solver_class/steps: SAR + quantise as the solver, annealing steps marked paper only; per-row pruning, SmoothQuant scaling and W8A8 marked (code)",
+      "note: added that smoothing is not in the paper's method, per-row pruning, and lambda = 2 vs rho = 2.1",
+      "source: added Sec. 4.2 (uniform sparsity, lambda, temperatures)"
+    ]
+  }
+}

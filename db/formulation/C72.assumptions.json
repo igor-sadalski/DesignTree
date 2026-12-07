@@ -1,0 +1,106 @@
+{
+ "id": "C72",
+ "short": "NoWag",
+ "status": "final",
+ "author": "claude-harness",
+ "formulation": [
+  {
+   "label": "Normalised-weight error is the right target",
+   "text": "The objective is the diagonal output error of $\\bar W_{ij}=W_{ij}/(r^{(1)}_j r^{(2)}_i)$, not of $W$, so each weight's raw cost $W_{ij}^2\\|X_j\\|_2^2$ is divided by $(r^{(1)}_j r^{(2)}_i)^2$. The paper holds that removing this row/column scale removes a bias towards pruning small-norm rows and columns and so preserves the model better; it never relates the rescaled error back to the layer's actual output error.",
+   "kind": "explicit",
+   "evidence": "This removes the biases on the compression algorithm to focus on smaller-magnitude rows/columns, leading to a better retention of the overall performance of an LLM.",
+   "consequence": "If the large-norm rows and columns (which the paper itself traces to sensitive heads, rotary patterns and outlier features) really carry more of the output, dividing their scale out under-scores their weights and the cut removes weights whose true output error $W_{ij}^2\\|X_j\\|_2^2$ is large.",
+   "tree_id": "Q156"
+  },
+  {
+   "label": "Diagonal of $XX^\\top$ is enough",
+   "text": "Each entry's cost is weighted only by $\\|X_j\\|_2^2$, the diagonal of $XX^\\top$, so the correlations between input channels in the full sample Hessian of Eq. 2 are dropped. The paper adopts this because diagonal simplifications such as Wanda's appear sufficient or even better than the full objective.",
+   "kind": "explicit",
+   "evidence": "recent works appear to show that simplified approximations of equation \\ref{eq:OtherProxyLoss} are sufficient, and even superior. For example, Wanda \\citep{wanda}, only considers the diagonal elements of the sample hessian.",
+   "consequence": "With correlated input channels the true output error of a mask contains cross terms the score ignores, so sets of weights whose joint removal is costly are ranked as if their errors were independent.",
+   "tree_id": "Q6"
+  },
+  {
+   "label": "One sparsity budget per whole matrix",
+   "text": "The budget fixes only the fraction $s$ of all $d_{out}d_{in}$ entries of a matrix (one threshold), not $s$ per output row as in Wanda, so rows and columns may end with very different sparsities. This needs the normalised scores to be comparable across every row and column of the matrix.",
+   "kind": "explicit",
+   "evidence": "For an $x\\%$-unstructured pruning pattern, where $x\\%$ of the weight matrix entries $(i,j)$ are zeroed out",
+   "consequence": "The paper notes that column structure from the $\\|X_j\\|_2$ factor survives normalisation, so one matrix-wide threshold can strip most weights from low-activation input columns, the whole-channel removal the normalisation was meant to prevent."
+  },
+  {
+   "label": "Layer output error stands in for loss",
+   "text": "A layer is judged by how far its outputs move on calibration activations, $\\mathbb E_x\\|(W-\\hat W)x\\|_2^2$, taken as the stand-in for keeping the whole model's behaviour; Eq. 3 is presented as a simplification of this layer output error.",
+   "kind": "explicit",
+   "evidence": "Many existing works for shape preserving compression algorithms aim to minimize the expected error between the outputs of the original layer and the compressed layer",
+   "consequence": "If the loss is more sensitive to some output coordinates of a layer than to others, equal output errors are not equal loss increases, and the mask (which after row normalisation gives every output row the same total weight) removes weights that feed loss-sensitive outputs.",
+   "tree_id": "P5"
+  },
+  {
+   "label": "Linear layers compressed independently",
+   "text": "Every linear layer is compressed against its own error only, with no term for how its error is propagated or amplified by later layers. The paper motivates this by global optimisation being infeasible at LLM scale.",
+   "kind": "explicit",
+   "evidence": "Due to the large number of parameters, using global optimization for compression is computationally infeasible. As a result, a common approach is to independently perform data aware compression of each linear layer",
+   "consequence": "When errors compound through the residual stream, individually good per-layer masks can be jointly poor, and the perplexity gap to the dense model grows with depth and sparsity beyond what any layer's own error suggests.",
+   "tree_id": "P4"
+  },
+  {
+   "label": "Mask only, kept weights unchanged",
+   "text": "The only decision is the binary mask: kept weights keep their dense values, $\\hat W=W\\odot M$, and no remaining weight is adjusted to compensate for the removed ones.",
+   "kind": "explicit",
+   "evidence": "This method is weight update free",
+   "consequence": "Where the best sparse layer needs the kept weights to absorb the removed ones' contribution (higher sparsity, more structured patterns), the mask-only model keeps the full uncompensated error and falls behind weight-updating methods."
+  },
+  {
+   "label": "Same sparsity in every linear layer",
+   "text": "Every linear layer of every decoder block is pruned to the same target sparsity $s$ (50 % unstructured in the chain); no sparsity is moved between layers or between attention and MLP projections.",
+   "kind": "implicit",
+   "evidence": "implicit: App. Alg. 5 takes one target sparsity $s$ per weight matrix and every matrix is pruned independently with that same $s$ (Table 'pruning_ppl': 50 % for all layers); the paper never discusses a non-uniform allocation.",
+   "consequence": "If layers differ in how much sparsity they tolerate, a uniform $s$ over-prunes the sensitive ones and the model loss rises more than with a non-uniform allocation at the same parameter count.",
+   "tree_id": "Q1"
+  },
+  {
+   "label": "Calibration activations match test activations",
+   "text": "The channel weights $\\|X_j\\|_2^2$ come from 128 RedPajama windows (C4 in the chain), yet the pruned model is judged on WikiText-2 and C4 test text and zero-shot tasks, so calibration activations are taken to represent test-time activations. The paper's calibration-dataset ablation is run on NoWag-VQ only, never on NoWag-P.",
+   "kind": "explicit",
+   "evidence": "Because the underlying distribution of $x$ is unknown, the expected value of the hessian $\\E_{x}[xx^T]$ of the activations is estimated through the sample activations",
+   "consequence": "If channel scales on the evaluation text differ from those on the calibration data, the matrix-wide ranking keeps the wrong weights and the calibration proxy understates the real loss increase.",
+   "tree_id": "P1"
+  }
+ ],
+ "solution": [
+  {
+   "label": "Dense-model activations for every layer",
+   "text": "$\\|X_j\\|_2^2$ is collected once from the uncompressed model and every matrix is pruned independently (the chain's I72 runs each still-dense block on the dense stream), so a layer's scores ignore that at test time its inputs come from already pruned layers.",
+   "kind": "implicit",
+   "evidence": "implicit: Sec. 2 collects the activation samples $X$ once from the calibration set and Fig. 1 compresses each weight matrix independently, so later layers are scored on dense-model activations; the paper never says whether pruned or dense activations are used.",
+   "consequence": "As earlier layers are pruned, the real input norms of later layers drift from the dense ones, so their masks are fitted to statistics the pruned model never produces and errors accumulate uncorrected."
+  },
+  {
+   "label": "128 calibration windows fix channel norms",
+   "text": "The solver needs one scalar per input channel, $\\|X_j\\|_2^2$, and assumes 128 RedPajama windows at native length (128 $\\times$ 2048-token C4 windows in the chain) estimate it well enough to order all entries of a matrix. The paper claims NoWag is less dependent on calibration data than Hessian-based methods.",
+   "kind": "explicit",
+   "evidence": "less dependent on calibration data",
+   "consequence": "Noisy channel norms reorder entries across columns in the single matrix-wide ranking, so the cut no longer minimises even the normalised proxy and low-activation channels are pruned by chance."
+  },
+  {
+   "label": "One column-then-row pass balances both",
+   "text": "Alg. 1 divides by the column norms once and then by the row norms of the result, without iterating; afterwards rows have unit norm but columns only approximately. The paper takes this single pass, in this order, as normalising both input and output groups; its ablation compares only against row-only and column-only normalisation.",
+   "kind": "explicit",
+   "evidence": "Our normalization method effectively normalizes $W_{ij}$ by both the input and output group.",
+   "consequence": "If the row step re-skews the column scales, input channels with outlier weight norms keep a bias in the scores and the matrix-wide cut still concentrates its removals on some columns."
+  }
+ ],
+ "review": {
+  "dropped": [
+   "Per-entry split makes top-k exact — under Eq. 3 with $\\hat W_{ij}\\in\\{0,\\bar W_{ij}\\}$ and one count per matrix, top-k on $\\bar W_{ij}^2\\|X_j\\|_2^2$ is provably the exact minimiser (record: exactness exact; D72 'exactly minimises'); the couplings its consequence named (per-row cap, weight update, changing scores) are formulation changes already covered by Q6, the mask-only item and the whole-matrix budget item.",
+   "Norm guard leaves scores unchanged — after column normalisation every column has unit norm, so row norms average $\\sqrt{d_{in}/d_{out}}$ and Llama column norms are O(1); $\\varepsilon=10^{-5}$ (Alg. 1) can only matter for essentially all-zero channels whose removal costs nothing, so the item cannot change the pruning result."
+  ],
+  "added": [],
+  "relabelled": [
+   "Calibration activations match test activations — implicit -> explicit: Sec. 3 (line 43) states that the unknown expectation $\\E_x[xx^T]$ is estimated through the sample activations, and Eq. 3 is presented as a simplification of that estimate; tree_id P1 and the NoWag-VQ-only ablation note kept (note moved into the text).",
+   "Layer output error stands in for loss — consequence reworded: with a fixed per-layer sparsity, P5's failure acts within a layer (unequal loss sensitivity of output coordinates); moving budget across layers belongs to the Q1 item.",
+   "Mask only, kept weights unchanged — consequence reworded: the draft cited the 4:8 Llama-3-8B cell (10.92 vs 12.66), a pattern this chain does not run; at the chain's 50 % unstructured setting tab:sparsegpt_comp has NoWag-P ahead of SparseGPT on all five models (e.g. 8.32 vs 8.53 on Llama-3-8B).",
+   "One column-then-row pass balances both — kept without the optional tree_id Q156 the skeptic suggested: Q156 already maps to the formulation item 'Normalised-weight error is the right target', and putting one tree assumption on both sides would read as a cross-side duplicate."
+  ]
+ }
+}

@@ -1,0 +1,49 @@
+{
+  "id": "C58",
+  "short": "TRIM",
+  "author": "claude-harness",
+  "source": "papers/TRIM/arxiv_text.tex, Sec. 3 (Eq. 1, Algorithm 1, learning-rate search), App. Quality Metric, Implementation Details",
+  "formulation": {
+    "stated": "implicit",
+    "summary": "Our reading: find per-row (output-dimension) sparsity ratios averaging to the layer target that maximise output quality (cosine similarity of pruned vs dense layer outputs); the objective is stated in words, only the mean constraint is written.",
+    "quote": "This fine-grained allocation is guided by the objective of reducing variance in quality retention across different outputs during the pruning process.",
+    "problem": "$\\max_{S\\in[0,0.95]^D}\\ \\cos\\big(WX,\\ \\hat W(S)X\\big) \\;\\text{s.t.}\\; \\tfrac1D\\sum_i S_i=T$",
+    "variables": "per-row sparsity vector $S$ of each linear layer; the mask inside a row comes from the Wanda score",
+    "objective": "flattened cosine similarity between dense and pruned layer outputs on calibration inputs",
+    "constraints": "mean of $S_i$ equals the layer target $T$ (from OWL, mean = global $s$); $S_i\\le 0.95$",
+    "scope": "per layer (per-row ratios)",
+    "problem_class": "sparsity allocation across rows",
+    "symbols": "$W\\in\\mathbb R^{D\\times N}$: layer weight; $X\\in\\mathbb R^{N\\times L}$: calibration inputs; $S_i$: sparsity of row $i$; $T$: layer target; $\\hat W(S)$: Wanda pruning with row ratios $S$; $c_i$: per-row cosine; $\\alpha$: learning rate; $K$: iterations",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 1 (\\label{eq:avg_sparsity_constraint}, Sec. 3 TRIM; the paper's only display equation)",
+      "paper_latex": "\\frac{1}{D} \\sum_{i=1}^{D} S_i = T",
+      "renamed": "\\frac{1}{D} \\sum_{i=1}^{D} S_i = T -> \\tfrac1D\\sum_i S_i=T (same symbols S_i, D, T); objective symbols: Y = WX, \\hat{Y} = W_{pruned}X, Qmetric(Y, \\hat{Y}) -> WX, \\hat W(S)X, \\cos(\\cdot,\\cdot)",
+      "differences": "Constraint taken verbatim from Eq. 1. The objective \\max_S \\cos(WX, \\hat W(S)X) is our rendering of text + Algorithm 1: the paper never writes a max/argmax, it says S 'optimizes performance while adhering to Equation 1' (Sec. 3), 'We use cosine similarity as our quality metric' (Sec. 3), and Algorithm 1 keeps S_best with the highest q_k = Qmetric(Y, \\hat Y). The box S \\in [0,0.95]^D is from the released code (MAX_ROW_SPARSITY = 0.95, trim.py 57 / prune.py 265); the paper only says S_i \\in [0, 1].",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    }
+  },
+  "solution": {
+    "summary": "Iterates: prune with the current $S$, measure per-row cosine $c_i$, shift sparsity toward well-preserved rows by $\\alpha$ times normalised $c_i$, re-centre to mean $T$; keeps the best $S$ and sweeps $\\alpha$ until no gain.",
+    "quote": "TRIM employs an iterative adjustment process guided by quality metrics to optimize dimension-wise sparsity allocation, ensuring a more equal quality retention across output dimensions to preserve critical information.",
+    "solver_class": "sparsity allocation + iterative reallocation + closed-form score + top-k",
+    "steps": [
+      "OWL: block targets $T_b$ from the outlier ratios of Wanda scores (mean = global $s$).",
+      "Per layer: $Y=WX$, $S=T\\mathbf 1$; for $K$ iterations prune rows by Wanda at ratios $S$, $c_i=\\cos(Y_i,\\hat Y_i)$.",
+      "$S_i \\leftarrow \\alpha c'_i - \\overline{\\alpha c'} + T$ (Alg. 1 overwrite); code: $S \\leftarrow S + 2\\alpha(c'-\\bar c')$, clipped to $[0,0.95]$; track best flattened cosine.",
+      "Sweep $\\alpha$ upward (negative if none beats uniform); prune with the best $S$."
+    ],
+    "exactness": "heuristic",
+    "gap": "The reallocation rule has no convergence or optimality guarantee; best of $K$ iterates over a coarse $\\alpha$ grid, layer by layer, with Wanda masks inside."
+  },
+  "note": "Chain = OWL + TRIM on Wanda (the paper's second configuration, AlphaPruning + TRIM, is not ported); output quality is measured on the last token of each calibration window, as in the released code.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "solution.steps[3]: update rule rewritten as Alg. 1's overwrite S_i = alpha c'_i - mean(alpha c') + T; the code's accumulate-and-clip variant marked (code)",
+      "note: OWL + TRIM is one of the paper's two configurations (with AlphaPruning + TRIM), not 'the main' one"
+    ]
+  }
+}

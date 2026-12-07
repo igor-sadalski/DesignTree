@@ -1,0 +1,84 @@
+{
+ "id": "C24",
+ "short": "DuoGPT",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "No gradient-based training: one-shot closed-form OBS mask selection and weight updates per linear layer from the sparse-input Hessian and the dense-stream residual statistics, with no fine-tuning before or after; the activation sparsity is a fixed per-token magnitude rule, not learned.",
+  "evidence": "prunes and calibrates the model using a closed-form solution"
+ },
+ "quantities": [
+  {
+   "tag": "hessian-inverse",
+   "where": "both",
+   "detail": "Once per linear layer (seven per decoder block: k, v, q, o, up, gate, down). The factor is built from the group's shared $H$ (k,v,q share one $H$, $C$, $a$; up,gate share one; o and down have their own), but duo_prune is called once per member and each call permutes and damps its own copy of $H$ and recomputes Cholesky, cholesky_inverse and the upper Cholesky factor $U$ of $H^{-1}$ ($O(k^3)$ each, $k$ = 4096 or 11008), then $D = C U^\\top$ and $P = \\alpha\\,\\mathrm{triu}_1(D)\\,U$ ($\\alpha$ = 0.125 in the code, absent in the paper): three $O(k^3)$ factorisations plus two $k \\times k$ matmuls per linear, and the per-column vector $a - \\mathrm{rowsum}(\\mathrm{triu}_1(D)^2) + 2\\,\\mathrm{diag}(D)/\\mathrm{diag}(U)$. The column sweep is SparseGPT's OBS prune-and-update: it reads rows of $U$ and $P$ per column (rank-1 updates, lazily batched per 128 columns, $O(n k^2)$ per layer). The formulation's exact greedy solve would instead need a separate $H^{-1}$ per row, updated by Gaussian elimination after every removal ($O(nk^3)$ per layer), which neither the paper's algorithm nor our port computes.",
+   "cost": "expensive",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "all Hessian updates can be precomputed in a single step using Cholesky decomposition"
+  },
+  {
+   "tag": "gram-hessian",
+   "where": "both",
+   "detail": "Three statistics accumulated window by window over the 128 calibration windows on each group lead's input, in fp32 ($N$ = 128 windows, each summed over its 2048 tokens): the sparse-input Gram $H = \\frac{1}{N}\\sum \\hat X \\hat X^\\top$ ($k \\times k$), the cross matrix $C = \\frac{1}{N}\\sum (\\tilde X - \\hat X)\\hat X^\\top$ ($k \\times k$, dense-minus-sparse residual against the sparse input) and the residual energy $a = \\frac{1}{N}\\sum \\mathrm{diag}((\\tilde X - \\hat X)(\\tilde X - \\hat X)^\\top)$ ($k$); dead channels get $H_{dd} = 1$, $W_{:,d} = 0$; columns are permuted by descending $\\mathrm{diag}\\,H$ (act_order) and $0.01\\,\\mathrm{mean}(\\mathrm{diag}\\,H)$ is added to the diagonal (the paper's appendix says 0.1). Memory $2k^2$ fp32 per group (970 MB for the 11008-wide down projection), plus several $k \\times k$ fp32 scratch matrices inside each duo_prune call (permuted copies of $H$ and $C$, $H^{-1}$, $U$, $D$, $P$: about 3 GB at $k$ = 11008). The formulation's objective $\\|\\Delta w \\hat X - r\\|_F^2$ is a quadratic in the same $H$ and $C$.",
+   "cost": "moderate",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "The dampening ratio for the Hessian is set to 0.1 for numerical stability. ... we prune the input calibration data to each layer based on magnitude before calculating each layer's Hessians."
+  },
+  {
+   "tag": "dense-targets",
+   "where": "both",
+   "detail": "A second, never-pruned dense stream runs the dense decoder block $b$ on the dense model's own block inputs (two ping-pong buffers dense/dense_outs kept for the whole run, 2 x 128 x 2048 x 4096 fp16 = 4.3 GB, next to the dual-sparse stream's own two buffers), and forward hooks cache the dense input $\\tilde X$ of each group lead per window on the CPU (128 windows x 2048 x $k$ fp16: 2.1 GB for $k$ = 4096, 5.8 GB for the 11008-wide down projection; all four caches of a block alive at once, about 12 GB host RAM on LLaMA-7B). The dual-sparse stream's accumulator reads them back window by window to form $\\Delta X = \\tilde X - \\hat X$ and reduces it to $C$ and $a$. The formulation's target is the dense output $w \\tilde X$ itself, i.e. the per-row residual $r = w(\\tilde X - \\hat X)$ ($n \\times m$, 4.3 GB fp32 for a 4096-row layer) that would have to be refreshed after every weight change ($O(mnk)$ per column); neither the paper's algorithm nor our port materialises it.",
+   "cost": "moderate",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "through output residual compensation, using dense model outputs to compensate for information loss during sparse calibration"
+  },
+  {
+   "tag": "sequential-propagation",
+   "where": "both",
+   "detail": "Decoder blocks are processed in order $b = 1..L$ with two streams over the same 128 windows: the dual-sparse stream feeds block $b$ the already-pruned, activation-sparsified outputs of blocks $1..b-1$, the dense stream feeds the dense block $b$ the dense model's outputs. Inside a block the four groups (k,v,q), (o), (up,gate), (down) are pruned one after another, re-running the block on the dual-sparse stream before each group so later groups see the already-pruned earlier ones: six block forwards per block (one dense, four group re-runs, one to produce the next block's input) against two for SparseGPT. About three calibration forwards in total plus a per-token sort in each hooked linear, a small constant multiple of one Wanda pass. Forbids pruning blocks or groups in parallel.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "denote the output from the previously pruned layer during calibration"
+  },
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "Hooked calibration forward passes over 128 x 2048-token C4 windows: on the dual-sparse stream a forward pre-hook on every decoder nn.Linear sparsifies the input per token before the layer sees it, and a forward hook on each group lead hands the (tokens x $k$) sparsified input $\\hat X$ to the accumulator one window at a time (never stored whole); on the dense stream the same hooks deliver $\\tilde X$. The formulation states its objective on the same pair $(\\hat X, \\tilde X)$. Per pass this is one block forward; the repetition across streams and groups is counted under sequential-propagation.",
+   "cost": "cheap",
+   "scope": "per block",
+   "chain_uses": true,
+   "evidence": "the calibration dataset consists of 128 2048-token samples, randomly selected from the C4 training dataset"
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Per-token magnitude activation sparsification: for every decoder linear (not lm_head) and every token, a sort of $|x|$ along the hidden dimension and a threshold at the $s_x$ = 0.5 quantile that zeroes the smaller half of the input ($O(k \\log k)$ per token per linear, fp16). It is a fixed rule, not learned, and the pre-hooks stay registered after calibration, so the harness must evaluate perplexity on the same model object with the hooks active: the model is dual-sparse and the saved weights alone do not reproduce the result (KIND sparse+act-sparse, not comparable with weight-only rows).",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": true,
+   "evidence": "Activations are pruned based on their absolute magnitude on the fly."
+  }
+ ],
+ "data": {
+  "calibration": "128 2048-token samples, randomly selected from the C4 training dataset (paper); our chain: 128 random 2048-token C4 train windows, seed 0, captured at decoder block 0, with 50 % per-token activation sparsity on the dual-sparse stream and a dense copy of the same windows on the dense stream",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A harness must run a block-by-block calibration with two streams over the 128 windows (a dense stream whose per-layer inputs are cached as targets, and a dual-sparse stream with per-token magnitude activation-sparsification pre-hooks on every linear, re-run per layer group), accumulate per group lead the fp32 sparse-input Gram $H$, the cross matrix $C$ and the residual energy $a$, Cholesky-factor the damped $H^{-1}$ and form the $k \\times k$ products $D$ and $P$ once per linear (seven per block, from the group's shared $H$), run a SparseGPT-style 128-column-blocked OBS sweep with the extra residual term, and then evaluate the model with the activation hooks still active; no gradients, no training, no search.",
+ "review": {
+  "dropped": [],
+  "added": [],
+  "changed": [
+   "hessian-inverse — skeptic right: prune_model calls duo_prune once per member of a group, and each call permutes, damps and re-factorises its own copy of $H$ and recomputes $D$ and $P$, so there are seven factorisations per block, not four; only $H$, $C$, $a$ are shared per group. Detail rewritten.",
+   "hessian-inverse — cost moderate -> expensive (my change, not the skeptic's): the solve is SparseGPT's OBS column-wise prune-and-update plus the residual terms, which the brief ('inverse Hessian solves per column') and the final C1 SparseGPT record rate expensive; DuoGPT cannot be cheaper than SparseGPT. Evidence switched to a macro-free verbatim fragment (the Cholesky sentence used the paper macros inv and bn, which are not KaTeX).",
+   "dense-targets — skeptic right: the dense stream keeps two ping-pong buffers (dense, dense_outs = inps.clone(), core._like(inps)), 4.3 GB, not 2.1 GB. Evidence switched to the macro-free verbatim fragment at arxiv_text.tex:821.",
+   "sequential-propagation — skeptic right: cost moderate -> cheap; six block forwards per block are about three calibration forwards, and C1 (final) rates the same tag cheap. Evidence trimmed to the macro-free part of the same sentence (arxiv_text.tex:141).",
+   "gram-hessian — kept (skeptic: keep); added $N$ = 128 windows and the duo_prune scratch memory (about 3 GB at $k$ = 11008) the skeptic noted; evidence switched from the Alg. 1 line (paper macro bn) to two verbatim fragments of arxiv_text.tex:760.",
+   "forward-activations — kept (skeptic: keep); evidence switched to the calibration sentence at arxiv_text.tex:262, as the skeptic suggested, since the line-760 sentence now evidences gram-hessian."
+  ]
+ }
+}

@@ -1,0 +1,15 @@
+{
+ "problem": "$\\min_{\\psi} \\mathrm{PPL}(\\hat\\theta_\\psi)$, $M_\\ell = \\mathrm{top}_{1-s}\\,\\psi(W_\\ell, X_\\ell, g_\\ell)$",
+ "inputs": "$W$; $X$; $g$; WikiText-2 perplexity",
+ "output": "$\\psi$",
+ "assembly": "$\\hat W_\\ell = \\mathrm{top}_{1-s}(\\psi)\\odot W_\\ell$",
+ "kind": "mask only",
+ "base_pruner": null,
+ "same_problem_as": null,
+ "score": "$\\mathrm{PPL}(\\hat\\theta)$ = the target",
+ "score_variables": "$\\psi$",
+ "score_constraints": "--",
+ "removed": "its objective is WikiText-2 perplexity, the very quantity every score is compared against; it would agree with the target by construction (rank correlation 1)",
+ "source": "experiments/Are the design equations any good/unified.py (one notation for every design)",
+ "written": "2026-11-30"
+}

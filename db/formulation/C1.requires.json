@@ -1,0 +1,62 @@
+{
+  "id": "C1",
+  "short": "SparseGPT",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: one-shot closed-form OBS mask selection and weight updates per linear layer from the calibration Hessian, with no fine-tuning before or after.",
+    "evidence": "it relies solely on weight updates designed to preserve the input-output relationship for each layer, which are computed without any global gradient information"
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "solution",
+      "detail": "Once per linear layer: Cholesky of the damped $H$, cholesky_inverse, then the upper Cholesky factor $U$ of $H^{-1}$ ($O(d_{col}^3)$). The sweep then reads rows of $U$ only: OBS scores $w_{ij}^2/U_{jj}^2$ to pick the mask per 128-column block, and rank-1 compensation updates $W_{:,j:} \\leftarrow W_{:,j:} - e\\,U_{j,j:}$ for every column, lazily batched per block ($O(d_{row} d_{col}^2)$ per layer, a sequential loop over all $d_{col}$ = 4096-11008 columns on LLaMA-7B, fp32 with TF32 off). No per-row or per-column re-inversion; the N:M variant (ported, topk per group of $m$ columns) and the paper's joint 4-bit quantisation (not ported) reuse the same factor at no extra cost. The formulation's exact fixed-mask solve (Eq. 2) would instead need a separate masked inverse $(H_{M_i})^{-1}$ per row, $O(d_{row} d_{col}^3)$, which the design avoids and the paper computes only in its appendix approximation-quality study. Measured in our harness on LLaMA-7B at 50 % unstructured: prune_s = 237.9 s vs 24.0 s for Wanda (C2), about 10x the cheap baseline, dominated by the per-layer Cholesky and the sequential $d_{col}$-column OBS sweep.",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "precomputing all the relevant inverse Hessian sequence information via a Cholesky decomposition to achieve numerical robustness and applying lazy batched weight matrix updates to improve the compute-to-memory ratio of the algorithm"
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "both",
+      "detail": "$H = \\frac{2}{N}\\sum_{windows} X X^\\top$ per linear layer in fp32 (TF32 off), accumulated window by window over the 128 calibration windows from the pruned-prefix model's inputs, once per layer; input channels with zero diagonal are declared dead ($H_{dd} = 1$, $W_{:,d} = 0$), then $0.01 \\cdot \\mathrm{mean}(\\mathrm{diag}\\, H)$ is added to the diagonal. Memory $d_{col}^2$ fp32 per layer (485 MB for the 11008-wide down projection), with all linears of one decoder block accumulated at once. The formulation's objective $\\|WX - \\hat W X\\|_F^2$ is a quadratic in the same $H$, so evaluating it needs $H$ too.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "given inverse Hessian $\\mathbf{H}^{-1} = (\\mathbf{X} \\mathbf{X}^\\top + \\lambda \\mathbf{I})^{-1}$"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are pruned in order $b = 1..L$; the 128 calibration windows are captured at block 0 and pushed through the already-pruned blocks $1..b-1$ so that block $b$'s linears see pruned-model inputs (each block runs twice: once with hooks to accumulate $H$, once after pruning to produce the next block's inputs). Forbids pruning blocks in parallel; cost is about two forward passes of the model over the calibration set.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "we sparsify Transformer layers sequentially in order, which significantly reduces memory requirements"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward pass per decoder block over 128 x 2048-token C4 windows; forward hooks on every nn.Linear deliver the (tokens x $d_{col}$) input $X$ of that layer, consumed one window at a time by the Hessian accumulator and never stored whole. The formulation states its objective $\\|WX - (M \\odot \\hat W)X\\|_2^2$ on the same inputs $X$.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "the computation of the initial Hessian, which takes time $\\Theta(n \\cdot d_\\text{col}^2)$ where $n$ is the number of input samples used"
+    }
+  ],
+  "data": {
+    "calibration": "128 x 2048-token segments randomly chosen from the first shard of C4 (paper); our chain: 128 random 2048-token C4 train windows, seed 0, captured at decoder block 0",
+    "beyond_calibration": null
+  },
+  "harness_summary": "A harness must run a block-by-block sequential calibration pass (128 x 2048-token windows pushed through already-pruned blocks), accumulate a damped fp32 Gram Hessian $H = XX^\\top$ per linear layer, Cholesky-factor its inverse once per layer, and run a sequential 128-column-blocked OBS sweep with lazy rank-1 weight updates; no gradients, no training, no search.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "hessian-inverse — cost moderate -> expensive: although $H^{-1}$ is factored only once per layer, the design then runs a sequential OBS prune-and-update over every one of the $d_{col}$ columns with the inverse-Hessian sequence (code.py fasterprune: for i in range(count) ... W1[:, i:] -= err1 (x) Hinv1[i, i:]; paper line 163: 'iterating through the inverse Hessian sequence in time $O(d_\\text{col}^3)$' plus $O(d_\\text{col} d_\\text{row} d_\\text{col})$ for the updates), which is the brief's 'inverse Hessian solves per column'; our harness measured prune_s 237.9 s vs 24.01 s for Wanda (chains/C1 and C2 results, LLaMA-7B sp50), and the sibling records that wrap the same sweep (C6, C9, C10, C18) cost it expensive. Detail extended with the timing; tag, where, scope, chain_uses and evidence unchanged.",
+      "gram-hessian, sequential-propagation, forward-activations — re-checked against arxiv_text.tex (lines 195, 271, 163 grep verbatim) and code.py (hessian_update, fasterprune dead-channel rule and 1 % damping, block-by-block calibration pass); kept unchanged. Training level none re-checked (line 81, no backward pass or optimizer in code.py). Nothing missing: Wanda's scaler_row is kept by the harness but never read by this file (code.py docstring item 5)."
+    ]
+  }
+}

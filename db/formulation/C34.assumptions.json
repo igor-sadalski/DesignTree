@@ -1,0 +1,133 @@
+{
+  "id": "C34",
+  "short": "ProxSparse",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Calibration stream matches test distribution",
+      "text": "The population loss $\\mathcal L$ of Eq. 1 is never available; the formulation replaces it by the whole-model next-token loss on a few hundred C4 sequences streamed once, taken as fresh draws from the test distribution, so that lowering this calibration loss lowers Wikitext perplexity and the zero-shot error.",
+      "kind": "explicit",
+      "evidence": "if we assume they are new data points drawn from the test-data distribution",
+      "consequence": "If the C4 chunks miss what matters at test time, the end-to-end gradient steers the mask toward the calibration text and the pruned model degrades on the real evaluation.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Frozen weights, mask is the only decision",
+      "text": "Eq. 1 optimises only the Boolean mask $M$ on the pretrained $W_0$: a 2:4 support is presumed to exist for which $W_0\\odot M$ keeps the loss low without any compensation of the surviving weights, so no reconstruction or fine-tuning is part of the problem.",
+      "kind": "explicit",
+      "evidence": "Our goal is to solve the pruning problem by finding an appropriate semi-structured sparse masks while keeping the weights of the pretrained model frozen.",
+      "consequence": "If the best mask needs the kept weights to move, as SparseGPT's update allows, the frozen-weight problem has a worse optimum than a joint mask-and-weight problem at the same sparsity.",
+      "tree_id": "P490"
+    },
+    {
+      "label": "Penalised relaxation faithful at finite penalties",
+      "text": "Eq. 3 with $\\lambda_2=0$ (this design) replaces the hard 2:4 constraint of Eq. 1 by $\\lambda_1\\mathrm{Reg}_{2:4}$; at a finite $\\lambda_1$ the non-smooth cubic shrinkage is presumed to make minimisers exactly 2:4 and to give them the support of a good feasible point of Eq. 1.",
+      "kind": "explicit",
+      "evidence": "induces \\emph{exact} 2:4-sparsity even if $\\lambda$ is not tending to $\\infty$",
+      "consequence": "If the penalised minimiser stays dense or its support is a poor mask, the final top-2 projection rather than the learned objective decides the mask and the result reverts toward magnitude pruning.",
+      "tree_id": "P640"
+    },
+    {
+      "label": "Uniform 2:4 in every linear layer",
+      "text": "Every group of four consecutive weights in every pruned linear layer keeps exactly two, so the constraint set is fixed by the hardware pattern and no sparsity is allocated across layers, rows or blocks; the authors tie this to hardware such as Nvidia Ampere GPUs, which only support the 2:4 pattern.",
+      "kind": "explicit",
+      "evidence": "In this work, we focus specifically on 2:4 sparsity",
+      "consequence": "If some layers or rows are far more sensitive than others, the uniform pattern removes critical weights there that a non-uniform allocation at the same total sparsity would have kept.",
+      "tree_id": "Q515"
+    },
+    {
+      "label": "Mask learned on drifted weights transfers",
+      "text": "With $\\lambda_2=0$ (the paper's Llama-2-7B setting) nothing tethers $\\tilde W$ to $W_0$: the paper measures a relative norm gap of about 20 % between the retained linear weights and their original values (mask applied), and the released code and our port also train embeddings, norms and the LM head, which the paper does not mention. The support of the drifted $\\tilde W$ is presumed to be a good mask for the original $W_0$ and $\\phi$ once everything is snapped back.",
+      "kind": "explicit",
+      "evidence": "Interestingly, Table~\\ref{tab: reg_2} shows a broad optimal performance plateau, suggesting that a robust range of $\\lambda_{2}$ values can be applied without significantly affecting performance.",
+      "consequence": "If the loss gradient steered the mask toward weights that only work together with the drifted values, snapping back to $W_0$ and $\\phi$ breaks that pairing and the output model is worse than the auxiliary one.",
+      "tree_id": "P641"
+    },
+    {
+      "label": "Cubic penalty shrinks by in-group magnitude",
+      "text": "Under the proximal step, $\\mathrm{Reg}_{2:4}(w)=\\sum_{a<b<c}|w_a w_b w_c|$ shrinks the smaller magnitudes of each group of four first (its 2-sparse candidate is always the top two, $[z_1,z_2,0,0]$), so the formulation takes the learned in-group magnitude $|\\tilde w|$ as the importance ranking that the final top-2 mask reads off.",
+      "kind": "explicit",
+      "evidence": "the regularizer shrinks different coordinates differently according to their relative magnitude",
+      "consequence": "If an important weight is small relative to its three neighbours, the penalty drives it to zero before the loss gradient can rescue it, and the group keeps the wrong pair.",
+      "tree_id": "Q665"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Soft-penalty run escapes poor local masks",
+      "text": "The design assumes that $T_s=400$ penalised steps from $W_0$, whose soft constraints leave room to move out of a suboptimal region, end in a mask better than the local heuristics it replaces. Prop. 4 (a critical point of Eq. 3 in the limit, for Alg. 1 as written with an exact prox) does not cover this run, which uses Adam, ALM sweeps from $w=0$ and an unscaled $\\lambda_1$, and stops after 400 steps.",
+      "kind": "explicit",
+      "evidence": "allowing ample wiggling room around the rigid constraint set for the gradient descent-based algorithm to potentially jump out of a suboptimal local region, and thereby converge to a better qualifying solution",
+      "consequence": "If the run settles in a poor basin near $W_0$, the learned mask is no better than magnitude pruning despite the end-to-end objective.",
+      "tree_id": "Q666"
+    },
+    {
+      "label": "Llama-2-7B λ1 and lr transfer",
+      "text": "The port runs Llama-2-7B's $\\lambda_1=0.25$ and lr $10^{-4}$ on LLaMA-7B (v1), a model the paper never tunes, although its configurations set $\\lambda_1$ per model between 0.2 and 25 and lr between $5\\times10^{-5}$ and $10^{-4}$; the solver presumes these values sit in the balanced range where groups neither stay dense nor lock in their mask after 10 % of the steps.",
+      "kind": "explicit",
+      "evidence": "optimal mask selection occurs at a balance between gradual and aggressive regularization",
+      "consequence": "Too small a $\\lambda_1$ leaves most groups dense so the final top-2 projection picks the mask, too large freezes an early, near-magnitude mask, and because the paper chose its values on Wikitext perplexity (OpenLlama's sweep optimum, 9.91, is its reported result) its numbers overstate what an untuned model gets."
+    },
+    {
+      "label": "Prox penalty not scaled by step size",
+      "text": "Alg. 1 applies the prox of $\\lambda_1\\mathrm{Reg}_{2:4}$ with the bare $\\lambda_1$ while the loss step is scaled by $\\eta_k$, and the port keeps this, so the iterates balance the loss against an effective penalty of roughly $\\lambda_1/\\eta_k$, unbounded at the first step ($\\eta_0=0$) and growing again over the linear decay; the design assumes this annealed shrinkage still lands on the mask that Eq. 3 at $\\lambda_1$ would give.",
+      "kind": "implicit",
+      "evidence": "implicit: Alg. 1 line 5 ($W_{k+1}\\leftarrow\\arg\\min_W \\frac12\\|W-V\\|^2+\\lambda_1\\mathrm{Reg}_{2:4}(W)$) omits the $\\eta_k$ factor of a proximal-gradient step on Eq. 3 ($\\mathrm{prox}_{\\eta_k\\lambda_1\\mathrm{Reg}_{2:4}}$), so even at a constant $\\eta$ a fixed point is critical for $\\mathcal L+(\\lambda_1/\\eta)\\mathrm{Reg}_{2:4}$, not for Eq. 3; code.py states 'lambda1 is NOT multiplied by the learning rate' and its warmup-linear schedule starts at lr 0.",
+      "consequence": "During the low-lr warmup and the tail of the decay each step is close to pure cubic shrinkage of the current magnitudes, pulling the mask toward the in-group top-2 by magnitude, and a $\\lambda_1$ tuned for one lr schedule or step count means a different penalty under another."
+    },
+    {
+      "label": "Adam steps replace the gradient oracle",
+      "text": "Alg. 1 is analysed with an unbiased stochastic gradient and the plain step $V=W_k-\\eta_k g_k$, but the design runs AdamW (lr $10^{-4}$, warmup 0.1, global clip 1) on single 512-token chunks, which the paper treats as interchangeable (\"SGD (or Adam) update\"); the rescaled, clipped steps must still let the proximal shrinkage separate the top two magnitudes of each group.",
+      "kind": "explicit",
+      "evidence": "Stochastic gradient oracle $\\mathcal{G}$ that takes $w$ and outputs $g$ such that $\\mathbb{E}[g] = \\nabla \\mathcal{L}(w)$.",
+      "consequence": "If Adam's per-coordinate rescaling or the clipping distorts the balance between loss gradient and penalty, the convergence guarantee is void and groups either stay dense until the final projection or commit early to the wrong pair.",
+      "tree_id": "Q668"
+    },
+    {
+      "label": "One pass over 400 chunks suffices",
+      "text": "The whole search is one epoch of $T_s=400$ single-sequence steps; in the port these are 512-token chunks, four per window, cut from 128 mid-document C4 windows rather than 400 C4 documents read from their start, and this correlated stream is presumed to carry enough signal to rank the weights of every group in every layer.",
+      "kind": "explicit",
+      "evidence": "Our method enables effective semi-structured mask selection with only hundreds of samples.",
+      "consequence": "If 400 noisy single-sequence steps carry too little signal, the mask is decided mostly by the penalty's shrinkage of the initial magnitudes and the gain over Wanda or magnitude pruning shrinks; the paper's own numbers still improve from 100 to 400 samples.",
+      "tree_id": "R634"
+    },
+    {
+      "label": "bf16 weights register the small updates",
+      "text": "The port, like the released code, keeps all parameters and Adam states in pure bf16 with no fp32 master copy and writes the prox result in place; an AdamW step of at most about $10^{-4}$ is about one bf16 spacing ($\\approx 6\\times10^{-5}$ at $|w|=0.01$), so the design assumes these per-step changes, from the loss and from the penalty, accumulate rather than round away.",
+      "kind": "implicit",
+      "evidence": "implicit: the chain's Adam update and prox write straight into bf16 linear weights (I34: 'all parameters and AdamW states in bf16'; code.py casts parameters to bfloat16, then runs opt.step() and prox_op in place), and code.py's DEVIATIONS 3 records 'lr 1e-4 against a bf16 spacing of about 6e-5 at |w| = 0.01'; the paper never mentions precision.",
+      "consequence": "If most loss-driven updates round to zero during warmup, during the decay or for larger weights, the end-to-end signal never reaches the weights and the learned support is mostly the penalty's shrinkage of the initial magnitudes, so the gain over magnitude pruning shrinks."
+    },
+    {
+      "label": "EnumALM returns the proximal minimiser",
+      "text": "Thm. 1 takes the 3-sparse and dense candidates as minimisers of $g_3$, $g_4$ over the region where their Hessian is PSD, but ALM is only proved to reach some critical point (Prop. 3) and never enforces that region; the design assumes the enumeration still returns the global proximal minimiser, although the port starts the sweeps from $w=0$ in reverse order rather than from $z$ as analysed.",
+      "kind": "explicit",
+      "evidence": "if Algorithm~\\ref{alg:enumALM} returns the correct solution (they do in all our experiments!)",
+      "consequence": "If a sweep stops at a wrong critical point, the 2-sparse candidate can win wrongly and commit a group early, or the wrong coordinates shrink, so the learned mask drifts from what the objective asks for.",
+      "tree_id": "Q667"
+    },
+    {
+      "label": "Magnitude rounding of last iterate is safe",
+      "text": "After $T_s$ steps the iterate need not be exactly 2:4 sparse; the solver keeps the two largest $|\\tilde w|$ per group and resets them to $W_0$, assuming that groups still holding three or four nonzeros have ordered their magnitudes so that this rounding matches what further proximal steps would have chosen.",
+      "kind": "explicit",
+      "evidence": "we simply project the solution $W_k$ to a 2:4-sparse solution basing on magnitude and snap the surviving weights to $W_0$",
+      "consequence": "If many groups are still dense with close magnitudes when the run ends, the rounding is plain magnitude pruning for those groups and the end-to-end signal is lost there."
+    }
+  ],
+  "review": {
+    "dropped": [],
+    "added": [
+      "Prox penalty not scaled by step size (solution, implicit) — accepted: Alg. 1 line 5 (arxiv_text.tex l. 198) is $\\arg\\min_W\\frac12\\|W-V\\|^2+\\lambda_1\\mathrm{Reg}_{2:4}(W)$ with the bare $\\lambda_1$ while $V$ uses $\\eta_k$; code.py's header says 'lambda1 is NOT multiplied by the learning rate' and its HF-style schedule gives step 0 lr 0. Distinct from the Adam and Llama-2-transfer items (it is in Alg. 1 itself).",
+      "bf16 weights register the small updates (solution, implicit) — accepted: code.py casts every parameter to bfloat16 and runs AdamW and prox_op in place with no fp32 copy (I34 specifics say the same), DEVIATIONS 3 records lr 1e-4 against a 6e-5 bf16 spacing at |w| = 0.01 (checked: $2^{-14}\\approx6.1\\times10^{-5}$); grep finds no bf16/bfloat/precision in the paper, hence implicit."
+    ],
+    "relabelled": [
+      "Penalised relaxation faithful at finite penalties — reworded (skeptic right): evidence is now l. 157 'induces \\emph{exact} 2:4-sparsity even if $\\lambda$ is not tending to $\\infty$' instead of the $\\lambda_1,\\lambda_2\\to\\infty$ equivalence (l. 175), which says the opposite; $\\lambda_2\\mathrm{Reg}_{W_0}$ removed because $\\lambda_2=0$ here (the drift item carries it); per-model $\\lambda_1$ range removed (now in the Llama-2 transfer item). P640 kept.",
+      "Mask learned on drifted weights transfers — reworded (skeptic right): the ~20 % is the relative norm gap of the retained weights with the mask applied (l. 487, 515), not drift of all parameters; training embeddings, norms and LM head comes from the released code and port (chain paper_vs_code, code.py header), not the paper, and the text now keeps the two apart. Plateau evidence kept (Table reg_2 includes $\\lambda_2=0$ as its best column). P641 kept.",
+      "Critical point of relaxed loss suffices -> Soft-penalty run escapes poor local masks — skeptic right: Prop. 4's conditions (l. 316) only give asymptotic convergence of Alg. 1 as written and do not state the assumption; evidence is now the l. 204 'wiggling room' sentence, and the text says Prop. 4 does not cover the Adam / ALM-from-0 / unscaled-$\\lambda_1$ / 400-step run. Q666 kept.",
+      "Penalty strength tuned per model -> Llama-2-7B λ1 and lr transfer — skeptic right: code.py runs LAMBDA1 = 0.25, LR = 1e-4 (Llama-2-7b row of the config table, l. 739) on llama-7b (results/ProxSparse__llama-7b...json), and DEVIATIONS 2 calls this the main risk; ranges 0.2–25 and 5e-5–1e-4 checked (l. 735–741); test-metric selection supported: Table reg_1's OpenLlama optimum ($\\lambda_1=1$, 9.91, l. 472) is the Table 1 entry (l. 371). Balance quote kept, explicit.",
+      "EnumALM returns the proximal minimiser — label kept; the text adds the skeptic's optional point, checked in Thm. 1 (l. 222–242): the 3-sparse and dense candidates are minimisers over the PSD-Hessian region, which ALM (Prop. 3, critical point only) never enforces; the consequence now names the wrong early 2-sparse win.",
+      "Cubic penalty shrinks by in-group magnitude / Uniform 2:4 in every linear layer / One pass over 400 chunks suffices — labels kept, text tightened per the skeptic's keep notes: Prop. 1's 'zero iff 2:4' fact dropped (proven, not assumed); hardware anchored to l. 845 ('only supports the 2:4 sparsity pattern'); port slicing made explicit (4 chunks per window from 128 mid-document windows, code.py DEVIATIONS 1)."
+    ]
+  }
+}

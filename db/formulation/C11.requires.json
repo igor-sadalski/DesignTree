@@ -1,0 +1,101 @@
+{
+  "id": "C11",
+  "short": "GBLM-Pruner",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "none",
+    "what": "No gradient-based training: one backward pass per calibration window on the frozen dense model is used only to read off per-weight gradient magnitudes (the weights are never updated); no retraining, no weight update, no mask learning.",
+    "evidence": "functions without any subsequent retraining or weight updates to maintain its simplicity as other counterparts"
+  },
+  "quantities": [
+    {
+      "tag": "hessian-inverse",
+      "where": "formulation",
+      "detail": "The closed-form single-removal solution (Eq. 7) is written with $(H^{-1})_{mm}$ and $g^\\top H^{-1}$; under the diagonal assumption they reduce to $\\|x_m\\|_2^{-2}$ and cancel in the gradient term, so no inverse is ever computed. An appendix ablation applies SparseGPT's OBS weight update on top of the mask (inverse-Hessian solves) and finds no gain; not part of the method, not ported.",
+      "cost": "expensive",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "$-\\frac{{w}_{m} g_m\\left(\\textbf{H}^{-1}\\right)_{m m}}{\\left(\\textbf{H}^{-1}\\right)_{m m}}={w}_{m}(-{g}_{m})$ ... We implemented the OBS weight update using the efficient approach proposed by SparseGPT"
+    },
+    {
+      "tag": "gradients",
+      "where": "both",
+      "detail": "Per-window first-order gradients $G_k^{(n)}=\\nabla_{W_k}\\mathcal L_{c_n}(\\theta)$ of the causal-LM loss w.r.t. every decoder linear weight on the DENSE fp16 model: 128 separate forward+backward passes (batch 1, because the score needs the per-sample norm $\\|G[:,i,j]\\|_p$, not the accumulated gradient), each gradient scaled by $\\alpha=100$ and folded into a model-sized $\\ell_1$ accumulator in fp16 ($\\ell_2$ variant in fp32). One-off pass before pruning, not sequential: whole model resident with autograd (gradient checkpointing; 6 B per weight of accumulators, 39 GB for LLaMA-7B, or CPU accumulation as in the official script), ~10 min on one H100 for 7B. In the formulation (Eq. 6) $g=\\partial E/\\partial w$ is the batch-mean loss gradient, which the paper's ablation calls 'gradient accumulation' and finds worst; only afterwards does it identify $g_m$ with the per-sample $\\ell_p$ norm, so a harness that exposes only one batched gradient cannot run this design.",
+      "cost": "moderate",
+      "scope": "whole model",
+      "chain_uses": true,
+      "evidence": "The gradients are computed with language modeling on the input sequence as the objective function. This represents the pretraining objective of the language models"
+    },
+    {
+      "tag": "model-evaluation-loop",
+      "where": "solution",
+      "detail": "Choosing the gradient scale $\\alpha$ (part of the method: 'The $\\alpha$ is chosen using a held-out validation set'): the paper prunes LLaMA-2-7B once per candidate (9 values, $10^{-3}$ to $10^{5}$) and evaluates the pruned model's perplexity each time; a small grid, not a search. The dense gradient pass is reused across the grid (only $\\alpha$ changes); each candidate needs one sequential Wanda-style pruning plus one perplexity evaluation. Our port fixes $\\alpha=100$ (the gradient file is already scaled) and never evaluates inside the method.",
+      "cost": "moderate",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "We vary the scaling factor and examine how the LLaMA-2-7B pruned model perplexity changes. For a scaling factor is equal to 100, we get the best perplexity."
+    },
+    {
+      "tag": "gram-hessian",
+      "where": "formulation",
+      "detail": "Appears only in the OBS analysis (Eq. 6-8): the layer-wise Hessian $H=2X^\\top X$ is introduced and at once restricted to its diagonal $2\\,\\mathrm{diag}(\\|x_j\\|_2^2)$, which is exactly the activation-norm statistic below; the full Gram matrix is never formed by the method or by our port.",
+      "cost": "moderate",
+      "scope": "per layer",
+      "chain_uses": false,
+      "evidence": "This approach results in a closed-form solution for the Hessian, as expressed in Equation $\\textbf{H} = 2 {X}^{\\top} {X}$. ... we restrict our focus to the diagonal elements of the Hessian matrix"
+    },
+    {
+      "tag": "forward-activations",
+      "where": "both",
+      "detail": "One calibration forward pass per decoder block to capture the inputs $X$ of every nn.Linear in the block (128 windows x 2048 tokens), used only to form the per-input-channel norms; activations are consumed on the fly by a forward hook, never stored.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "requires calibration data for the computation of gradients and activations. Following previous works ... we use 128 sequences with 2048-tokens randomly sampled from the first shard of the C4"
+    },
+    {
+      "tag": "activation-norms",
+      "where": "both",
+      "detail": "Wanda's statistic per input channel $j$ of each linear layer: $\\|X_{:,j}\\|_2$, in our port the root of the mean over 128 windows of the token-summed squares (fp32, scaler_row); in the formulation it is the diagonal of the layer Hessian, $(H^{-1})_{mm}^{-1}=2\\|x_m\\|_2^2$.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "$\\left|\\textbf W[i,j]\\right|\\cdot \\left\\| \\textbf X[:,j]\\right\\|_2$"
+    },
+    {
+      "tag": "sequential-propagation",
+      "where": "solution",
+      "detail": "Decoder blocks are pruned in order; the inputs of block $b$ come from the calibration windows pushed through the already pruned blocks $1..b-1$ (two forwards per block: one dense for the statistics, one pruned for the next block's inputs). Only the activation pass is sequential; the gradient pass is a separate dense pass. The paper's Algorithm 1 reads a single activation matrix $X$ and does not state this; it is the released code's (Wanda's) loop.",
+      "cost": "cheap",
+      "scope": "per block",
+      "chain_uses": true,
+      "evidence": "code: score (stats[\"sqnorm\"] collected sequentially; official lib/prune.py prune_gblm lines 305-308)"
+    },
+    {
+      "tag": "extra-data",
+      "where": "solution",
+      "detail": "A held-out validation set (unlabelled text for perplexity, beyond the 128 C4 calibration windows; the paper does not name it) is used only by the $\\alpha$ grid (model-evaluation-loop); our port fixes $\\alpha=100$ and needs none.",
+      "cost": "cheap",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "The $\\alpha$ is chosen using a held-out validation set."
+    }
+  ],
+  "data": {
+    "calibration": "128 x 2048-token C4 train windows (first shard, seed 0), used twice: once for the dense-model gradient pass (one backward per window) and once for the sequential activation pass; our chain uses the same 128 windows, gradients from harness/grads.py (grad_l1, scale 100)",
+    "beyond_calibration": "a held-out validation set (unnamed in the paper) used only to select the gradient scale alpha = 100 (paper only; our port fixes alpha and needs no extra data)"
+  },
+  "harness_summary": "A harness must run one forward+backward pass per calibration window on the frozen dense model (whole model with autograd, model-sized fp16 accumulators) to get per-weight l1 gradient magnitudes scaled by 100, then the Wanda loop: a sequential per-block calibration forward giving per-input-channel activation norms, the closed-form score $|W_{ij}|(\\|X_{:,j}\\|_2+\\|G_{:,i,j}\\|_1)$ and a per-row lowest-k mask; no Hessian, no inverse, no weight update, no training.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "hessian-inverse — moved to the front: it is the only 'expensive' entry, and the brief lists quantities most expensive first. Tag, where=formulation, chain_uses=false and the evidence are unchanged; the Eq. 10 fragment and the OBS-update appendix sentence are verbatim (lines 139 and 460).",
+      "gradients — detail: the last sentence now says that Eq. 6's $g=\\partial E/\\partial w$ is the batch-mean gradient, which the ablation calls 'gradient accumulation' and finds worst (line 269), and that $g_m$ is identified with the per-sample $\\ell_p$ norm only afterwards (line 153), so a harness needs per-window gradients. Cost, scope, where and chain_uses are kept, and they match gradient_computation.py (batch 1, scale 100, fp16 l1 / fp32 l2 accumulators, AdamW built but step() never called).",
+      "model-evaluation-loop — kept (the selection of $\\alpha$ is in the method text, line 96, and the 9-value grid is in tab:scale_factor). The detail now notes that the gradient pass is reused across the grid.",
+      "sequential-propagation — the evidence is now the cleaner code form that names the official loop (lib/prune.py lines 305-308: outs[j] = layer(inps[j] ...); inps, outs = outs, inps, checked). The paper text never states the sequential loop.",
+      "extra-data — the ViT/ImageNet-1k sentence is removed from the detail and from data.beyond_calibration. The 4,096 ImageNet images (line 380) are the calibration set of another model family, not data beyond calibration for this LLM design. The detail now says the held-out set serves only the $\\alpha$ grid, and our port needs none."
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "id": "C21",
+  "short": "DLP",
+  "author": "claude-harness",
+  "source": "papers/DLP/arxiv_text.tex, Sec. 3.1 Problem Definition (Eq. 1), Sec. 3.3-3.4 (Eq. 5-6, Algorithm 1)",
+  "formulation": {
+    "stated": "explicit",
+    "summary": "States the usual layer-wise reconstruction (least squares of layer outputs at a given pruning ratio); DLP's own contribution, choosing non-uniform per-layer ratios from relative layer importance, is not cast as an optimisation problem.",
+    "quote": "Specifically, for each layer l, the goal is to determine target weights W_l that achieve a predefined pruning ratio R while minimizing the squared error.",
+    "problem": "$\\min_{\\hat W^{\\ell}}\\ \\|W^{\\ell}X^{\\ell}-\\hat W^{\\ell}X^{\\ell}\\|_2^2 \\;\\text{s.t.}\\; \\hat W^{\\ell}$ has pruning ratio $R_\\ell$",
+    "problem_source": {
+      "status": "assembled",
+      "equation": "Eq. 1 (\\label{eq1}, Sec. 3.1 Problem Definition)",
+      "paper_latex": "\\operatorname{argmin}_{\\hat{\\mathbf{w}}^l}\\left\\|\\mathbf{W}^l \\mathbf{X}^l-\\hat{\\mathbf{W}}^l \\mathbf{X}^l\\right\\|_2^2",
+      "renamed": "\\mathbf{W}^l -> W^{\\ell}, \\mathbf{X}^l -> X^{\\ell}, \\hat{\\mathbf{W}}^l -> \\hat W^{\\ell} (the paper's argmin subscript is lower-case \\hat{\\mathbf{w}}^l), \\operatorname{argmin} -> \\min",
+      "differences": "Objective is Eq. 1 up to renaming (argmin -> min). The constraint 'hat W^ell has pruning ratio R_ell' is not part of Eq. 1: it comes from the sentence before Eq. 1 ('determine target weights \\hat{\\mathbf{W}}_l that achieve a predefined pruning ratio R'), where the ratio is a single R. Our one-liner writes a per-layer ratio R_ell, which the paper only introduces in Sec. 3.3-3.4 (RID, Eq. 5-6: layer importance mapped to non-uniform layer sparsity rates); the paper never writes the per-layer-ratio problem as one equation.",
+      "checked_by": "claude-harness-eqsrc-verified",
+      "when": "2026-11-30"
+    },
+    "variables": "per-layer sparsity ratios $R_\\ell$ (DLP's contribution), then a per-row mask from the base method (Wanda here); no weight update",
+    "objective": "squared error of the layer outputs (Eq. 1); the allocation itself follows the principle that more important layers get lower sparsity, with no objective",
+    "constraints": "Eq. 1 uses a predefined ratio $R$; DLP sets $R_\\ell\\in[R-\\alpha,R+\\alpha]$ with mean $R$; per-output-row pruning inside a layer",
+    "scope": "whole model (allocation) + per row (mask)",
+    "problem_class": "sparsity allocation across layers",
+    "symbols": "$\\ell$: layer (decoder block); $R$: target sparsity; $R_\\ell$: layer sparsity; $\\alpha$: deflation scale; $A^{\\ell}_{ij}=|W^{\\ell}_{ij}|\\,\\|X^{\\ell}_j\\|_2$: Wanda scores; $S^{\\ell}$, $I^{\\ell}$: layer unimportance / importance"
+  },
+  "solution": {
+    "summary": "Measures each layer's unimportance as the median of its Wanda scores, converts it to relative importance, maps importance linearly to sparsities in $[R-\\alpha,R+\\alpha]$ with mean $R$, then prunes every layer with Wanda at its ratio.",
+    "quote": "This approach adaptively determines the relative importance of each layer by integrating model weights with input activation information, assigning pruning rates accordingly.",
+    "solver_class": "sparsity allocation + closed-form score + top-k",
+    "steps": [
+      "Dense pass: Wanda scores $A^{\\ell}_{ij}=|W^{\\ell}_{ij}|\\,\\|X^{\\ell}_j\\|_2$ for every linear layer.",
+      "Unimportance $S^{\\ell}=\\mathrm{median}(A^{\\ell})$; importance $I^{\\ell}=1-S^{\\ell}/\\sum_k S^k$.",
+      "Min-max scale $I$ to $d_\\ell\\in[0,2\\alpha]$; set $R_\\ell=R+\\bar d-d_\\ell$ (mean $R$).",
+      "Prune sequentially with Wanda at ratio $R_\\ell$, per output row."
+    ],
+    "exactness": "heuristic",
+    "gap": "The ratio map from median scores is hand-designed and tuned via $\\alpha$, not derived from Eq. 1; Wanda's per-row top-k does not minimise Eq. 1 either."
+  },
+  "note": "Paper terminology: its 'layer' is the decoder layer and its 'Transformer block' one of the seven linear projections; the appendix (Per-Block vs. Per-Layer) assigns one ratio per decoder layer, which the chain does (median over the flattened Wanda scores of the 7 linears, as the released ratio files). Base method = Wanda.",
+  "verified": {
+    "by": "claude-harness-verify",
+    "when": "2026-11-30",
+    "changes": [
+      "formulation.quote: replaced the generic 'decompose the task into layerwise subproblems' sentence by the Sec. 3.1 sentence that states Eq. 1 (predefined ratio R, minimise squared error)",
+      "note: the appendix is not ambiguous; paper's 'layer' = decoder layer, 'Transformer block' = linear projection, one ratio per decoder layer as in the chain"
+    ]
+  }
+}

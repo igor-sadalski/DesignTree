@@ -1,0 +1,66 @@
+{
+ "id": "C72",
+ "short": "NoWag",
+ "status": "final",
+ "author": "claude-harness",
+ "training": {
+  "level": "none",
+  "what": "no gradient-based training: a closed-form score on the column-then-row normalised weight plus one matrix-wide (or per N:M group) threshold, kept weights unchanged ($\\hat W = W \\odot M$); the paper's blockwise Adam finetuning (lr $10^{-4}$, 128 RedPajama samples, 32 held out; codebooks, normalisation vectors, RMSNorm weights and a zero-initialised bias per linear) is applied only to the NoWag-VQ quantised models, never to NoWag-P, whose pruning results are one-shot.",
+  "evidence": "This method is weight update free, less dependent on calibration data, and features a novel normalization technique that benefits both pruning and quantization."
+ },
+ "quantities": [
+  {
+   "tag": "forward-activations",
+   "where": "both",
+   "detail": "One calibration forward pass of the UNCOMPRESSED model with a hook on every decoder nn.Linear that sees its input $X$ (paper: 128 RedPajama windows at native length; official generate_hessians.py runs the dense model once and saves one hessianDiag vector per linear, then NoWag.py compresses every layer independently in parallel worker processes; our port: the harness seq_loop with dense_stream=True runs each still-dense block on the dense model's block inputs with core.Stats hooks, code: dense_sqnorm). The linear inputs $X$ are consumed on the fly by hooks. Our port's seq_loop(dense_stream=True) keeps the dense stream's block inputs/outputs in pinned host memory (two 128 x 2048 x 4096 fp16 buffers, about 2.1 GB each on LLaMA-7B, plus a transient third one for the discarded output of L['run'] inside dense_sqnorm) and also carries an unused pruned stream, so it runs every block 4 times (pruned stream with statistics hooks, dense stream, dense stream again inside dense_sqnorm, pruned recompute) where the official code runs one dense pass. Still cheap. No pruned-stream dependence: statistics come only from the dense model, so the per-layer compressions are independent and parallelisable (no sequential-propagation).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "we sample $n$ sequences of length $l$ from a calibration dataset and collect the corresponding activation samples"
+  },
+  {
+   "tag": "activation-norms",
+   "where": "both",
+   "detail": "Per linear layer one fp32 vector of length $d_{in}$: the squared $\\ell_2$ norm of every input channel over all calibration tokens, $H_j = \\|X_j\\|_2^2$, the diagonal of the sample Hessian (official code: running mean $\\frac{2}{n_{tok}}\\sum_t x_{tj}^2$ over tokens; our port: a separate core.Stats sqnorm on the dense stream (code: dense_sqnorm; the seq_loop's own pruned-stream stats['sqnorm'] is computed but unused) = mean over windows of the sum over tokens, the same vector up to one constant per layer, which leaves the matrix-wide ranking unchanged). Multiplied element-wise into $\\bar W_{ij}^2$ to give the score $S_{ij} = \\bar W_{ij}^2 \\|X_j\\|_2^2$ (code: importance). The paper notes that this second moment 'can be calculated without a backwards pass' (subsection 'Comparisons with Other Compression Algorithms', Quantization paragraph).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "$\\|X_{j}\\|_{2}^2$ acts as a weighting term that prioritizes important elements of $W$"
+  },
+  {
+   "tag": "other",
+   "where": "both",
+   "detail": "Weight-only sequential normalisation (Alg. 1) and the mask selection, once per linear layer on an fp32 copy of $W$: column $\\ell_2$ norms $r^{(1)}_j = \\|W_{:,j}\\|_2$ ($d_{in}$ values), the column-normalised $W' = W / (r^{(1)} + \\varepsilon)$, then row $\\ell_2$ norms of $W'$, $r^{(2)}_i = \\|W'_{i,:}\\|_2$ ($d_{out}$ values), and $\\bar W = W' / (r^{(2)} + \\varepsilon)$ with $\\varepsilon = 10^{-5}$ (code: normalize, EPS = 1e-5, NORM_P = 2; the paper's display equation omits the guard, Alg. 1 and the code add it to both norms). Two reductions and two broadcasts over $d_{out} \\times d_{in}$, no data needed. The vectors are discarded for pruning because NoWag-P stores $W \\odot M$ (Alg. 5 line 15); only NoWag-VQ keeps $r^{(1)}, r^{(2)}$ for the rescaled inference of Alg. 2. The fp32 score $S_{ij} = \\bar W_{ij}^2 \\|X_j\\|_2^2$ is then thresholded with ONE order statistic over all $d_{out} \\times d_{in}$ entries of the matrix (paper: quickselect, $\\mathcal O(d_{in} d_{out})$ average; official: argsort of the flattened matrix keeping int(0.5 numel); port: core.select_mask(S, s, 'layer') = stable argsort of the flattened scores, int(numel * s) lowest zeroed in the fp16 weight in place), or for N:M the lowest prune_n of every prune_m consecutive inputs of a row (torch.topk; Alg. 5 lines 6-14). This is a per-matrix group, not per row as in Wanda. Workspace: fp32 S (about 180 MB for a 4096 x 11008 MLP weight) plus int64 sort indices (about 360 MB).",
+   "cost": "cheap",
+   "scope": "per layer",
+   "chain_uses": true,
+   "evidence": "Compute column norms: $r^{(1)}_j = \\sqrt{\\sum_{i=1}^{d_{\\text{out}}} W_{ij}^2}$ for $j \\in [1, d_{\\text{in}}]$"
+  },
+  {
+   "tag": "extra-data",
+   "where": "solution",
+   "detail": "Paper-only: the calibration set is 128 RedPajama-1T windows at the model's native sequence length (4096 tokens for Llama-2, 8192 for Llama-3; seed 0 in the official compress.yaml), i.e. 2-4x the tokens of the usual 128 x 2048 windows, used for both pruning and quantization. Our port uses the harness's 128 x 2048-token C4 train windows (code DEVIATIONS 1); the paper's calibration-dataset ablation (NoWag-VQ only, 128 samples each) puts C4 against RedPajama within about 0 to 0.5 ppl.",
+   "cost": "cheap",
+   "scope": "whole model",
+   "chain_uses": false,
+   "evidence": "We use 128 samples at the model's native sequence length (4096 for the Llama 2 family and 8192 for the Llama 3 family) of the RedPajama 1T dataset"
+  }
+ ],
+ "data": {
+  "calibration": "128 RedPajama-1T samples at the native sequence length, 4096 tokens for Llama-2 and 8192 for Llama-3, seed 0 (paper Sec. 5 + official compress.yaml) / our chain: 128 random 2048-token C4 train windows, seed 0, dense stream",
+  "beyond_calibration": null
+ },
+ "harness_summary": "A harness needs one hooked forward pass of the DENSE model over the calibration windows that accumulates every decoder linear's input-channel squared l2 norms (no pruned-stream propagation, so layers can be scored independently and in parallel), weight-only column-then-row l2 norms with an eps guard to form the normalised matrix in fp32, the fp32 score bar W_ij^2 ||X_j||_2^2 and one matrix-wide order statistic (quickselect / sort over d_out x d_in scores, or top-N per M-group); no Gram matrix, inverse, gradient, SVD or training.",
+ "review": {
+  "dropped": [
+   "gram-hessian — the full $\\hat H = \\frac{1}{m}XX^\\top$ appears only in Eq. 2 under Related Works, as the objective of OTHER methods ('Many existing works ... aim to minimize'). NoWag's own objective Eq. 3 (the formulation record's problem), Alg. 5 and code.py (normalize / importance / dense_sqnorm) use only its diagonal $\\|X_j\\|_2^2$. Neither the formulation nor the solution needs the Gram, and the contrast with Gram-based methods stays in harness_summary.",
+   "other (matrix-wide mask selection) — a second 'other' entry for the generic top-k step, which adds no new statistic. Its facts (one comparison group per matrix, select_mask 'layer', fp32 score of about 180 MB) were re-verified against prune_core.select_mask and merged into the normalisation 'other' entry. The N:M citation is corrected from Alg. 5 lines 7-12 to 6-14."
+  ],
+  "added": [],
+  "changed": [
+   "forward-activations — 'never stored' was wrong for our port. seq_loop(dense_stream=True) keeps the dense block inputs/outputs in two pinned host buffers (ext_bench.seq_loop lines 119-121; about 2.1 GB each on LLaMA-7B), and dense_sqnorm's L['run'] adds a transient third one. Every block runs 4 times (pruned stream with hooks, dense stream, dense_sqnorm rerun, pruned recompute) against the official single dense pass. Cost is still cheap, and the 'no sequential-propagation' point is kept.",
+   "activation-norms — fixed the port pointer: the vector used is the separate dense-stream core.Stats sqnorm from dense_sqnorm, not seq_loop's pruned-stream stats['sqnorm'] (NEEDS=('sqnorm',), computed but unused). I did NOT accept the critique's request to delete the 'no backward pass' sentence, because the critique is wrong there: arxiv_text.tex line 169 says verbatim 'our weights are simply the second moment of the sample activations which can be calculated without a backwards pass' (subsection 'Comparisons with Other Compression Algorithms', Quantization paragraph). The critique's grep for 'backward' missed 'backwards'. The sentence now quotes this fragment and says where it is.",
+   "other (column-then-row normalisation) — W (.) M is Alg. 5 line 15, not 14 (in the rendered paper_text.txt, line 14 is 'end if'). The matrix-wide threshold from the dropped selection entry is merged in: one order statistic over all d_out x d_in scores, per-matrix not per-row grouping, N:M at Alg. 5 lines 6-14, fp32 S about 180 MB plus int64 sort indices about 360 MB for a 4096 x 11008 weight."
+  ]
+ }
+}

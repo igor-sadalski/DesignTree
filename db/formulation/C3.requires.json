@@ -1,0 +1,62 @@
+{
+  "id": "C3",
+  "short": "Magnitude",
+  "status": "final",
+  "author": "claude-harness",
+  "training": {
+    "level": "global",
+    "what": "The paper retrains the whole pruned network end-to-end on the full training set after each pruning step (AlexNet: 173 h on ImageNet at 1/100 of the initial learning rate, LeNet: 1/10 of the learning rate, five prune + retrain iterations for VGG-16; Sec. 3 also describes an alternating variant that freezes the CONV layers while retraining the FC layers and vice versa); the dense model itself comes from normal training; our port performs no gradient-based training at all (one-shot pruning, no retraining).",
+    "evidence": "After pruning, the whole network is retrained with $1/100$ of the original network's initial learning rate. It took 173 hours to retrain the pruned AlexNet."
+  },
+  "quantities": [
+    {
+      "tag": "global-training",
+      "where": "solution",
+      "detail": "End-to-end retraining of the pruned network (mask fixed, surviving weights kept, L2 regularisation, reduced dropout) on the full training set after every pruning step, repeated for several prune + retrain iterations (five for VGG-16); a variant retrains only the FC layers with CONV frozen and vice versa, still driven by the whole-model training loss. The paper calls this step critical and also presupposes the dense model was trained normally first. Not ported: our chain prunes once and never trains.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "This step is critical. If the pruned network is used without retraining, accuracy is significantly impacted. ... We used five iterations of pruning an retraining."
+    },
+    {
+      "tag": "model-evaluation-loop",
+      "where": "solution",
+      "detail": "Per-layer sensitivity sweep: each layer is pruned alone at several ratios and the full model's validation accuracy is re-evaluated each time; the resulting curves set each layer's threshold $\\tau_\\ell$ = quality parameter $\\times$ standard deviation of that layer's weights (smallest threshold for the most sensitive layer). Not ported: our chain uses one uniform sparsity $s$ in every linear layer.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "We used the sensitivity results to find each layer's threshold: for example, the smallest threshold was applied to the most sensitive layer, which is the first convolutional layer. ... The pruning threshold is chosen as a quality parameter multiplied by the standard deviation of a layer's weights."
+    },
+    {
+      "tag": "extra-data",
+      "where": "solution",
+      "detail": "The full labelled training set for retraining (ImageNet ILSVRC-2012 with 1.2M training examples, MNIST for LeNet) plus the validation set for the sensitivity sweep; for an LLM port this would mean a pretraining-scale corpus rather than 128 calibration windows. Not ported: our chain reads no data at all.",
+      "cost": "expensive",
+      "scope": "whole model",
+      "chain_uses": false,
+      "evidence": "We further examine the performance of pruning on the ImageNet ILSVRC-2012 dataset, which has 1.2M training examples and 50k validation examples."
+    },
+    {
+      "tag": "other",
+      "where": "both",
+      "detail": "Weight-only magnitude scores: $s_{ij} = |W_{ij}|$ for every weight of every decoder linear layer (fp16, in place) and one ascending sort of the flattened layer to read the threshold at index $\\lfloor s n_k \\rfloor$, then $W_{ij} \\leftarrow 0$ where $|W_{ij}| \\le \\tau_k$; the N:M variant takes the top-k of each block of $m$ columns instead. No calibration data, no forward pass, no gradients: the dense weights are the only input.",
+      "cost": "cheap",
+      "scope": "per layer",
+      "chain_uses": true,
+      "evidence": "All connections with weights below a threshold are removed from the network ... code: prune (W_metric = torch.abs(W); thresh = torch.sort(W_metric.flatten())[0][int(W.numel() * sparsity)]; mask = W_metric <= thresh; W[mask] = 0)"
+    }
+  ],
+  "data": {
+    "calibration": "none: the paper's threshold depends only on the layer's weights; our chain has CALIBRATION = False and reads no calibration windows",
+    "beyond_calibration": "paper only: the full labelled training set (ImageNet ILSVRC-2012, 1.2M examples; MNIST for LeNet) for retraining and the validation set for the per-layer sensitivity sweep; null for our port"
+  },
+  "harness_summary": "To run our port a harness needs only the dense weights: $|W_{ij}|$ and one sort per linear layer (no calibration data, forward pass, Hessian or gradient); the paper's full method additionally needs end-to-end retraining of the whole model on the full training set, repeated over prune + retrain iterations, and a per-layer accuracy sensitivity sweep to set thresholds, none of which our chain ports.",
+  "review": {
+    "dropped": [],
+    "added": [],
+    "changed": [
+      "global-training — detail and training.what now mention the paper's alternating variant ('we fix the parameters for CONV layers and only retrain the FC layers after pruning the FC layers, and vice versa', Sec. 3); level stays global because the headline AlexNet runs retrain 'the whole network' on the full training loss, as the skeptic noted.",
+      "other — code evidence rewritten to match code.py prune() line for line (mask = W_metric <= thresh; W[mask] = 0) instead of the docstring's condensed W[W_metric <= thresh] = 0; tag, cost, scope, where and chain_uses unchanged."
+    ]
+  }
+}

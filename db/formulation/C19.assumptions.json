@@ -1,0 +1,134 @@
+{
+  "id": "C19",
+  "short": "AutoPrune",
+  "status": "final",
+  "author": "claude-harness",
+  "formulation": [
+    {
+      "label": "Importance score decides the mask",
+      "text": "The decision variable is a closed-form per-weight score $I^{(p)}(W)$, and $\\mathrm{Prune}(W,I^{(p)},\\alpha)$ zeroes the lowest-scored fraction $\\alpha$, so the harm of removing a set of weights is assumed to follow the ranking of their individual scores.",
+      "kind": "explicit",
+      "evidence": "Each candidate algorithm induces an importance score function $I^{(p)}(W)$, which we evaluate by pruning the target model to sparsity $\\alpha$",
+      "consequence": "If importance is not separable into per-weight scores, the thresholded mask removes weights whose joint removal is harmful even though each one scores low."
+    },
+    {
+      "label": "Kept weights stay at dense values",
+      "text": "After thresholding, the surviving weights are left unchanged ($\\hat w_{ij}=w_{ij}$); the problem has no weight-update or reconstruction step that could compensate for the removed weights.",
+      "kind": "explicit",
+      "evidence": "without requiring weight updates or architecture-specific tuning",
+      "consequence": "Every pruning error propagates uncorrected, so a misranked weight costs the full output error that an OBS-style update (SparseGPT) would have partly absorbed."
+    },
+    {
+      "label": "WikiText-2 train perplexity is the goal",
+      "text": "The objective minimised over candidate metrics is the perplexity of pruned LLaMA-2-7B on the WikiText-2 training split, taken as a stand-in for the pruned model's quality on held-out text and downstream tasks.",
+      "kind": "explicit",
+      "evidence": "evaluated by the perplexity on the WikiText-2 training split",
+      "consequence": "The winning metric is selected on the corpus whose test split is the headline number, so its 0.06-0.14 PPL gains over Wanda at 50 % (on five of seven models; it is worse on LLaMA-1-65B, 4.71 vs 4.57, and LLaMA-2-70B, 4.00 vs 3.98) may partly be selection on WikiText-2 and do not carry cleanly to zero-shot accuracy, where on LLaMA-2-7B AutoPrune wins RTE, HellaSwag and ARC-e and Wanda wins BoolQ, WinoGrande, ARC-c and OBQA."
+    },
+    {
+      "label": "Calibration corpus matches the evaluated text",
+      "text": "The channel statistics $\\mu^{(1)}_j,\\mu^{(2)}_j$ come from 128 windows of 2048 tokens whose corpus the paper never names. The released script calibrates on the WikiText-2 training split, the same corpus as the search fitness and the reported test perplexity, so in-domain windows are treated as representative of the text the pruned model is judged on.",
+      "kind": "implicit",
+      "evidence": "implicit: App. B says only 'For the pruning process, we used a seqlen of 2048 and nsamples of 128'; the corpus appears only in the released code (scripts/prune_auto.sh '--dataset wikitext2', lib/data.py samples the windows from the WikiText-2 train split), while the Wanda and SparseGPT rows of Table 4 equal those papers' C4-calibrated values (Wanda 7.26 on LLaMA-7B, 6.42 on LLaMA-2-7B)",
+      "consequence": "With C4 calibration (our benchmark run) the frozen score gives 7.255 WikiText-2 perplexity on LLaMA-7B at 50 %, level with Wanda's 7.259 on the same harness, so the paper's 7.12 vs 7.26 may reflect in-domain calibration (and windows shared with the search fitness) rather than a better score.",
+      "tree_id": "P1"
+    },
+    {
+      "label": "Uniform sparsity, layers pruned independently",
+      "text": "$\\mathrm{Prune}(W, I^{(p)}, \\alpha)$ thresholds every linear layer on its own at the same sparsity $\\alpha$; the model has no sparsity allocation and no coupling between layers (SDSA is not part of C19).",
+      "kind": "explicit",
+      "evidence": "we use ``uniform\" as the sample method used in previous methods (e.g., Wanda)",
+      "consequence": "The paper itself attributes the outlier value issue to uniform sparsity, and uniform AutoPrune loses to its own SDSA-allocated version (9.63 vs 9.42 on LLaMA-1-7B at 60 %, Table 3; 111.98 vs 79.94 on LLaMA-7B and 127.92 vs 95.19 on LLaMA-2-7B at 70 % with $M=1.8$, tab:hyperm), so highly skewed layers are over-pruned at high sparsity.",
+      "tree_id": "Q1"
+    },
+    {
+      "label": "Output rows are the comparison group",
+      "text": "Each output row loses exactly $\\lfloor s\\,d_{in}\\rfloor$ weights, so scores are compared only within a row, never across rows or layers; the grouping is taken over from Wanda without being stated.",
+      "kind": "implicit",
+      "evidence": "implicit: D19 zeroes the $\\lfloor s\\,d_{in}\\rfloor$ lowest scores in each row $i$; the paper only says its settings are 'essentially identical to Wanda's', whose comparison group is the output row",
+      "consequence": "If output rows differ in importance, every row is forced to the same sparsity, wasting budget on unimportant rows and over-pruning important ones; it also turns the row-$\\ell_1$ normaliser in the score into a per-row constant.",
+      "tree_id": "Q7"
+    },
+    {
+      "label": "Weights and input activations suffice",
+      "text": "A weight's importance is computed from $|w_{ij}|$ and the per-channel token averages $\\mu^{(1)}_j,\\mu^{(2)}_j$ of its layer's input only, i.e. at most the diagonal of $XX^\\top$; no off-diagonal Gram or curvature term enters the score.",
+      "kind": "explicit",
+      "evidence": "we can leverage some statistical or theoretical properties of model weights or activations as an effective metric to obtain the importance of each weight",
+      "consequence": "Correlations among input channels, which the off-diagonal of $XX^\\top$ captures, are ignored, so correlated channels are double-counted and jointly redundant weights are all kept or all pruned.",
+      "tree_id": "Q6"
+    }
+  ],
+  "solution": [
+    {
+      "label": "Square-root activation factor ranks weights better",
+      "text": "The frozen score replaces Wanda's $\\|X_{j,:}\\|_2$ by $\\sqrt{\\mu^{(1)}_j+\\mu^{(2)}_j}$ (mean absolute plus root-mean-square activation), which grows only like the square root of the channel's scale, while the error-minimising factor under the diagonal surrogate is $\\|X_{j,:}\\|_2$. The design assumes that this softened factor, much like RIA's exponent $a=1/2$ (C9), ranks weights better for the real loss than the output-reconstruction error does.",
+      "kind": "implicit",
+      "evidence": "implicit: Table 2 (tab:review_zc) prints the discovered score, but the paper never argues why its activation factor should beat Wanda's $\\|X_j\\|_2$; in the executed rule (D19, I19) $\\mu^{(1)}_j\\le\\mu^{(2)}_j$ and both scale linearly with the channel, so the factor scales like its square root",
+      "consequence": "If the softening does not help, weights with modest $|w_{ij}|$ on high-activation channels, which Wanda would keep, are pruned for nothing; on our C4-calibrated LLaMA-7B 50 % run the score gives 7.255 vs Wanda's 7.259 on the same harness, so no gain shows.",
+      "tree_id": "Q215"
+    },
+    {
+      "label": "Metric found once transfers everywhere",
+      "text": "The score is searched once on LLaMA-2-7B at 50 % unstructured sparsity and then frozen for every model size, family, sparsity (60 %, 2:4, 4:8) and task; the solver assumes the argmin at that one operating point stays near-optimal elsewhere.",
+      "kind": "explicit",
+      "evidence": "The discovered pruning rule is then directly transferred to other model families, sparsity ratios, and downstream tasks without re-running the search for each setting.",
+      "consequence": "Away from the search point the frozen rule can lose its edge: at 50 % it trails SparseGPT and Wanda on LLaMA-1-65B (4.71 vs 4.57) and LLaMA-2-70B (4.00 vs 3.98) and SparseGPT on Pythia-12B (11.13 vs 11.02), and at 70 % with uniform allocation on LLaMA-7B the paper's own run gives 111.98 (tab:hyperm) against Wanda's 85.77 (Table 7)."
+    },
+    {
+      "label": "GPT-4o's prior contains good pruning rules",
+      "text": "Candidate metrics come only from GPT-4o's prompted output, so a good solution of the argmin must already be expressible from the LLM's latent knowledge. The Stage 3 prompt's worked example, \\\"$Importance(W, X) = |W| * ||f(X)||$\\\", also anchors the candidates to Wanda's product form.",
+      "kind": "explicit",
+      "evidence": "LLMs possess vast, latent knowledge of network principles.",
+      "consequence": "If the prior and the prompt's template lack the right structure, branching cannot reach it and the search re-discovers known rules: the winner, a row-$\\ell_1$-normalised $|W_{ij}|$ times an activation factor of order $\\|X_j\\|^{1/2}$, is essentially RIA's score (C9) without its column term, a method the paper does not cite."
+    },
+    {
+      "label": "Lowest of ~625 perplexities is signal",
+      "text": "Four stages with $k=5$ temperature branches give about 625 candidates, each scored by a single WikiText-2-train perplexity; the solver assumes the minimum of these single evaluations marks a genuinely better metric rather than selection noise or a lucky draw.",
+      "kind": "implicit",
+      "evidence": "implicit: App. B ranks ~625 candidates by one WikiText-2-train perplexity each, using the same 128 calibration windows, and keeps the minimum with no repeat or held-out check",
+      "consequence": "If differences of 0.01-0.04 PPL are noise, the argmin is a lucky draw: tab:branches gives 6.25 with 5 branches and 6.29 with 10 on LLaMA-2-7B (against the 6.28 headline at $k=5$) and 7.12, 7.12, 7.09 for 3, 5, 10 branches on LLaMA-1-7B, so more search does not reliably help."
+    },
+    {
+      "label": "Dense activations stand in for pruned inputs",
+      "text": "All layers' $\\mu^{(1)}_j$ and $\\mu^{(2)}_j$ are collected in one forward pass of the dense model before any layer is pruned, so later layers are scored on inputs they will not see once earlier layers are sparse.",
+      "kind": "implicit",
+      "evidence": "implicit: I19/code.py gather every layer's activation statistics in a single dense forward pass and prune afterwards; App. B instead speaks of a 'sequential weight update', so the paper never states that dense inputs suffice",
+      "consequence": "At higher sparsity the pruned early layers shift downstream activations, so the dense-computed channel factors misrank weights in later layers."
+    },
+    {
+      "label": "128 calibration windows give stable statistics",
+      "text": "The channel factors are estimated from 128 sequences of 2048 tokens; the solver assumes this count is enough for the mean-absolute and RMS statistics, and hence the mask, to have converged.",
+      "kind": "explicit",
+      "evidence": "our method is non-sensitive to calibration samples, showing strong stability to calibration samples",
+      "consequence": "If the statistics had not converged, the mask would change with the draw; Table 8 (7.10-7.12 for 16-2048 samples on LLaMA-1-7B) and Table 10 (7.11-7.15 for 1-2048 on LLaMA-7B, 6.28-6.33 on LLaMA-2-7B) support convergence in the count, but neither ablation varies the seed or the corpus."
+    },
+    {
+      "label": "Printed formula equals the executed fp16 rule",
+      "text": "The paper presents Table 2's $\\sqrt{\\|X_{:j}\\|_1+\\|X_{:j}\\|_2^2}$ as the discovered rule, but the search ranked, and the chain runs, the code's $\\sqrt{\\mathrm{mean}|x|+\\mathrm{RMS}(x)}$ built from fp16 token means (the score itself is in fp32). The solution assumes the two rank weights the same, although the printed factor behaves like $\\|X_j\\|_2$ for large channels while the code's scales like the square root of the activation.",
+      "kind": "implicit",
+      "evidence": "implicit: Table 2 (tab:review_zc) prints unnormalised $\\ell_1$ and squared $\\ell_2$ norms, while prune.py takes token means of $|x|$ and $x^2$ in fp16; App. B says 'Each candidate is converted into an executable importance function', so the executed code, not the printed formula, is what the search ranked",
+      "consequence": "Channels with any $|x|\\ge 256$ overflow to an infinite score and are kept in every row, so a reimplementation from the printed formula, or in bf16/fp32, prunes a different mask than the one behind the reported numbers."
+    }
+  ],
+  "review": {
+    "dropped": [
+      "Row-L1 normalisation is harmless — skeptic right: under the chain's per-row thresholding (and within-row N:M in prune.py) $\\|w_i\\|_1$ is a positive per-row constant and cannot change the order (chain code.py says the same); an exact no-op is not an assumption the solver relies on, 'Output rows are the comparison group' already notes it, and Q216's remaining content (the new channel factor) is carried by the Q215 item."
+    ],
+    "added": [
+      "Calibration corpus matches the evaluated text (formulation, implicit, P1) — accepted. grep finds no 'C4' and no calibration corpus in arxiv_text.tex (App. B gives only seqlen 2048 and nsamples 128); scripts/prune_auto.sh passes '--dataset wikitext2' and lib/data.py draws the windows from the WikiText-2 train split; AutoPrune's Table 4 Wanda row (7.26/6.15/5.24/4.57/6.42/5.56/3.98) equals Wanda's own C4-calibrated table (papers/Wanda/arxiv_text.tex line 240); our C4 runs give 7.255 (C19) vs 7.259 (C2). tree_id P1 as in C2's 'Calibration inputs match test inputs', since C19's pseudocode cites P1 at the calibration loop."
+    ],
+    "relabelled": [
+      "Importance score decides the mask — reworded (skeptic right): evidence is now the Sec. 3.1 sentence tying $I^{(p)}(W)$ to Eq. 2 (line 223, verbatim); the 'no gradient, retraining or reconstruction' clause was removed because the dense-weights and weights-and-activations items carry it; joint-removal consequence kept.",
+      "WikiText-2 train perplexity is the goal — consequence corrected (skeptic right): the paper's printed ↓(0.04) for LLaMA-2-7B is a typo (6.42 − 6.28 = 0.14), so the 50 % gains over Wanda are 0.06-0.14 on five models, and AutoPrune is worse on LLaMA-1-65B (4.71 vs 4.57) and LLaMA-2-70B (4.00 vs 3.98) (Table 4); the LLaMA-2-7B zero-shot split was checked in Table 6.",
+      "Uniform sparsity, layers pruned independently — consequence now uses AutoPrune's own numbers (Table 3: 9.63 vs 9.42 at 60 %; tab:hyperm: 111.98 vs 79.94 and 127.92 vs 95.19 at 70 %) instead of Table 7's Wanda numbers (85.77 vs 66.93); tree_id Q1 added (inherited via C1/1.2, cited in the C19 pseudocode).",
+      "Output rows are the comparison group — text kept (skeptic: keep; grep finds no row or comparison-group statement in the paper); tree_id Q7 added (inherited via C2/2.2, cited in the C19 pseudocode).",
+      "Weights and input activations suffice — reworded (skeptic right) to what the score actually uses ($|w_{ij}|$, $\\mu^{(1)}_j$, $\\mu^{(2)}_j$, at most the diagonal of $XX^\\top$), removing the joint-removal overlap with the first item; tree_id Q6 added (inherited via C2/2.1, cited in the C19 pseudocode).",
+      "Dual-norm activation factor tracks channel importance -> Square-root activation factor ranks weights better — skeptic right: the formula is in Table 2, not Table 1, and the overview is Fig. 6, not Fig. 5; in prune.py mean|x| ≤ RMS and both scale linearly, so $\\sqrt{\\mu^{(1)}_j+\\mu^{(2)}_j}$ scales like the square root of the channel and departs from the diagonal-surrogate factor $\\|X_j\\|_2$ (like RIA's $a=1/2$) instead of tracking output error; the 'ℓ1 term dominates small activations' example fits only the printed formula and was removed; the consequence now cites our 7.255 vs 7.259 runs.",
+      "Metric found once transfers everywhere — kept (skeptic: keep); added the paper's own 70 % datum (tab:hyperm uniform 111.98 vs Wanda's uniform 85.77 in Table 7; tab:hyperm's M=1.8 value 79.94 differs from Wanda+SDSA's 66.93, so that row is AutoPrune's).",
+      "GPT-4o's prior contains good pruning rules — reworded (skeptic right): the Stage 3 prompt's worked example '$Importance(W, X) = |W| * ||f(X)||$' (line 989, verbatim) anchors candidates to Wanda's product form; the consequence now notes that the winner is RIA's row term with a square-root-scale activation factor, and grep finds no RIA citation.",
+      "Best of ~625 samples is near-optimal -> Lowest of ~625 perplexities is signal — explicit -> implicit (skeptic right): the verbatim fragment only states the count, and App. B never claims that the minimum of single evaluations is signal; 'covers the metric space' was dropped (the GPT-4o-prior item covers it); tab:branches datum added (6.25 at 5 branches and 6.29 at 10, vs the 6.28 headline).",
+      "128 calibration windows give stable statistics — reworded (skeptic right): restricted to count and convergence, with the corpus half moved to the new formulation item; table references corrected to Table 8 (ab-c) and Table 10 (tab:nsamples), not Table 7 (Wanda sparsity allocation).",
+      "Released code's score is the rule -> Printed formula equals the executed fp16 rule — skeptic right: App. B says 'Each candidate is converted into an executable importance function', so the code is what the search ranked, and the gap lies between the printed Table 2 formula and the code; only the hook's token means are fp16 (prune.py lines 49-55), and the score is computed in fp32; the overflow consequence was kept."
+    ]
+  }
+}

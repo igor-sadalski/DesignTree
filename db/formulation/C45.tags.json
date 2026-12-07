@@ -1,0 +1,20 @@
+{
+ "id": "C45",
+ "short": "NeuronAl",
+ "competes": [
+  "across layers",
+  "uneven rows"
+ ],
+ "optimiser": [
+  "score + top-k",
+  "allocation search"
+ ],
+ "output": "mask only",
+ "how": "Layers get different sparsities; inside a layer, every output row gets its own searched or learned sparsity (block-wise, then row-wise sparsities chosen by zeroth-order search). The kept weights keep their dense values.",
+ "notes": {
+  "competes": "block-wise, then row-wise sparsities chosen by zeroth-order search",
+  "solver_class": "grid search + closed-form score + top-k"
+ },
+ "source": "local vizualization app/form_tags.py (hand-assigned comparison group from the port's code.py; optimiser from solution.solver_class; output from structure / unified kind)",
+ "written": "2026-12-01"
+}
