@@ -6,19 +6,37 @@
     python3 serve.py --host 0.0.0.0  # reachable from other machines (default: this machine only)
 
 Static files only: app/index.html, data/tree.json (the tree) and data/sweeps.json (the out-of-distribution sweeps).
-No dependencies beyond the Python standard library. The page loads React, KaTeX and Plotly from a CDN, so the
-browser needs internet access.
+The JSON files are sent gzip-compressed when the browser accepts it (tree.json: 6 MB -> 1.7 MB), compressed once
+per file version and kept in memory. No dependencies beyond the Python standard library. The page loads React,
+React Flow, KaTeX and highlight.js from a CDN, so the browser needs internet access.
 """
 import argparse
+import gzip
 import hashlib
 import http.server
 import os
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 APP = ROOT / "app"
 DATA = ROOT / "data"
 JSON_FILES = {"/tree.json": DATA / "tree.json", "/sweeps.json": DATA / "sweeps.json"}
+_GZ = {}            # path -> (mtime_ns, size, raw bytes, gzip bytes)
+_GZ_LOCK = threading.Lock()
+
+
+def load_json(p):
+    """The file's bytes and their gzip form, compressed once per version (mtime + size)."""
+    st = p.stat()
+    with _GZ_LOCK:
+        hit = _GZ.get(p)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2], hit[3]
+        raw = p.read_bytes()
+        gz = gzip.compress(raw, compresslevel=6, mtime=0)
+        _GZ[p] = (st.st_mtime_ns, st.st_size, raw, gz)
+        return raw, gz
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -42,9 +60,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("ETag", etag)
             self.end_headers()
             return
-        body = p.read_bytes()
+        raw, gz = load_json(p)
+        use_gz = "gzip" in self.headers.get("Accept-Encoding", "")
+        body = gz if use_gz else raw
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("ETag", etag)
         self.send_header("Cache-Control", "no-cache")

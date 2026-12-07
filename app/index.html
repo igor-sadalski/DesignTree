@@ -260,7 +260,8 @@ body.planes #top .actions, body.planes #top .leg, body.planes #searchbox, body.p
 .react-flow__node { height:auto }
 .react-flow__handle { opacity:0 }
 .react-flow__edge-path { stroke:var(--edge) }
-.react-flow__controls { box-shadow:var(--shadow2); border-radius:8px; overflow:hidden; border:1px solid var(--line) }
+.react-flow__controls { box-shadow:var(--shadow2); border-radius:8px; overflow:hidden; border:1px solid var(--line); left:274px !important }   /* right of the Designs panel, which reaches the bottom of the screen */
+body.designsshut .react-flow__controls { left:15px !important }
 .react-flow__controls-button { border-bottom:1px solid var(--line); background:#fff; width:28px; height:28px }
 .react-flow__controls-button:hover { background:#f3f4f6 }
 .react-flow__minimap { border-radius:8px; box-shadow:var(--shadow2); border:1px solid var(--line); background:#fff }
@@ -309,6 +310,10 @@ body.surr #top .actions, body.surr #top .leg, body.surr #datelegend, body.surr #
 /* formalization -> solution: one separate path per published design (goal -> how the paper poses the problem -> how it solves it -> design) */
 body.form #top .actions, body.form #top .leg, body.form #datelegend, body.form #venuelegend { display:none !important }
 #formctl { display:none; align-items:center; gap:4px; font-size:12px; color:var(--mute) } body.form #formctl { display:inline-flex }
+#formctl .grp button { white-space:nowrap }
+#formctl.shut > .grp, #formctl.shut > .preset { display:none }   /* folded: only the fold button and the count stay */
+#formfold { font:inherit; font-size:12px; border:1px solid var(--line); background:#fff; border-radius:999px; padding:2px 10px; cursor:pointer; color:#374151; font-weight:600 }
+#formctl.shut #formfold { background:#111827; color:#fff; border-color:#111827 }
 #formctl button { font:inherit; font-size:12px; border:1px solid var(--line); background:#fff; border-radius:999px; padding:2px 10px; cursor:pointer; color:#374151 }
 #formctl button.on { background:#1f2937; color:#fff; border-color:#1f2937 } #formctl .sp { margin-left:8px }
 #formctl { flex-wrap:wrap; row-gap:4px } #formctl .grp { display:inline-flex; align-items:center; gap:3px; margin-right:8px } #formctl .grp b { font-weight:600; color:#374151; margin-right:2px }
@@ -538,7 +543,7 @@ body.planes #togglesopen { display:none }
     <button id="sharedhide24" title="take the semi-structured 2:4 designs out (click again to bring them back)">hide 2:4</button>
     <span class="sp" id="sharedcount" style="margin-left:8px"></span></span>
   <span id="sbctl"><span class="grp" title="order of the design columns, left to right"><b>order</b><button data-sbo="num" class="on">by number</button><button data-sbo="family">by family</button></span><span class="grp" title="show designs by the verdict of the check of their reduction against the paper (verify/&lt;design&gt;.json); click: show / hide · shift-click: only this verdict"><b>verdict</b><button data-sv="ok" data-l="ok" class="on">ok</button><button data-sv="ok with fix" data-l="ok with fix" class="on">ok with fix</button><button data-sv="does not make sense" data-l="does not make sense" class="on">does not make sense</button><button data-sv="pending" data-l="pending" class="on">pending</button></span><span class="grp" id="sbfam" title="show designs by the score family of their shared form"><b>family</b></span><span class="sp" id="sbcount" style="margin-left:4px"></span></span>
-  <span id="formctl"><span class="grp" title="order of the paths, left to right (nothing is merged; the problem / solver orders put designs with the same tag next to each other)">order<button data-o="date" class="on">release date</button><button data-o="score">score</button><button data-o="problem">problem class</button><button data-o="solver">solver class</button></span>
+  <span id="formctl"><button id="formfold" title="fold the filters away (click again to bring them back)">filters ◂</button><span class="grp" title="order of the paths, left to right (nothing is merged; the problem / solver orders put designs with the same tag next to each other)">order<button data-o="date" class="on">release date</button><button data-o="score">score</button><button data-o="problem">problem class</button><button data-o="solver">solver class</button></span>
     <span class="grp" title="show only designs whose paper models the problem this way: explicit = writes an optimisation problem, implicit = describes it in words, none = a scoring rule only"><b>model</b><button data-f="stated" data-v="explicit" class="on">explicit</button><button data-f="stated" data-v="implicit" class="on">implicit</button><button data-f="stated" data-v="none" class="on">none</button></span>
     <span class="grp" title="show only designs whose solver is: exact = provably minimises its model, approximate = relaxation / local optimum / fixed mask, heuristic = no optimality argument"><b>solver</b><button data-f="exact" data-v="exact" class="on">exact</button><button data-f="exact" data-v="approximate" class="on">approximate</button><button data-f="exact" data-v="heuristic" class="on">heuristic</button></span>
     <span class="grp" title="sparsity pattern of the design's benchmark run: unstructured masks or semi-structured 2:4"><b>sparsity</b><button data-f="pattern" data-v="unstructured" class="on">unstructured</button><button data-f="pattern" data-v="2:4" class="on">2:4</button></span>
@@ -563,7 +568,7 @@ body.planes #togglesopen { display:none }
 <div id="home" role="main" aria-label="Overview">
   <div class="card">
     <h1>DesignTree of LLM weight pruning</h1>
-    <p class="lead">A map of LLM weight-pruning research. Every published method is drawn as a path from one shared goal (keep the loss low after removing half of the weights) through the assumptions the paper makes, down to runnable code and its benchmark score (LLaMA-7B, 50 % sparsity, WikiText-2 perplexity). Methods that share a derivation share a branch. Pick a view:</p>
+    <p class="lead">Every published LLM weight-pruning method as a path from one shared goal, through its assumptions, to code and a benchmark score. Shared steps share a branch. Pick a view:</p>
     <div class="rows">
       <button class="row" data-go="tree"><b>Design tree</b><span>Every method as a path from the shared goal through its assumptions to code and score; branches show where methods diverge.</span></button>
       <button class="row" data-go="planes"><b>Score vs cost</b><span>Each design as a point in score × pruning time × memory, with the Pareto front and a slider over release dates.</span></button>
@@ -646,6 +651,15 @@ function fmt(html){   // a long formula gets its own centred line only when it s
 // animation frame reads them all, then writes all widths. The rendered KaTeX markup and the fitted width are cached
 // per text, so a box that is mounted again (scrolled back into view) costs one innerHTML assignment.
 const RENDERED = new Map(), WIDTHS = new Map();
+let FONTS_IN = !document.fonts; if (document.fonts) document.fonts.ready.then(() => { FONTS_IN = true; });
+const STORED_W = {m: null, key: null};   // fitted widths of a previous page load: localStorage "designtree.widths:<tree version>" = [[hash of the markup, px]]
+const hashStr = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33) ^ t.charCodeAt(i); return (h >>> 0).toString(36) + t.length.toString(36); };
+function storedWidth(html){
+  if (!STORED_W.m) { STORED_W.key = "designtree.widths:" + (typeof T !== "undefined" && T ? T.generated : ""); try { STORED_W.m = new Map(JSON.parse(localStorage.getItem(STORED_W.key) || "[]")); } catch (e) { STORED_W.m = new Map(); } }
+  return STORED_W.m.get(hashStr(html));
+}
+let saveWidthsT = 0;
+function saveWidths(){ clearTimeout(saveWidthsT); saveWidthsT = setTimeout(() => { try { if (!STORED_W.key) storedWidth(""); for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith("designtree.widths:") && k !== STORED_W.key) localStorage.removeItem(k); } localStorage.setItem(STORED_W.key, JSON.stringify([...WIDTHS].map(([k, w]) => [hashStr(k), w]))); } catch (e) {} }, 1500); }   // KaTeX web fonts arrive late; FontFaceSet.ready forces a layout every time it is read
 const FIT = new Set(); let fitRaf = 0;
 function fitLater(el){ FIT.add(el); if (!fitRaf) fitRaf = requestAnimationFrame(fitFlush); }
 function fitFlush(){
@@ -660,13 +674,14 @@ function fitFlush(){
     reads.push({el, w: el.offsetWidth, need: Math.max(el.scrollWidth, right + pad / 2 + 6)});
   }
   for (const x of reads) {                                   // then writes only
-    if (x.need > x.w + 0.5) { const w = Math.ceil(x.need); x.el.style.width = w + "px"; if (x.el.__key) WIDTHS.set(x.el.__key, w); }
+    if (x.need > x.w + 0.5) { const w = Math.ceil(x.need); x.el.style.width = w + "px"; if (x.el.__key) { WIDTHS.set(x.el.__key, w); saveWidths(); } }
   }
 }
 function Tex({html, className, style}){
   const r = useRef();
   useEffect(() => {
     const el = r.current; if (!el) return;
+    if (!window.__firstTex) { window.__firstTex = 1; performance.mark("first-node"); }
     const key = html; el.__key = key;
     const cached = RENDERED.get(key);
     if (cached !== undefined) el.innerHTML = cached;
@@ -675,10 +690,10 @@ function Tex({html, className, style}){
       if (window.hljs) el.querySelectorAll("pre code").forEach(c => { if (!c.dataset.highlighted) hljs.highlightElement(c); });
       RENDERED.set(key, el.innerHTML);
     }
-    const w = WIDTHS.get(key);
+    let w = WIDTHS.get(key);
+    if (w == null) { const sw = storedWidth(key); if (sw) { WIDTHS.set(key, sw); w = sw; } }
     el.style.width = w ? w + "px" : "";
-    if (!w) fitLater(el);
-    if (document.fonts && document.fonts.ready && document.fonts.status !== "loaded") document.fonts.ready.then(() => { if (r.current) fitLater(r.current); });   // KaTeX web fonts arrive late
+    if (!w) { if (FONTS_IN) fitLater(el); else document.fonts.ready.then(() => { if (r.current) fitLater(r.current); }); }   // fitting with the fallback font would leave the box too wide for good (a fit only widens)
   }, [html]);
   return h("div", {ref:r, className, style, dangerouslySetInnerHTML:{__html: fmt(html)}});
 }
@@ -747,7 +762,29 @@ function StoryNode({data}){   // one stretch of the derivation told in plain wor
 const nodeTypes = {step: StepNode, asm: AsmNode, story: StoryNode, surr: SurrNode, form: FormNode, shared: SharedNode, sb: SBNode};
 
 // ---------------------------------------------------------------- graph: step -> its assumptions -> next step; dagre layout
-let GKEY = 0;
+let GKEY = 0, TREE_GEN = 0;   // TREE_GEN: bumped when tree.json brought a new tree (graph and layout caches key on it)
+const GRAPH_CACHE = new Map();   // view|mode|tree generation|visible set -> built graph (switching views back and forth does not rebuild)
+const viewName = () => SB ? "sb" : SHARED ? "shared" : FORM ? "form" : SURR ? "surr" : STORY ? "story" : "tree";
+function buildCached(T, visible, mode){
+  const st = JSON.stringify([FORM_ORDER, Object.fromEntries(Object.entries(FORM_FILTER).map(([k, v]) => [k, [...v].sort()])), SH_ORDER, SH_HIDE24, [...SH_OUT].sort(), SB_ORDER, [...SB_VOFF].sort(), [...SB_FOFF].sort(), [...SURR_ALL].sort()]);   // every filter / order the builders read
+  const k = viewName() + "|" + mode + "|" + TREE_GEN + "|" + st + "|" + [...visible].sort().join(",");
+  let g = GRAPH_CACHE.get(k);
+  if (!g) { g = SB ? buildSBGraph(T, visible) : SHARED ? buildSharedGraph(T, visible) : FORM ? buildFormGraph(T, visible) : SURR ? buildSurrGraph(T, visible) : STORY ? buildStoryGraph(T, visible) : buildGraph(T, visible); GRAPH_CACHE.set(k, g); if (GRAPH_CACHE.size > 40) GRAPH_CACHE.delete(GRAPH_CACHE.keys().next().value); }
+  performance.mark("graph-built"); return {...g};   // a fresh object: the layout effect keys on identity
+}
+const LAYOUT_CACHE = new Map(), POS_CACHE = new Map();
+// measured layouts also go to localStorage (per view and tree version): the next page load seeds positions and sizes, so only the nodes in view are mounted
+const LS_PREFIX = "designtree.layout:";
+function storedLayout(view){ try { const raw = localStorage.getItem(LS_PREFIX + view + ":" + (T && T.generated)); if (!raw) return null; const m = new Map(JSON.parse(raw)); POS_CACHE.set(view, m); return m; } catch (e) { return null; } }
+function seeded(ns){   // nodes of a view seen before start at their last positions and sizes: React Flow treats them as measured and mounts only the ones in view
+  const pc = POS_CACHE.get(viewName()) || storedLayout(viewName()); if (!pc) return ns;
+  return ns.map(n => { const p = pc.get(n.id); return p ? {...n, position: {x: p.x, y: p.y}, width: p.width, height: p.height} : n; });
+}
+function initialViewport(){   // the goal at zoom 0.6, as the layout effect would set it, when a stored layout knows where the goal is
+  try { const pc = POS_CACHE.get(viewName()) || storedLayout(viewName()), g = pc && (pc.get("goal") || pc.values().next().value); if (!g) return {x: 0, y: 0, zoom: 0.6};
+    const w = (document.getElementById("flow") || {}).clientWidth || innerWidth; return {x: w / 2 - (g.x + (g.width || 0) / 2) * 0.6, y: 30 - g.y * 0.6, zoom: 0.6}; } catch (e) { return {x: 0, y: 0, zoom: 0.6}; }
+}
+function storeLayout(view, m){ try { const want = LS_PREFIX + view + ":" + (T && T.generated); for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith(LS_PREFIX + view + ":") && k !== want) localStorage.removeItem(k); } localStorage.setItem(want, JSON.stringify([...m])); } catch (e) {} }   // measured sizes -> positions (no second dagre run for a view already laid out); view -> last positions (first paint of a revisited view is already laid out)
 function buildGraph(T, visible){
   const key = ++GKEY;
   const N0 = T.nodes, N = {}, nodes = [], edges = [];
@@ -1403,6 +1440,11 @@ let HOME = false;
 function openHome(){ if (PLANES) { PLANES = false; stopPlay(); stopSpin(); document.body.classList.remove("planes"); document.getElementById("planes").classList.remove("on"); document.getElementById("ptip").style.display = "none"; } closeSide(); HOME = true; document.body.classList.add("home"); document.getElementById("home").classList.add("on"); setTabs(); routeWrite("home"); }
 function closeHome(){ if (!HOME) return; HOME = false; document.body.classList.remove("home"); document.getElementById("home").classList.remove("on"); setTabs(); }
 document.addEventListener("DOMContentLoaded", () => {
+  const fc = document.getElementById("formctl"), ff = document.getElementById("formfold");
+  const formFold = on => { fc.classList.toggle("shut", on); ff.textContent = on ? "filters ▸" : "filters ◂"; try { localStorage.setItem("formFiltersShut", on ? "1" : "0"); } catch (e) {} };
+  ff.onclick = () => formFold(!fc.classList.contains("shut"));
+  let fs = false; try { fs = localStorage.getItem("formFiltersShut") === "1"; } catch (e) {}
+  formFold(fs);
   document.getElementById("hometab").onclick = openHome;
   document.querySelectorAll("#home .row").forEach(r => r.onclick = () => routeGo(r.dataset.go));
 });
@@ -2599,7 +2641,8 @@ function Toggles({visible, setVisible, onReset, fresh}){
     return (vx == null) - (vy == null) || (vx != null && vy != null ? vx - vy : 0) || parseInt(x.slice(1)) - parseInt(y.slice(1)); });
   const flip = id => setVisible(v => { const w = new Set(v); w.has(id) ? w.delete(id) : w.add(id); return w; });
   const [shut, setShut] = useState(() => { try { return localStorage.getItem("designsHidden") === "1"; } catch (e) { return false; } });   // Igor, Nov 30: the Designs panel can be hidden
-  const fold = on => { setShut(on); try { localStorage.setItem("designsHidden", on ? "1" : "0"); } catch (e) {} };
+  const fold = on => { setShut(on); document.body.classList.toggle("designsshut", on); try { localStorage.setItem("designsHidden", on ? "1" : "0"); } catch (e) {} };
+  useEffect(() => { document.body.classList.toggle("designsshut", shut); }, [shut]);
   if (shut) return h("button", {id:"togglesopen", onClick: () => fold(false), title:"show the Designs panel (which designs are drawn)"}, `Designs ▸ ${ids.filter(id => visible.has(id)).length}/${ids.length}`);
   return h("div", {id:"toggles"},
     h("div", {className:"hd"}, "Designs",
@@ -2660,8 +2703,8 @@ function App(){
   const pending = useRef(null);                            // a "fly to this leaf" waiting for the next layout (the design was hidden)
   const isFresh = nd => chainsOf(nd).some(c => freshRef.current.has(c));
   const withFresh = nd => { const cls = (nd.className || "").split(/\s+/).filter(x => x && x !== "new"); if (isFresh(nd)) cls.push("new"); return {...nd, className: cls.join(" ")}; };
-  const graph = useMemo(() => SB ? buildSBGraph(T, visible) : SHARED ? buildSharedGraph(T, visible) : FORM ? buildFormGraph(T, visible) : SURR ? buildSurrGraph(T, visible) : STORY ? buildStoryGraph(T, visible) : buildGraph(T, visible), [visible, mode, version]);
-  const [nodes, setNodes, onNodesChange] = useNodesState(graph.nodes);
+  const graph = useMemo(() => buildCached(T, visible, mode), [visible, mode, version]);
+  const [nodes, setNodes, onNodesChange] = useNodesState(seeded(graph.nodes));
   const [edges, setEdges, onEdgesChange] = useEdgesState(graph.edges);
   const rf = RF.useReactFlow();
   const measured = useRef(null), laid = useRef(null);
@@ -2675,7 +2718,7 @@ function App(){
       if (laid.current) { const data = new Map(graph.nodes.map(n => [n.id, n.data])); laid.current = laid.current.map(l => data.has(l.id) ? {...l, data: data.get(l.id)} : l); }   // "reset layout" keeps current data
       setEdges(graph.edges); quiet.current = true; reopen(); return;
     }
-    measured.current = null; laid.current = null; quiet.current = false; noFit.current = mode === "layout"; setNodes(graph.nodes.map(withFresh)); setEdges(graph.edges);
+    measured.current = null; laid.current = null; quiet.current = false; noFit.current = mode === "layout"; setNodes(seeded(graph.nodes.map(withFresh))); setEdges(graph.edges);
     if (mode === "layout") { if (OPEN) reopen(); else if (lastHl.current) APP.highlight(lastHl.current); }   // a design arrived: lay out again, but keep the panel (rebuilt from the new tree) and the viewport
     else closeSide();
   }, [graph]);
@@ -2705,7 +2748,7 @@ function App(){
         const before = new Set(Object.keys(T.chains)), added = Object.keys(nt.chains).filter(c => !before.has(c));
         const narrSig = t => Object.values((t.narrative || {}).segments || {}).map(s => s.key + ":" + (s.text ? s.sha : "")).join("|");
         live.current = added.length || Object.keys(nt.nodes).length !== Object.keys(T.nodes).length || (STORY && narrSig(nt) !== narrSig(T)) || (FORM && formSig(nt) !== formSig(T)) || (SHARED && shSig(nt) !== shSig(T)) || (SB && sbSig(nt) !== sbSig(T)) ? "layout" : "quiet";   // in the story the boxes change height with their text
-        T = nt; setGen();
+        T = nt; TREE_GEN++; setGen();
         if (added.length) {
           setFresh(f => new Set([...f, ...added]));
           setVisible(v => new Set([...v, ...added.filter(c => !(GENHIDE && nt.chains[c].generated))]));
@@ -2728,13 +2771,18 @@ function App(){
   }, []);
   const dims = useRef("");
   useEffect(() => {   // lay out with the measured sizes; again whenever any measured size changes (fonts, highlighting)
-    if (!nodes.length || nodes.length !== graph.nodes.length || nodes.some(nd => nd.data.gkey !== graph.key || !nd.width || !nd.height)) return;
+    if (!nodes.length || nodes.length !== graph.nodes.length || nodes.some(nd => nd.data.gkey !== graph.key || !nd.width || !nd.height)) { performance.mark("effect-skip:" + (!nodes.length ? "empty" : nodes.length !== graph.nodes.length ? "count" : nodes.some(nd => nd.data.gkey !== graph.key) ? "gkey" : "unmeasured " + nodes.filter(nd => !nd.width || !nd.height).length)); return; }
     const sig = graph.key + ":" + nodes.map(nd => Math.round(nd.width) + "x" + Math.round(nd.height)).join(",");
-    if (sig === dims.current) return;
+    if (sig === dims.current) { performance.mark("effect-skip:same-sig"); return; }
     if (quiet.current) { quiet.current = false; measured.current = graph; dims.current = sig; return; }   // data swapped in place: nothing to lay out
     const first = measured.current !== graph;
     dims.current = sig; measured.current = graph;
-    laid.current = relayout(nodes, graph.edges);
+    const lkey = viewName() + ":" + nodes.map(nd => nd.id + ":" + Math.round(nd.width) + "x" + Math.round(nd.height)).join(","); let cachedPos = LAYOUT_CACHE.get(lkey);
+    if (!cachedPos) { const pc = POS_CACHE.get(viewName()); if (pc && nodes.every(nd => { const p = pc.get(nd.id); return p && Math.abs(p.width - nd.width) <= 2 && Math.abs(p.height - nd.height) <= 2; })) { cachedPos = new Map(nodes.map(nd => [nd.id, {x: pc.get(nd.id).x, y: pc.get(nd.id).y}])); LAYOUT_CACHE.set(lkey, cachedPos); } }
+    if (cachedPos) laid.current = nodes.map(nd => { const p = cachedPos.get(nd.id); return p && (p.x !== nd.position.x || p.y !== nd.position.y) ? {...nd, position: p} : nd; });
+    else { laid.current = relayout(nodes, graph.edges); const m = new Map(laid.current.map(nd => [nd.id, nd.position])); LAYOUT_CACHE.set(lkey, m); if (LAYOUT_CACHE.size > 40) LAYOUT_CACHE.delete(LAYOUT_CACHE.keys().next().value); }
+    { const m = new Map(laid.current.map(nd => [nd.id, {x: nd.position.x, y: nd.position.y, width: nd.width, height: nd.height}])); POS_CACHE.set(viewName(), m); storeLayout(viewName(), m); }
+    performance.mark(cachedPos ? "layout-from-cache" : "layout-dagre");
     if (pending.current) { const f = pending.current; pending.current = null; setTimeout(f, 120); }
     setNodes(laid.current);
     if (first && !noFit.current) setTimeout(() => {   // open readable at the goal; the fit button (bottom left) shows everything
@@ -2783,7 +2831,7 @@ function App(){
   })); } };
   const onNodeClick = useCallback((e, nd) => { if (nd.type === "sb") { sbClick(nd); return; } if (nd.type === "shared") { if (nd.data.kind === "prob") showSharedProblem(nd.data.p.id); else if (nd.data.kind === "des") showSharedDesign(nd.data.c.id); return; } if (nd.type === "form") { if (nd.data.kind !== "goal") showForm(nd.data.c.id); return; } if (nd.type === "surr") { if (nd.data.kind === "designs") { const tg = e.target.closest && e.target.closest("[data-toggle]"); if (tg) { const k = tg.dataset.toggle; if (SURR_ALL.has(k)) SURR_ALL.delete(k); else SURR_ALL.add(k); setVersion(v => v + 1); return; } const row = e.target.closest && e.target.closest("[data-leaf]"); if (row) showNode(row.dataset.leaf); } else if (nd.data.kind !== "nosurr") showNode(nd.data.gid); return; } if (nd.type === "asm") showAsm(nd.data.a, nd.data.uses[0]); else if (nd.type === "story" && !nd.data.sg.leaf) showStretch(nd.id); else showNode(nd.id); }, []);   // leaves and assumptions open a panel
   const onPaneClick = useCallback(() => closeSide(), []);
-  return h(React.Fragment, null, h(Toggles, {visible, setVisible, onReset, fresh}), h(ReactFlow, {nodes, edges, nodeTypes, onNodesChange, onEdgesChange, onNodeClick, onPaneClick, onMove, fitView:true, minZoom:0.05, maxZoom:2.5,
+  return h(React.Fragment, null, h(Toggles, {visible, setVisible, onReset, fresh}), h(ReactFlow, {nodes, edges, nodeTypes, onNodesChange, onEdgesChange, onNodeClick, onPaneClick, onMove, defaultViewport: initialViewport(), onlyRenderVisibleElements:true, minZoom:0.05, maxZoom:2.5,
       deleteKeyCode:null, selectionKeyCode:null, multiSelectionKeyCode:null, nodesConnectable:false, nodesDraggable:true, elementsSelectable:true, panOnDrag:true, zoomOnScroll:true, zoomOnPinch:true, zoomOnDoubleClick:false, proOptions:{hideAttribution:true}},
     h(Background, {gap:24, color:"#e4e4e4"}), h(Controls, {showInteractive:false}),
     h(MiniMap, {pannable:true, zoomable:true, nodeColor: nd => nd.type === "sb" ? (SB_MINI[nd.data.kind] || "#bbb") : nd.type === "shared" ? ({goal:"#b23b3b", prob:"#6366f1", des:"#d97706"}[nd.data.kind] || "#bbb") : nd.type === "form" ? ({goal:"#b23b3b", prob:"#6366f1", sol:"#d97706", des:"#00796b"}[nd.data.kind] || "#bbb") : nd.type === "asm" ? "#f0c080" : nd.type === "surr" ? ({goal:"#b23b3b", designs:"#00796b", surrogate:"#333"}[nd.data.kind] || "#bbb") : ({goal:"#b23b3b", implementation:"#00796b"}[nd.data.n.kind] || "#bbb")})));
@@ -2800,20 +2848,23 @@ async function load(){
   if (missing.length) showError("libraries missing", missing.join(", ") + " did not load (CDN unreachable or blocked?)");
   let tries = 0;
   while (!T) {   // a half-written chain or a server hiccup at page open: say so and retry instead of staying blank
-    try { if (window.TREE) T = window.TREE; else { const res = await fetch("tree.json?" + Date.now(), {cache:"no-store"}); if (!res.ok) throw new Error("HTTP " + res.status + " " + res.statusText + ": " + (await res.text()).slice(0, 300)); T = await res.json(); ETAG = res.headers.get("ETag"); } }
+    try { performance.mark("tree-fetch"); if (window.TREE) T = window.TREE; else { const res = await fetch("tree.json?" + Date.now(), {cache:"no-store"}); if (!res.ok) throw new Error("HTTP " + res.status + " " + res.statusText + ": " + (await res.text()).slice(0, 300)); T = await res.json(); ETAG = res.headers.get("ETag"); } }
     catch (e) { document.getElementById("gen").textContent = "waiting for tree.json (" + (e.message || e) + "), retrying…"; if (++tries >= 2) showError("loading tree.json (attempt " + tries + ")", e); await new Promise(r => setTimeout(r, 3000)); }
   }
   if (!T || !T.chains || !T.nodes) showError("tree.json", "has no chains/nodes: keys = " + Object.keys(T || {}).join(", "));
-  setTimeout(() => {   // nothing drawn after 20 s on the tree tab and no error reported: say so with the numbers that matter
-    if (PLANES || document.querySelector("#flow .react-flow__node") || document.getElementById("err").style.display === "block") return;
+  const blank = () => PLANES || HOME || document.querySelector("#flow .react-flow__node") || document.getElementById("err").style.display === "block";
+  setTimeout(() => {   // nothing drawn after 20 s on the tree tab and no error reported: say so with the numbers that matter (checked twice: a tab switch has a moment with no node mounted)
+    if (blank()) return;
+    setTimeout(() => { if (blank()) return;
     showError("blank canvas", "no node rendered 20 s after load: " + Object.keys(T.chains).length + " chains, " + Object.keys(T.nodes).length + " steps, view = " + (SB ? "sharedbench" : SHARED ? "shared" : FORM ? "form" : STORY ? "story" : SURR ? "surr" : "tree") + ", #flow " + document.getElementById("flow").clientWidth + "×" + document.getElementById("flow").clientHeight + " px");
+    }, 3000);
   }, 20000);
   setGen();
   // the header wraps on narrow viewports: keep the canvas and the side panel below its real height
   const top = document.getElementById("top");
   const setTop = () => document.documentElement.style.setProperty("--top", top.offsetHeight + "px");
   setTop(); if (window.ResizeObserver) new ResizeObserver(setTop).observe(top); else window.addEventListener("resize", setTop);
-  routeInit();
+  routeInit(); performance.mark("tree-parsed");
   ReactDOM.createRoot(document.getElementById("flow")).render(h(ErrorBoundary, null, h(ReactFlowProvider, null, h(App))));
 }
 load().then(setupSearch).catch(e => showError("load", e));

@@ -78,6 +78,17 @@ Everything is in `app/index.html`. The server sends it with `Cache-Control: no-c
 edit at once. Uncaught errors appear in a red box under the header with a copy button; paste its text into an
 issue.
 
+## Performance notes
+
+- Only the boxes inside the viewport are mounted (React Flow `onlyRenderVisibleElements`); zooming out mounts more.
+- The first visit to a view measures every box once and lays the tree out with dagre; the result is cached in memory
+  and in `localStorage` (`designtree.layout:<view>:<tree version>`), so later visits and page loads start from the
+  stored positions and show the view in well under a second. The cache is keyed by the tree's `generated` stamp and
+  is dropped automatically when `data/tree.json` changes. Clear site data to force a fresh layout.
+- `serve.py` sends the JSON gzip-compressed (6 MB → 1.7 MB) and answers the 20-second poll with 304 when nothing changed.
+- `performance.getEntriesByType("mark")` in the browser console shows where load time goes
+  (`tree-parsed`, `graph-built`, `first-node`, `layout-dagre` / `layout-from-cache`).
+
 ## Data provenance
 
 60 designs are ports of published methods (one folder per paper under `db/chains/`, with the paper's title,
