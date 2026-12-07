@@ -1,4 +1,4 @@
-# DesignTree
+# DesignTree of LLM weight pruning
 
 An interactive map of LLM weight-pruning research. Every published pruning method is drawn as a path from the
 shared computation goal (minimise the loss of the pruned model) through the assumptions and derivation steps the
@@ -24,35 +24,31 @@ python3 serve.py            # then open http://localhost:8790/
 `--host 0.0.0.0` to let other machines reach it. If you run it on a remote machine, forward the port
 (`ssh -L 8790:localhost:8790 user@host`) and open the same URL locally.
 
-## What each panel shows
+## The views
 
-The header has one tab per panel. A `?` next to the name reopens this overview inside the app. All panels are
-built from the same `data/tree.json`.
+The header has one tab per view, and a docked "Views" panel (top right, toggled with the `?` next to the name)
+lists them with a one-line description; click a row to jump. All views are built from the same `data/tree.json`.
 
-- **LLM weight pruning.** The tree itself. Boxes are derivation steps, pills are assumptions, leaves are
-  implemented designs with code and score. Branches show where methods diverge. Colour dials shade the tree
-  by number of children, leaf score, release date or venue; the left panel toggles designs; `/` searches.
-- **performance planes.** Every design as a point in score × pruning time × peak GPU memory, with the Pareto
-  front and 95 % bootstrap intervals. A date slider replays how the front moved as papers came out.
-- **out-of-distribution generalization.** The same designs run outside the main benchmark cell: 30–70 %
-  sparsity on LLaMA-7B and 50 % on LLaMA-13B / 30B (from `data/sweeps.json`). Does the ranking at
-  7B · 50 % hold elsewhere?
-- **plain story.** The tree in prose: one box per stretch of the derivation between two branch points, each
-  branch told as a departure from the story so far.
-- **formalization → solution.** One separate path per published design, nothing merged: how the paper models
-  the pruning problem (explicit, implicit or only a score) and how it solves that model (solver class, exact /
-  approximate / heuristic, what is left unsolved), with verbatim quotes from the paper. Filters by problem class,
-  solver, sparsity pattern and training needs. Records in `db/formulation/`.
-- **shared formalization and designs.** Designs grouped by the identical function they minimise, so you see
-  which methods are the same problem attacked with different solvers, and whether they output a mask or
-  updated weights.
-- **shared benchmark.** Every design reduced to one shared per-layer problem and laid out in columns: score
+- **Design tree.** Every published method as a path from the shared goal through its assumptions to code and
+  score; branches show where methods diverge. Colour dials shade the tree by children, leaf score, release
+  date or venue; the left panel toggles designs; `/` searches.
+- **Score vs cost.** Each design as a point in score × pruning time × peak GPU memory, with the Pareto front,
+  95 % bootstrap intervals, and a slider over release dates that replays how the front moved.
+- **Generalization.** The same designs at other sparsities (30–70 % on LLaMA-7B) and model sizes (50 % on
+  LLaMA-13B / 30B, from `data/sweeps.json`), to check whether the 7B · 50 % ranking holds.
+- **Story.** The tree told in prose, one box per stretch of the derivation between two branch points.
+- **Problem → solver.** Per paper, how it models the pruning problem (explicit, implicit or only a score) and
+  how it solves that model (solver class, exact / approximate / heuristic), with verbatim quotes. Filters by
+  problem class, solver, sparsity pattern and training needs. Records in `db/formulation/`.
+- **Shared objectives.** Designs grouped by the identical function they minimise, with how each solves it and
+  whether it outputs a mask or updated weights.
+- **One shared problem.** Every design reduced to the same per-layer problem, side by side in columns: score
   formula, variables, constraints, cached statistics, and what was dropped from the original problem.
-- **LLM spawned designs.** Designs an LLM produced by repeatedly improving magnitude pruning, drawn over the
-  curated designs with a slider through the run, so you see how a search moves through the performance space.
+- **LLM search.** Designs an LLM produced by iterating on magnitude pruning, replayed over the curated designs
+  with a slider through the run.
 
 Click any box for its full text; click a design for its pseudocode, code, assumptions and score. A URL hash
-(`#planes`, `#ood`, `#story`, `#form`, `#shared`, `#sharedbench`, `#spawn`) opens a panel directly.
+(`#planes`, `#ood`, `#story`, `#form`, `#shared`, `#sharedbench`, `#spawn`) opens a view directly.
 
 ## What is where
 

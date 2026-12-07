@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DesignTree</title>
+<title>DesignTree of LLM weight pruning</title>
 <script>
 // Error box. Anything that would otherwise leave the page blank is written into #err (top of the panel) so it can be copied:
 // uncaught exceptions, unhandled promise rejections, failed script/stylesheet loads, React render errors, a tree.json that
@@ -87,24 +87,26 @@ button { font:inherit }
 #top button.sub.gen.on { background:#b23b3b; border-color:#b23b3b }
 #top button.sub.genhide.on { background:#4b5563; border-color:#4b5563 }
 
-/* app name + the about panel (landing page: what each tab shows; opens on the first visit and from the ? button) */
+/* app name + the views panel (docked top right: one row per view, one sentence each, click to jump; ? toggles it) */
 #brand { display:inline-flex; align-items:center; gap:8px; margin-right:6px }
 #brand b { font-size:19px; font-weight:750; letter-spacing:-.02em; color:#111827 }
+#brand i { font-style:normal; font-size:14px; font-weight:500; color:#6b7280; margin-left:-2px }
 #brand button { font:inherit; font-size:13px; font-weight:700; width:22px; height:22px; border-radius:50%; border:1px solid #d1d5db; background:#fff; color:#374151; cursor:pointer; line-height:1 }
-#brand button:hover { background:#111827; color:#fff; border-color:#111827 }
-#about { display:none; position:fixed; inset:0; z-index:40; background:rgba(17,24,39,.45); align-items:center; justify-content:center; padding:24px }
-#about.on { display:flex }
-#about .card { background:#fff; border-radius:14px; box-shadow:0 20px 60px rgba(0,0,0,.25); max-width:760px; width:100%; max-height:92vh; overflow:auto; padding:26px 30px 22px }
-#about h1 { margin:0 0 4px; font-size:26px; letter-spacing:-.02em }
-#about .lead { margin:0 0 16px; color:#4b5563; font-size:14.5px; line-height:1.5 }
-#about .rows { display:grid; gap:6px }
-#about .row { display:grid; grid-template-columns:230px 1fr; gap:14px; align-items:start; padding:9px 12px; border:1px solid #e5e7eb; border-radius:10px; cursor:pointer; text-align:left; background:#fff; font:inherit }
+#brand button:hover, #brand button.on { background:#111827; color:#fff; border-color:#111827 }
+#about { display:none; position:fixed; right:12px; top:calc(var(--top, 52px) + 12px); width:292px; max-height:calc(100vh - var(--top, 52px) - 24px); overflow:auto; z-index:6; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.08); padding:10px 10px 8px; font-size:12px }
+#about.on { display:block }
+#about.shift { right:calc(var(--side) + 12px) }   /* slide left while the design side panel is open */
+#about .hd { display:flex; justify-content:space-between; align-items:center; margin:0 2px 6px }
+#about .hd b { font-size:13px; font-weight:700; color:#111827 }
+#about .hd button { font:inherit; font-size:11.5px; border:1px solid var(--line); background:#fff; border-radius:999px; padding:2px 9px; cursor:pointer; color:#374151 }
+#about .lead { margin:0 2px 8px; color:#6b7280; line-height:1.4 }
+#about .rows { display:grid; gap:4px }
+#about .row { display:block; width:100%; padding:7px 9px; border:1px solid #e5e7eb; border-radius:8px; cursor:pointer; text-align:left; background:#fff; font:inherit }
 #about .row:hover { background:#f3f4f6; border-color:#9ca3af }
-#about .row b { font-size:14px; color:#111827 }
-#about .row span { font-size:13px; color:#374151; line-height:1.45 }
-#about .foot { display:flex; justify-content:space-between; align-items:center; margin-top:16px; font-size:12.5px; color:#6b7280 }
-#about .foot button { font:inherit; font-size:14px; font-weight:650; padding:7px 18px; border-radius:999px; border:0; background:#111827; color:#fff; cursor:pointer }
-@media (max-width:700px) { #about .row { grid-template-columns:1fr } }
+#about .row.cur { border-color:#111827; background:#f9fafb }
+#about .row b { display:block; font-size:12.5px; color:#111827; margin-bottom:1px }
+#about .row.cur b::before { content:"▸ "; color:#111827 }
+#about .row span { color:#4b5563; line-height:1.4 }
 /* the two views as tabs: the tree (LLM weight pruning) and the performance planes */
 #top .tabs { display:flex; flex-wrap:wrap; gap:4px; margin-right:6px }   /* two rows of tabs (Igor, Nov 30: one row ran off the screen) */
 #top .tabs .tab { font-size:14px; font-weight:650; letter-spacing:-.01em; padding:6px 14px; cursor:pointer; border:1px solid #d1d5db; border-radius:8px; background:#fff; color:#6b7280; white-space:nowrap; transition:background .12s, color .12s }
@@ -488,7 +490,7 @@ body.planes #togglesopen { display:none }
 #toggles .reset { display:block; width:100%; margin:0 0 2px; font-size:12px; padding:5px 8px; cursor:pointer; border:1px solid #d1d5db; border-radius:6px; background:#fff; color:#374151 } #toggles .reset:hover { background:#f3f4f6 }
 #toggles .sc { margin-left:auto; padding-left:10px; color:#4b5563; font-variant-numeric:tabular-nums; font-size:11.5px }
 /* side panel */
-#side { position:fixed; right:0; top:var(--top, 52px); width:var(--side); height:calc(100vh - var(--top, 52px)); background:#fff; border-left:1px solid var(--line); overflow:auto; padding:18px 22px 28px; display:none; z-index:6; box-shadow:-6px 0 18px rgba(16,24,40,.06); font-size:13px; line-height:1.5 }
+#side { position:fixed; right:0; top:var(--top, 52px); width:var(--side); height:calc(100vh - var(--top, 52px)); background:#fff; border-left:1px solid var(--line); overflow:auto; padding:18px 22px 28px; display:none; z-index:7; box-shadow:-6px 0 18px rgba(16,24,40,.06); font-size:13px; line-height:1.5 }
 #side.on { display:block }
 #side h2 { font-size:17px; font-weight:650; margin:0 36px 8px 0; letter-spacing:-.01em; line-height:1.3 }
 #side h3 { font-size:11px; margin:18px 0 6px; color:var(--mute); text-transform:uppercase; letter-spacing:.06em; font-weight:600 }
@@ -512,16 +514,16 @@ body.planes #togglesopen { display:none }
 </head>
 <body>
 <div id="top">
-  <span id="brand"><b>DesignTree</b><button id="aboutbtn" title="what each panel shows">?</button></span>
+  <span id="brand"><b>DesignTree</b><i>of LLM weight pruning</i><button id="aboutbtn" title="what each panel shows">?</button></span>
   <div class="tabs" role="tablist">
-    <button class="tab on" id="treetab" title="the tree of discovery: goal → surrogate → design → code">LLM weight pruning</button>
-    <button class="tab" id="planetab" title="two sections. Top: every design as a point in the three planes of score × pruning time × peak GPU memory (lower is better on every axis; the dashed staircase is the Pareto front; the vertical bar is the 95 % bootstrap interval of its score); click a point to open the design. Below: the same planes with a slider over release dates (first arXiv version; generated designs carry the day they were produced): every design released by that date in grey, the Pareto front of that date dashed and named, the designs released on that date ringed orange. Black ticks = dates where a front moved; next front (n), reset (Home), ← → step, space plays">performance planes</button>
-    <button class="tab" id="oodtab" title="every design of the tree with code taken out of the cell the performance planes live in (LLaMA-7B · 50 %): pruned to 30–70 % unstructured sparsity on LLaMA-7B (left plot) and to 50 % on LLaMA-13B and 30B (right plot); one line per design, WikiText-2 TEST perplexity / the dense model of that size (log). Red = designs the harness generated, selected on WikiText-2 validation at 7B · 50 % only, so the test split and every other cell are held out. Hollow squares = the same benchmark run for our paper; results arrive live as the GPU jobs finish">out-of-distribution generalization</button>
-    <button class="tab" id="storytab" title="the same tree told in plain words: every box is one stretch of the derivation between two splits (or down to a design); the shared stretch is told once, then every branch below is told as a departure from the story so far (what is assumed differently and what that buys). Click a box for its steps; click a design for its code and score. Narrations are written by Gemini from the step texts of the full tree (prompt/narrate.py)">plain story</button>
-    <button class="tab" id="formtab" title="the pruning problem at the root (remove a fraction of the weights, optionally modify the kept ones, keep the loss low), then one separate path per published design (not the ones the harness generated), nothing merged: how the paper MODELS that problem (the problem it writes down; explicit, implicit or only a score; problem class), then how it SOLVES that model (solver class, steps, exact / approximate / heuristic and what is left unsolved) down to its pruning result. Records written by Claude harness agents from each paper's LaTeX source (db/formulation/, schema prompt/formulation.md). Click a box for the full record with verbatim quotes">formalization → solution</button>
-    <button class="tab" id="sharedtab" title="designs grouped by the IDENTICAL function they minimise: the pruning goal at the top, one box per function (what it is, how it is obtained from the goal, its inputs and parameters), and under it every published design that minimises exactly that function, each saying how it solves it, with which parameters (our port's values), and whether its output is a mask (kept weights unchanged) or updated weights. Designs differ only in how they attack their function. Records by Claude harness agents (db/shared/, brief prompt/shared_formalization.md). Click a box for the full record">shared formalization and designs</button>
-    <button class="tab" id="sbtab" title="every published design reduced to ONE shared per-layer problem (min over the mask, or the mask and refit values, of a sum of per-linear closed-form scores at 50 % per linear, from dense statistics cached once): the shared problem at the top, then one column per design: how the paper models the problem, how it solves it, the four parts of its shared form (score family and formula, optimisation variables, constraints, cached statistics it needs) and the original problem with what was dropped (red strike) or replaced by a per-layer approximation (orange underline); a chip says whether the reduction was checked against the paper. Data: experiments/shared per-layer benchmark/ (sharedbench.json, verify/). Link: #sharedbench">shared benchmark</button>
-    <button class="tab" id="spawntab" title="the naive iteration path: the designs an LLM produced by repeatedly improving magnitude pruning (one request per design, 199 GPU-evaluated designs), drawn over the wall of curated designs (grey, unnamed) with a slider over the GPU submissions; an arrow joins every design to the design it was derived from, older designs fade, so you see how the LLM moves through the performance space; the solid amber staircase is the Pareto front of the spawned designs so far">LLM spawned designs</button>
+    <button class="tab on" id="treetab" title="the tree of discovery: goal → surrogate → design → code">Design tree</button>
+    <button class="tab" id="planetab" title="two sections. Top: every design as a point in the three planes of score × pruning time × peak GPU memory (lower is better on every axis; the dashed staircase is the Pareto front; the vertical bar is the 95 % bootstrap interval of its score); click a point to open the design. Below: the same planes with a slider over release dates (first arXiv version; generated designs carry the day they were produced): every design released by that date in grey, the Pareto front of that date dashed and named, the designs released on that date ringed orange. Black ticks = dates where a front moved; next front (n), reset (Home), ← → step, space plays">Score vs cost</button>
+    <button class="tab" id="oodtab" title="every design of the tree with code taken out of the cell the performance planes live in (LLaMA-7B · 50 %): pruned to 30–70 % unstructured sparsity on LLaMA-7B (left plot) and to 50 % on LLaMA-13B and 30B (right plot); one line per design, WikiText-2 TEST perplexity / the dense model of that size (log). Red = designs the harness generated, selected on WikiText-2 validation at 7B · 50 % only, so the test split and every other cell are held out. Hollow squares = the same benchmark run for our paper; results arrive live as the GPU jobs finish">Generalization</button>
+    <button class="tab" id="storytab" title="the same tree told in plain words: every box is one stretch of the derivation between two splits (or down to a design); the shared stretch is told once, then every branch below is told as a departure from the story so far (what is assumed differently and what that buys). Click a box for its steps; click a design for its code and score. Narrations are written by Gemini from the step texts of the full tree (prompt/narrate.py)">Story</button>
+    <button class="tab" id="formtab" title="the pruning problem at the root (remove a fraction of the weights, optionally modify the kept ones, keep the loss low), then one separate path per published design (not the ones the harness generated), nothing merged: how the paper MODELS that problem (the problem it writes down; explicit, implicit or only a score; problem class), then how it SOLVES that model (solver class, steps, exact / approximate / heuristic and what is left unsolved) down to its pruning result. Records written by Claude harness agents from each paper's LaTeX source (db/formulation/, schema prompt/formulation.md). Click a box for the full record with verbatim quotes">Problem → solver</button>
+    <button class="tab" id="sharedtab" title="designs grouped by the IDENTICAL function they minimise: the pruning goal at the top, one box per function (what it is, how it is obtained from the goal, its inputs and parameters), and under it every published design that minimises exactly that function, each saying how it solves it, with which parameters (our port's values), and whether its output is a mask (kept weights unchanged) or updated weights. Designs differ only in how they attack their function. Records by Claude harness agents (db/shared/, brief prompt/shared_formalization.md). Click a box for the full record">Shared objectives</button>
+    <button class="tab" id="sbtab" title="every published design reduced to ONE shared per-layer problem (min over the mask, or the mask and refit values, of a sum of per-linear closed-form scores at 50 % per linear, from dense statistics cached once): the shared problem at the top, then one column per design: how the paper models the problem, how it solves it, the four parts of its shared form (score family and formula, optimisation variables, constraints, cached statistics it needs) and the original problem with what was dropped (red strike) or replaced by a per-layer approximation (orange underline); a chip says whether the reduction was checked against the paper. Data: experiments/shared per-layer benchmark/ (sharedbench.json, verify/). Link: #sharedbench">One shared problem</button>
+    <button class="tab" id="spawntab" title="the naive iteration path: the designs an LLM produced by repeatedly improving magnitude pruning (one request per design, 199 GPU-evaluated designs), drawn over the wall of curated designs (grey, unnamed) with a slider over the GPU submissions; an arrow joins every design to the design it was derived from, older designs fade, so you see how the LLM moves through the performance space; the solid amber staircase is the Pareto front of the spawned designs so far">LLM search</button>
   </div>
   <div class="actions">
     <button id="subbtn" class="sub" title="shade every block by how many blocks hang directly below it (the number appears top right)">colour by children</button>
@@ -560,21 +562,18 @@ body.planes #togglesopen { display:none }
   <span id="gen"></span><span id="toast"></span>
 </div>
 <div id="err" role="alert"><div class="hd">⚠ <span id="errcount">error</span><span class="sp">the page (or a part of it) could not render; copy this and paste it to debug</span><button id="errcopy" onclick="copyErrors()">copy</button><button onclick="location.reload()">reload</button><button onclick="clearErrors()">dismiss</button></div><pre id="errtext"></pre></div>
-<div id="about" role="dialog" aria-label="About DesignTree">
-  <div class="card">
-    <h1>DesignTree</h1>
-    <p class="lead">A map of LLM weight-pruning research. Every published method is drawn as a path from one shared goal (keep the loss low after removing half of the weights) through the assumptions the paper makes, down to runnable code and its benchmark score (LLaMA-7B, 50 % sparsity, WikiText-2 perplexity). Methods that share a derivation share a branch. Click a panel to open it:</p>
-    <div class="rows">
-      <button class="row" data-go="tree"><b>LLM weight pruning</b><span>The tree itself. Boxes are derivation steps, pills are assumptions, leaves are implemented designs with code and score. Branches show where methods diverge. Colour dials shade the tree by children, score, date or venue; the left panel toggles designs; <kbd>/</kbd> searches.</span></button>
-      <button class="row" data-go="planes"><b>performance planes</b><span>Every design as a point in score × pruning time × peak GPU memory, with the Pareto front and 95 % intervals. A date slider replays how the front moved as papers came out.</span></button>
-      <button class="row" data-go="ood"><b>out-of-distribution generalization</b><span>The same designs run outside the main benchmark cell: 30–70 % sparsity on LLaMA-7B and 50 % on LLaMA-13B / 30B. Does the ranking at 7B · 50 % hold elsewhere?</span></button>
-      <button class="row" data-go="story"><b>plain story</b><span>The tree in prose: one box per stretch of the derivation between two branch points, each branch told as a departure from the story so far.</span></button>
-      <button class="row" data-go="form"><b>formalization → solution</b><span>One separate path per published design, nothing merged: how the paper models the pruning problem (explicit, implicit or only a score) and how it solves that model (solver class, exact / approximate / heuristic, what is left unsolved), with verbatim quotes. Filters by problem class, solver, sparsity pattern and training needs.</span></button>
-      <button class="row" data-go="shared"><b>shared formalization and designs</b><span>Designs grouped by the identical function they minimise, so you see which methods are the same problem attacked with different solvers, and whether they output a mask or updated weights.</span></button>
-      <button class="row" data-go="sharedbench"><b>shared benchmark</b><span>Every design reduced to one shared per-layer problem and laid out in columns: score formula, variables, constraints, cached statistics, and what was dropped from the original problem.</span></button>
-      <button class="row" data-go="spawn"><b>LLM spawned designs</b><span>Designs an LLM produced by repeatedly improving magnitude pruning, drawn over the curated designs with a slider through the run, so you see how a search moves through the performance space.</span></button>
-    </div>
-    <div class="foot"><span>Reopen this with the <b>?</b> next to the name. Click any box in a view for its full text, code and score.</span><button id="aboutclose">Explore</button></div>
+<div id="about" role="navigation" aria-label="Views">
+  <div class="hd"><b>Views</b><button id="aboutclose" title="hide this panel (the ? next to the name brings it back)">hide ▸</button></div>
+  <p class="lead">A map of LLM weight-pruning research: every published method as a path from one shared goal through its assumptions down to code and a benchmark score. Click a view to open it.</p>
+  <div class="rows">
+    <button class="row" data-go="tree"><b>Design tree</b><span>Every method as a path from the shared goal through its assumptions to code and score; branches show where methods diverge.</span></button>
+    <button class="row" data-go="planes"><b>Score vs cost</b><span>Each design as a point in score × pruning time × memory, with the Pareto front and a slider over release dates.</span></button>
+    <button class="row" data-go="ood"><b>Generalization</b><span>The same designs at other sparsities and model sizes, to check whether the 7B · 50 % ranking holds.</span></button>
+    <button class="row" data-go="story"><b>Story</b><span>The tree told in prose, one box per stretch between two branch points.</span></button>
+    <button class="row" data-go="form"><b>Problem → solver</b><span>Per paper, how it models the pruning problem and how it solves that model, with quotes.</span></button>
+    <button class="row" data-go="shared"><b>Shared objectives</b><span>Designs grouped by the identical function they minimise.</span></button>
+    <button class="row" data-go="sharedbench"><b>One shared problem</b><span>Every design reduced to the same per-layer problem, side by side in columns.</span></button>
+    <button class="row" data-go="spawn"><b>LLM search</b><span>Designs an LLM produced by iterating on magnitude pruning, replayed over the curated designs.</span></button>
   </div>
 </div>
 <div id="flow"></div>
@@ -1398,17 +1397,17 @@ function showSB(num, part, keepScroll){   // side panel: the full record of one 
   APP.highlight({path: ["SB|root", `SB|${num}`], sel: `SB|${num}|${sel}`});
 }
 
-// ---- about panel (landing page): shown on the first visit, then from the ? button; a row opens that view
-function aboutOpen(){ document.getElementById("about").classList.add("on"); }
-function aboutClose(){ document.getElementById("about").classList.remove("on"); try { localStorage.setItem("aboutSeen", "1"); } catch (e) {} }
+// ---- views panel (docked top right): one row per view, click to jump; ? toggles it; open by default, state in localStorage
+function aboutSet(on){ document.getElementById("about").classList.toggle("on", on); document.getElementById("aboutbtn").classList.toggle("on", on); try { localStorage.setItem("viewsPanel", on ? "1" : "0"); } catch (e) {} }
+function aboutMark(){ const cur = PLANES ? PLANE_MODE : routeView(); document.querySelectorAll("#about .row").forEach(r => r.classList.toggle("cur", r.dataset.go === cur)); }
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("aboutbtn").onclick = aboutOpen;
-  document.getElementById("aboutclose").onclick = aboutClose;
-  document.getElementById("about").onclick = e => { if (e.target.id === "about") aboutClose(); };
-  document.querySelectorAll("#about .row").forEach(r => r.onclick = () => { aboutClose(); routeGo(r.dataset.go); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && document.getElementById("about").classList.contains("on")) aboutClose(); });
-  let seen = false; try { seen = !!localStorage.getItem("aboutSeen"); } catch (e) {}
-  if (!seen && !routeRead()) aboutOpen();
+  document.getElementById("aboutbtn").onclick = () => aboutSet(!document.getElementById("about").classList.contains("on"));
+  document.getElementById("aboutclose").onclick = () => aboutSet(false);
+  document.querySelectorAll("#about .row").forEach(r => r.onclick = () => routeGo(r.dataset.go));
+  let on = true; try { on = localStorage.getItem("viewsPanel") !== "0"; } catch (e) {}
+  aboutSet(on); aboutMark();
+  const sd = document.getElementById("side"), shift = () => document.getElementById("about").classList.toggle("shift", sd.classList.contains("on"));
+  new MutationObserver(shift).observe(sd, {attributes:true, attributeFilter:["class"]}); shift();
 });
 // ---- URL routing (Dec 3): ?view=<name> or #<name> opens a tab at load (and on a hash change); switching tabs writes #<name>
 const ROUTE_VIEWS = ["story", "form", "shared", "sharedbench"], ROUTE_PLANES = ["planes", "spawn", "ood"];
@@ -2575,7 +2574,7 @@ function swHot(body, name){   // hover without a full re-render: dim everything 
   body.querySelectorAll(".swrank [data-d], .rktab tr[data-d]").forEach(el => { const d = el.dataset.d; el.classList.toggle("dim", any && !hot(d)); el.classList.toggle("hot", hot(d)); if (hot(d) && el.tagName !== "TR" && el.parentNode) el.parentNode.appendChild(el); });   // hot svg elements move to the end of their svg = drawn on top
   body.querySelectorAll(".swlist .row").forEach(el => el.classList.toggle("hot", el.dataset.d === name));
 }
-function setTabs(){ const on = {treetab: !PLANES, planetab: PLANES && PLANE_MODE === "planes", spawntab: PLANES && PLANE_MODE === "spawn", disttab: PLANES && PLANE_MODE === "dist", oodtab: PLANES && SW_MODES.includes(PLANE_MODE)}; on.treetab = !PLANES && !STORY && !SURR && !FORM && !SHARED && !SB; on.sharedtab = !PLANES && SHARED; on.sbtab = !PLANES && SB; on.storytab = !PLANES && STORY; on.surrtab = !PLANES && SURR; on.formtab = !PLANES && FORM; for (const id in on) { const b = document.getElementById(id); if (b) b.classList.toggle("on", on[id]); } }
+function setTabs(){ const on = {treetab: !PLANES, planetab: PLANES && PLANE_MODE === "planes", spawntab: PLANES && PLANE_MODE === "spawn", disttab: PLANES && PLANE_MODE === "dist", oodtab: PLANES && SW_MODES.includes(PLANE_MODE)}; on.treetab = !PLANES && !STORY && !SURR && !FORM && !SHARED && !SB; on.sharedtab = !PLANES && SHARED; on.sbtab = !PLANES && SB; on.storytab = !PLANES && STORY; on.surrtab = !PLANES && SURR; on.formtab = !PLANES && FORM; for (const id in on) { const b = document.getElementById(id); if (b) b.classList.toggle("on", on[id]); } aboutMark(); }
 function openPlanes(mode){ PLANES = true; PLANE_MODE = ["spawn", "dist", "ood"].includes(mode) ? mode : ["sparsity", "sizes"].includes(mode) ? "ood" : "planes"; /* "time" (the old frontier tab) now lives under the planes; "sparsity" / "sizes" (the old two sweep tabs) under "ood" */ stopPlay(); stopSpin(); closeSide(); document.body.classList.add("planes"); document.getElementById("planes").classList.add("on"); setTabs(); renderPlanes(); routeWrite(PLANE_MODE); }
 function stopSpin(){ if (SPAWN_VIEW.spin) { clearInterval(SPAWN_VIEW.spin); SPAWN_VIEW.spin = null; } }
 function closePlanes(){ PLANES = false; stopPlay(); stopSpin(); document.body.classList.remove("planes"); document.getElementById("planes").classList.remove("on"); document.getElementById("ptip").style.display = "none"; setTabs(); routeWrite(routeView()); }
