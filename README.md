@@ -26,8 +26,8 @@ python3 serve.py            # then open http://localhost:8790/
 
 ## The views
 
-The header has one tab per view, and a docked navigation panel (top right) lists them with a one-line
-description; click a row to jump. "hide" folds the panel to a "Navigate" button. All views are built from the same `data/tree.json`.
+The app opens on an **Overview** that lists the views with a one-line description; click a row to open one.
+The header has one tab per view, and the Overview tab brings you back. All views are built from the same `data/tree.json`.
 
 - **Design tree.** Every published method as a path from the shared goal through its assumptions to code and
   score; branches show where methods diverge. Colour dials shade the tree by children, leaf score, release
@@ -48,7 +48,7 @@ description; click a row to jump. "hide" folds the panel to a "Navigate" button.
   with a slider through the run.
 
 Click any box for its full text; click a design for its pseudocode, code, assumptions and score. A URL hash
-(`#planes`, `#ood`, `#story`, `#form`, `#shared`, `#sharedbench`, `#spawn`) opens a view directly.
+(`#tree`, `#planes`, `#ood`, `#story`, `#form`, `#shared`, `#sharedbench`, `#spawn`) opens a view directly.
 
 ## What is where
 
